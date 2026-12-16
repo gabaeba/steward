@@ -1,0 +1,237 @@
+//! Read-only discovery of the host and of WSL distros. Every adapter reports a capability;
+//! no adapter failure aborts a scan.
+
+use std::time::Instant;
+
+use steward_core::text::now_ms;
+use steward_core::{
+    Capability, CapabilityStatus, Component, Environment, Machine, OsInfo, PathEntry, Resources,
+    ScanReport, findings,
+};
+
+pub mod exec;
+pub mod identity;
+pub mod macos;
+pub mod resources;
+pub mod tools;
+pub mod unix;
+pub mod windows;
+pub mod wsl;
+
+use exec::{Exec, HostExec};
+use wsl::WslDistro;
+
+/// Platform-specific scan output before findings are computed.
+#[derive(Debug, Default)]
+pub(crate) struct Parts {
+    pub os: Option<OsInfo>,
+    pub capabilities: Vec<Capability>,
+    pub components: Vec<Component>,
+    pub path_entries: Vec<PathEntry>,
+    /// Set when steward itself runs inside a WSL distro (the "host" is then that distro).
+    pub inside_wsl: Option<String>,
+    /// WSL distros seen from a Windows host.
+    pub wsl: Option<Vec<WslDistro>>,
+}
+
+#[derive(Debug)]
+pub struct HostScan {
+    pub machine: Machine,
+    pub report: ScanReport,
+    /// `None` when enumeration was not possible (not Windows, WSL missing or failing).
+    pub wsl_distros: Option<Vec<WslDistro>>,
+}
+
+/// Scans the machine steward runs on. Never starts WSL distros.
+pub async fn scan_host(exec: &HostExec) -> HostScan {
+    let started_at_ms = now_ms();
+    let t0 = Instant::now();
+
+    let t = Instant::now();
+    let (hostname, hardware) = resources::host_hardware();
+    let (id, identity_stable, id_cap) = match identity::raw_machine_id(exec).await {
+        Ok(raw) => (
+            identity::hash_machine_id(&raw),
+            true,
+            Capability::new("identity", CapabilityStatus::Available),
+        ),
+        Err(e) => (
+            identity::hash_machine_id(&format!(
+                "hostname:{}",
+                hostname.as_deref().unwrap_or("unknown")
+            )),
+            false,
+            Capability::new("identity", CapabilityStatus::Available)
+                .detail(format!("unstable identity derived from the hostname ({e})")),
+        ),
+    };
+    let id_cap = id_cap.took(t);
+    let mut machine = Machine {
+        id,
+        identity_stable,
+        hostname,
+        hardware,
+    };
+    machine.sanitize();
+
+    let (resources, res_cap) = resources::host_resources();
+    let parts = platform_scan(exec).await;
+
+    let mut environment = match &parts.inside_wsl {
+        Some(distro) => Environment::wsl(&machine.id, distro),
+        None => Environment::host(&machine.id),
+    };
+    if parts.inside_wsl.is_some() {
+        environment
+            .attributes
+            .insert("scanned_from".into(), "inside".into());
+    }
+    let mut capabilities = vec![id_cap, res_cap];
+    capabilities.extend(parts.capabilities);
+    let report = finish(
+        environment,
+        started_at_ms,
+        t0,
+        parts.os,
+        resources,
+        capabilities,
+        parts.components,
+        &parts.path_entries,
+    );
+    HostScan {
+        machine,
+        report,
+        wsl_distros: parts.wsl,
+    }
+}
+
+/// Scans one WSL distro from the Windows host through `exec` (a [`exec::WslExec`] in
+/// production). The caller must have checked that the distro is running or that starting it
+/// was allowed.
+pub async fn scan_wsl_distro<E: Exec>(
+    exec: &E,
+    environment: Environment,
+    vhdx_bytes: Option<u64>,
+) -> ScanReport {
+    let started_at_ms = now_ms();
+    let t0 = Instant::now();
+    let opts = unix::UnixOptions {
+        skip_host_mounts: true,
+        macos: false,
+        root_disk: true,
+    };
+    let u = unix::discover(exec, opts).await;
+    // Memory is shared with the host VM and not reported per distro (avoids double counting).
+    let resources = Resources {
+        disks: u.root_disk.into_iter().collect(),
+        wsl_vhdx_bytes: vhdx_bytes,
+        ..Default::default()
+    };
+    finish(
+        environment,
+        started_at_ms,
+        t0,
+        u.os,
+        resources,
+        u.capabilities,
+        u.components,
+        &u.path_entries,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    environment: Environment,
+    started_at_ms: i64,
+    t0: Instant,
+    os: Option<OsInfo>,
+    resources: Resources,
+    capabilities: Vec<Capability>,
+    components: Vec<Component>,
+    path_entries: &[PathEntry],
+) -> ScanReport {
+    let findings = [
+        findings::low_disk_space(&resources.disks),
+        findings::missing_path_entries(path_entries),
+        findings::multiple_installations(&components),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut report = ScanReport {
+        environment,
+        started_at_ms,
+        duration_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
+        os,
+        resources,
+        capabilities,
+        components,
+        findings,
+    };
+    report.sanitize();
+    report
+}
+
+#[cfg(unix)]
+fn unsupported_wsl(detail: &str) -> Capability {
+    Capability::new("wsl.distros", CapabilityStatus::Unsupported).detail(detail)
+}
+
+#[cfg(windows)]
+async fn platform_scan(exec: &HostExec) -> Parts {
+    windows::scan(exec).await
+}
+
+#[cfg(target_os = "macos")]
+async fn platform_scan(exec: &HostExec) -> Parts {
+    let opts = unix::UnixOptions {
+        skip_host_mounts: false,
+        macos: true,
+        root_disk: false,
+    };
+    let u = unix::discover(exec, opts).await;
+    let (apps, apps_cap) = macos::scan_bundles();
+    let mut p = Parts {
+        os: u.os,
+        capabilities: u.capabilities,
+        components: u.components,
+        path_entries: u.path_entries,
+        ..Default::default()
+    };
+    p.capabilities.push(apps_cap);
+    p.capabilities
+        .push(unsupported_wsl("WSL is a Windows feature"));
+    p.components.extend(apps);
+    p
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+async fn platform_scan(exec: &HostExec) -> Parts {
+    let distro_name = std::env::var("WSL_DISTRO_NAME")
+        .ok()
+        .filter(|n| !n.is_empty());
+    let osrelease = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let opts = unix::UnixOptions {
+        skip_host_mounts: unix::linux_host_skips_mounts(&osrelease, distro_name.as_deref()),
+        macos: false,
+        root_disk: false,
+    };
+    let u = unix::discover(exec, opts).await;
+    let interop = std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists();
+    let inside_wsl = distro_name.or_else(|| interop.then(|| "unknown".to_string()));
+    let mut p = Parts {
+        os: u.os,
+        capabilities: u.capabilities,
+        components: u.components,
+        path_entries: u.path_entries,
+        ..Default::default()
+    };
+    p.capabilities
+        .push(unsupported_wsl(if inside_wsl.is_some() {
+            "running inside WSL; run steward from the Windows host to enumerate distros"
+        } else {
+            "WSL is a Windows feature"
+        }));
+    p.inside_wsl = inside_wsl;
+    p
+}

@@ -1,0 +1,36 @@
+P	1	/usr/local/sbin
+P	1	/usr/local/bin
+P	1	/usr/sbin
+P	1	/usr/bin
+P	1	/sbin
+P	1	/bin
+P	1	/usr/games
+P	1	/usr/local/games
+P	1	/usr/lib/wsl/lib
+K	1	/home/user/.local/bin
+K	1	/home/user/.nvm/versions/node/v20.10.0/bin
+K	1	/home/user/.nvm/versions/node/v22.23.4/bin
+S	48
+C	python3	/usr/bin/python3	/usr/bin/python3.14
+C	python	/usr/bin/python	/usr/bin/python3.14
+C	git	/usr/bin/git	/usr/bin/git
+C	gh	/usr/bin/gh	/usr/bin/gh
+C	gcc	/usr/bin/gcc	/usr/bin/x86_64-linux-gnu-gcc-15
+C	apt	/usr/bin/apt	/usr/bin/apt
+C	snap	/usr/bin/snap	/usr/lib/snapd/snapd
+C	dpkg-query	/usr/bin/dpkg-query	/usr/bin/dpkg-query
+C	python3	/bin/python3	/usr/bin/python3.14
+C	python	/bin/python	/usr/bin/python3.14
+C	git	/bin/git	/usr/bin/git
+C	gh	/bin/gh	/usr/bin/gh
+C	gcc	/bin/gcc	/usr/bin/x86_64-linux-gnu-gcc-15
+C	apt	/bin/apt	/usr/bin/apt
+C	snap	/bin/snap	/usr/lib/snapd/snapd
+C	dpkg-query	/bin/dpkg-query	/usr/bin/dpkg-query
+C	node	/home/user/.nvm/versions/node/v20.10.0/bin/node	/home/user/.nvm/versions/node/v20.10.0/bin/node
+C	npm	/home/user/.nvm/versions/node/v20.10.0/bin/npm	/home/user/.nvm/versions/node/v20.10.0/lib/node_modules/npm/bin/npm-cli.js
+C	node	/home/user/.nvm/versions/node/v22.23.4/bin/node	/home/user/.nvm/versions/node/v22.23.4/bin/node
+C	npm	/home/user/.nvm/versions/node/v22.23.4/bin/npm	/home/user/.nvm/versions/node/v22.23.4/lib/node_modules/npm/bin/npm-cli.js
+C	pnpm	/home/user/.nvm/versions/node/v22.23.4/bin/pnpm	/home/user/.nvm/versions/node/v22.23.4/lib/node_modules/corepack/dist/pnpm.js
+C	yarn	/home/user/.nvm/versions/node/v22.23.4/bin/yarn	/home/user/.nvm/versions/node/v22.23.4/lib/node_modules/corepack/dist/yarn.js
+END

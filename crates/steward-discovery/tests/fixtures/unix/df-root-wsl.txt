@@ -1,0 +1,2 @@
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+/dev/sdd        1055762868 105884588 896174808      11% /

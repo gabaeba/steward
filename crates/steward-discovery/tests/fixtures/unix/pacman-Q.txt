@@ -1,0 +1,4 @@
+bash 5.2.037-1
+glibc 2.40+r16+gaa533d58ff-2
+linux 6.12.4.arch1-1
+python 3.12.7-1

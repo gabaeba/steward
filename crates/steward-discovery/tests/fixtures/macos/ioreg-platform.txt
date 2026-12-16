@@ -1,0 +1,10 @@
++-o J316sAP  <class IOPlatformExpertDevice, id 0x100000218, registered, matched, active, busy 0 (1029 ms), retain 39>
+    {
+      "IOPolledInterface" = "AppleARMWatchdogTimerHibernateHandler is not serializable"
+      "#address-cells" = <02000000>
+      "IOPlatformSerialNumber" = "C02XXXXXXXXX"
+      "compatible" = <"J316sAP","MacBookPro18,3","AppleARM">
+      "IOPlatformUUID" = "00000000-1111-2222-3333-444455556666"
+      "model" = <"MacBookPro18,3">
+      "manufacturer" = <"Apple Inc.">
+    }

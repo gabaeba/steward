@@ -1,0 +1,4 @@
+bash	5.2.32-1.fc41	x86_64
+glibc	2.40-12.fc41	x86_64
+gpg-pubkey	f8e4b5a2-6c2f1b3a	(none)
+firefox	133.0.3-1.fc41	x86_64

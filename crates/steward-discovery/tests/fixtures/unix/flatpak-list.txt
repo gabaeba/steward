@@ -1,0 +1,3 @@
+org.mozilla.firefox	133.0.3	stable	flathub
+com.valvesoftware.Steam	1.0.0.81	stable	flathub
+org.gimp.GIMP		beta	flathub-beta

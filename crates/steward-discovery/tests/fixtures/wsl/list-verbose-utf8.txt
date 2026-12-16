@@ -1,0 +1,3 @@
+  NAME              STATE           VERSION
+* Ubuntu-26.04      Running         2
+  docker-desktop    Stopped         2

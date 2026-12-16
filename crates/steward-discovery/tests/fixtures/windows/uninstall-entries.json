@@ -1,0 +1,11 @@
+[
+  {"hive": "HKLM", "key": "7-Zip", "display_name": "7-Zip 24.09 (x64)", "display_version": "24.09", "publisher": "Igor Pavlov", "install_location": "C:\\Program Files\\7-Zip\\"},
+  {"hive": "HKLM", "key": "Git_is1", "display_name": "Git", "display_version": "2.55.0.3", "publisher": "The Git Development Community", "install_location": "C:\\Program Files\\Git\\"},
+  {"hive": "HKLM", "key": "AddressBook"},
+  {"hive": "HKLM", "key": "Connection Manager", "system_component": 1},
+  {"hive": "HKLM", "key": "{37B8F9C7-03FB-3253-8781-2517C99D7C00}", "display_name": "Microsoft Visual C++ 2012 x64 Additional Runtime - 11.0.61030", "display_version": "11.0.61030", "publisher": "Microsoft Corporation", "system_component": 1},
+  {"hive": "HKLM32", "key": "{90160000-0011-0000-0000-0000000FF1CE}_Office16.PROPLUS_{0B0A0D2B-2E79-4E8E-A9E2-8F5E1D1F7C6A}", "display_name": "Update for Example Suite (KB0000001)", "display_version": "1.0", "publisher": "Example Corp", "parent_key_name": "OFFICE16.PROPLUS", "release_type": "Update"},
+  {"hive": "HKLM32", "key": "KB0000002", "display_name": "Security Update for Example Runtime (KB0000002)", "release_type": "Security Update"},
+  {"hive": "HKLM32", "key": "KB0000003", "display_name": "Hotfix for Example Runtime (KB0000003)", "release_type": "Hotfix"},
+  {"hive": "HKCU", "key": "ExampleUserApp", "display_name": "Example User App", "display_version": "3.1.0", "publisher": "Example Corp", "release_type": ""}
+]
