@@ -213,10 +213,11 @@ async fn simulated_wsl_ubuntu_with_nvm_and_system_node() {
         .iter()
         .find(|f| f.id == "tools.multiple_installations")
         .unwrap();
-    assert!(
-        multi.items[0].starts_with("node: /usr/bin/node (18.19.1, first in search order)"),
-        "{:?}",
-        multi.items
+    assert_eq!(
+        multi.items[0],
+        "node: /usr/bin/node (18.19.1, first on PATH); \
+         /home/user/.nvm/versions/node/v20.10.0/bin/node (20.10.0, not on PATH); \
+         /home/user/.nvm/versions/node/v22.23.4/bin/node (22.23.4, not on PATH)"
     );
     let path = r
         .findings

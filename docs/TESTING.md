@@ -10,7 +10,7 @@ cargo test --workspace --locked
 |---|---|---|
 | Version extraction, sanitizing, timestamps | `steward-core/src/text.rs` | unit |
 | Diff (added, removed, version, OS, not-compared sources) | `steward-core/src/diff.rs` | unit |
-| Diagnostics (disk thresholds and dedupe, PATH, multiple installs) | `steward-core/src/findings.rs` | unit |
+| Diagnostics (disk thresholds and dedupe, PATH, multiple installs marked on/not on PATH, Windows-style paths case-insensitive) | `steward-core/src/findings.rs` | unit |
 | `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection | `steward-discovery/src/wsl.rs` | fixtures |
 | os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision | `steward-discovery/src/unix.rs` | fixtures |
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
@@ -23,9 +23,9 @@ cargo test --workspace --locked
 | Fresh migration, idempotent reopen, newer schema refused, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 55 tests pass and 2 are ignored (opt-in). On Linux and macOS
+On Windows: 57 tests pass and 2 are ignored (opt-in). On Linux and macOS
 the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty, so 55 should pass and 1 be ignored.
+real-WSL file is empty, so 57 should pass and 1 be ignored.
 
 ## Opt-in tests
 
@@ -49,7 +49,7 @@ names, hostnames and anything employer-related.
 ## CI
 
 `.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
-ubuntu-latest, windows-latest and macos-latest; `x86_64-apple-darwin` build on
-macOS; `aarch64-unknown-linux-gnu` build on Linux with
+ubuntu-latest, windows-latest and macos-latest; `cargo check` (not build) for
+`x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build on Linux with
 `gcc-aarch64-linux-gnu`; `cargo deny check advisories`. The CLI smoke test
 runs a real read-only scan on each runner.

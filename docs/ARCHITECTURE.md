@@ -43,7 +43,8 @@ Adapter errors become capability details; nothing aborts a scan.
 
 - `HostExec`: absolute program paths only, argv (no shell), stdin closed,
   stdout/stderr capped at 32 MiB, 15 s timeout with kill-on-drop, a neutral
-  working directory, and the guard environment (`RUSTUP_AUTO_INSTALL=0`,
+  working directory (`/` on unix; on Windows `probe-cwd` under the default
+  data dir, independent of `--db`), and the guard environment (`RUSTUP_AUTO_INSTALL=0`,
   `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `NO_UPDATE_NOTIFIER=1`,
   `HOMEBREW_NO_AUTO_UPDATE=1`, `DOTNET_CLI_TELEMETRY_OPTOUT=1`, ...).
 - `WslExec`: `wsl.exe -d <distro> --cd / --exec /usr/bin/env <GUARDS> <program> <args...>`
@@ -117,7 +118,11 @@ At most one finding per check:
 - `path.missing_entries` (notice): PATH entries that do not exist or contain
   `%`, `$` or a leading `~`.
 - `tools.multiple_installations` (info): tools found more than once, listing
-  paths and versions, marking the first in search order.
+  paths and versions. Each install is marked "on PATH" when its directory is
+  an existing PATH entry (the earliest one is "first on PATH") or "not on
+  PATH" when it came from a known version-manager dir. Known-dir installs
+  never claim precedence: which one a shell runs depends on rc files steward
+  does not read.
 
 ## Storage (`steward-store`)
 

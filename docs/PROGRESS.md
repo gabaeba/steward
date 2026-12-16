@@ -32,7 +32,7 @@ Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
 |---|---|
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
-| `cargo test --workspace --locked` | pass: 55 passed, 2 ignored |
+| `cargo test --workspace --locked` | pass: 57 passed, 2 ignored |
 | `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo check --target x86_64-unknown-linux-gnu` with bundled SQLite | not possible here: no `x86_64-linux-gnu-gcc` |
@@ -51,7 +51,8 @@ Host scan (Windows 11 Pro 26H2):
 - The WindowsApps `python.exe` and `python3.exe` Store aliases are first on
   PATH; both exit 9009 and are listed as "not counted", not as installs. The
   real Python 3.13.15 is reported.
-- Findings: 3 missing PATH entries (notice); `go` installed twice (info).
+- Findings: 3 missing PATH entries (notice); `go` installed twice (info):
+  `C:\Program Files\Go\bin\go.exe (1.27.0, first on PATH); C:\Users\<user>\go\bin\go.exe (1.26.5, on PATH)`.
 - Second scan: no changes.
 
 WSL scan (`scan --wsl Ubuntu-26.04`):
@@ -61,7 +62,9 @@ WSL scan (`scan --wsl Ubuntu-26.04`):
 - 42 Windows PATH dirs under `/mnt` skipped; no component with a `/mnt/`
   location (`inventory --search /mnt/` returns nothing).
 - Two nvm node versions and their npm found in `~/.nvm` (not on the
-  non-login PATH) and reported as a multiple-installation finding.
+  non-login PATH) and reported as a multiple-installation finding. Both are
+  marked "not on PATH" and neither claims precedence, because which one a
+  shell runs depends on nvm setup in rc files steward does not read.
 - `docker-desktop` stayed Stopped: "not selected (Docker Desktop distro)"
   by default, "skipped: stopped" when named with `--wsl docker-desktop`, and
   excluded by `--all-running-wsl`. `wsl.exe --list --verbose` before and

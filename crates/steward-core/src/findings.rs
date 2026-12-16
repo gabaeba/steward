@@ -66,9 +66,38 @@ pub fn missing_path_entries(entries: &[PathEntry]) -> Option<Finding> {
     })
 }
 
-/// Info listing tools found more than once. `components` must be in discovery order, so the
-/// first install of each tool is the one found first in search order.
-pub fn multiple_installations(components: &[Component]) -> Option<Finding> {
+/// Normalized directory for comparison: separators unified to `/`, trailing separators
+/// removed, ASCII-lowercased for Windows-style paths (a `\` or a drive letter).
+fn norm_dir(dir: &str) -> String {
+    let b = dir.as_bytes();
+    let windows =
+        dir.contains('\\') || (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':');
+    let d = dir.replace('\\', "/");
+    let d = d.trim_end_matches('/');
+    if windows {
+        d.to_ascii_lowercase()
+    } else {
+        d.to_string()
+    }
+}
+
+/// Index of the existing PATH entry that contains `location`, if any.
+fn path_index(location: &str, path_entries: &[PathEntry]) -> Option<usize> {
+    let loc = norm_dir(location);
+    let (parent, _) = loc.rsplit_once('/')?;
+    path_entries
+        .iter()
+        .position(|e| e.exists && norm_dir(&e.dir) == parent)
+}
+
+/// Info listing tools found more than once, each install marked "on PATH" or "not on PATH".
+/// Only an install whose directory is on PATH can be "first on PATH"; installs found in
+/// known version-manager dirs never claim precedence, because which one the user's shell runs
+/// depends on shell setup steward does not read.
+pub fn multiple_installations(
+    components: &[Component],
+    path_entries: &[PathEntry],
+) -> Option<Finding> {
     let mut groups: Vec<(&str, Vec<&Component>)> = Vec::new();
     for c in components
         .iter()
@@ -83,19 +112,24 @@ pub fn multiple_installations(components: &[Component]) -> Option<Finding> {
         .into_iter()
         .filter(|(_, v)| v.len() > 1)
         .map(|(name, v)| {
+            let indexes: Vec<Option<usize>> = v
+                .iter()
+                .map(|c| path_index(c.location.as_deref().unwrap_or(""), path_entries))
+                .collect();
+            let first = indexes.iter().flatten().min().copied();
             let installs: Vec<String> = v
                 .iter()
-                .enumerate()
-                .map(|(i, c)| {
+                .zip(&indexes)
+                .map(|(c, idx)| {
+                    let where_ = match idx {
+                        Some(i) if Some(*i) == first => "first on PATH",
+                        Some(_) => "on PATH",
+                        None => "not on PATH",
+                    };
                     format!(
-                        "{} ({}{})",
+                        "{} ({}, {where_})",
                         c.location.as_deref().unwrap_or("?"),
                         c.version.as_deref().unwrap_or("unknown version"),
-                        if i == 0 {
-                            ", first in search order"
-                        } else {
-                            ""
-                        }
                     )
                 })
                 .collect();
@@ -207,13 +241,83 @@ mod tests {
             ),
             tool("node", "/usr/bin/node", "18.19.1"),
         ];
-        let f = multiple_installations(&comps).expect("finding");
+        let path = [
+            PathEntry {
+                dir: "/usr/local/bin".into(),
+                exists: true,
+            },
+            PathEntry {
+                dir: "/usr/bin/".into(),
+                exists: true,
+            },
+        ];
+        let f = multiple_installations(&comps, &path).expect("finding");
         assert_eq!(f.items.len(), 1);
         assert_eq!(
             f.items[0],
-            "node: /home/u/.nvm/versions/node/v22.11.0/bin/node (22.11.0, first in search order); \
-             /home/u/.nvm/versions/node/v20.18.1/bin/node (20.18.1); /usr/bin/node (18.19.1)"
+            "node: /home/u/.nvm/versions/node/v22.11.0/bin/node (22.11.0, not on PATH); \
+             /home/u/.nvm/versions/node/v20.18.1/bin/node (20.18.1, not on PATH); \
+             /usr/bin/node (18.19.1, first on PATH)"
         );
-        assert!(multiple_installations(&comps[..2]).is_none());
+        assert!(multiple_installations(&comps[..2], &path).is_none());
+    }
+
+    #[test]
+    fn nvm_known_dir_installs_never_claim_precedence() {
+        // Neither nvm dir is on the non-login PATH; glob order must not read as precedence.
+        let comps = [
+            tool(
+                "node",
+                "/home/u/.nvm/versions/node/v20.10.0/bin/node",
+                "20.10.0",
+            ),
+            tool(
+                "node",
+                "/home/u/.nvm/versions/node/v22.23.4/bin/node",
+                "22.23.4",
+            ),
+        ];
+        let path = [PathEntry {
+            dir: "/usr/bin".into(),
+            exists: true,
+        }];
+        let f = multiple_installations(&comps, &path).expect("finding");
+        assert!(!f.items[0].contains("first"), "{}", f.items[0]);
+        assert_eq!(f.items[0].matches("not on PATH").count(), 2);
+    }
+
+    #[test]
+    fn windows_paths_compare_case_insensitively_in_path_order() {
+        let comps = [
+            tool("go", "C:\\Users\\u\\go\\bin\\go.exe", "1.26.5"),
+            tool("go", "C:\\Program Files\\Go\\bin\\go.exe", "1.27.0"),
+        ];
+        let path = [
+            PathEntry {
+                dir: "c:\\program files\\go\\bin\\".into(),
+                exists: true,
+            },
+            PathEntry {
+                dir: "C:\\Users\\U\\go\\bin".into(),
+                exists: true,
+            },
+        ];
+        let f = multiple_installations(&comps, &path).expect("finding");
+        assert_eq!(
+            f.items[0],
+            "go: C:\\Users\\u\\go\\bin\\go.exe (1.26.5, on PATH); \
+             C:\\Program Files\\Go\\bin\\go.exe (1.27.0, first on PATH)"
+        );
+        // Unix paths stay case-sensitive.
+        let comps = [tool("x", "/Opt/x", "1"), tool("x", "/opt/x", "2")];
+        let path = [PathEntry {
+            dir: "/opt".into(),
+            exists: true,
+        }];
+        let f = multiple_installations(&comps, &path).expect("finding");
+        assert_eq!(
+            f.items[0],
+            "x: /Opt/x (1, not on PATH); /opt/x (2, first on PATH)"
+        );
     }
 }

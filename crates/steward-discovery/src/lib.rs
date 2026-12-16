@@ -153,7 +153,7 @@ fn finish(
     let findings = [
         findings::low_disk_space(&resources.disks),
         findings::missing_path_entries(path_entries),
-        findings::multiple_installations(&components),
+        findings::multiple_installations(&components, path_entries),
     ]
     .into_iter()
     .flatten()
