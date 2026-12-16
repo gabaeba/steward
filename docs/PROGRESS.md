@@ -11,14 +11,19 @@ Done on `develop`, not yet promoted to `main` (no release yet):
 - SQLite store with migrations, retention and newer-schema refusal.
 - CLI: `scan`, `environments`, `inventory`, `changes`, `health`,
   `capabilities`, `data path`, `data delete --yes`, all with `--json`.
-- CI workflow written (not run yet).
+- CI workflow: first run (49931117874, commit a059eca) passed fmt, clippy,
+  59 tests and build on Ubuntu 26.04 x86_64, macOS 26 arm64 and Windows
+  Server 2025, plus the macOS x86_64 check and the advisory check. The
+  aarch64 Linux cross build failed (missing `libc6-dev-arm64-cross`); fixed
+  in the workflow, not yet re-run.
 - Docs in `README.md`, `AGENTS.md` and `docs/`.
 
 Pending:
 
-- First CI run on Linux, Windows and macOS. Until it passes, native Linux and
-  macOS stay below "tested on a real environment" in
-  [PLATFORM_SUPPORT.md](PLATFORM_SUPPORT.md).
+- Confirm the aarch64 Linux cross build on the next CI run (first promotion
+  of `develop` to `main`, or a manual run).
+- Release 0.1.0: bump the workspace version on `develop` and promote to
+  `main` when the owner decides.
 - Branch protection: unavailable for this private repository on GitHub Free
   (API returns HTTP 403 "Upgrade to GitHub Pro or make this repository
   public"). Not retried.

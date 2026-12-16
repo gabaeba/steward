@@ -18,37 +18,41 @@ Evidence so far (2026-12-16):
   `cargo test` and real scans run locally.
 - Ubuntu 26.04.1 LTS on WSL2 (from that host): real scans and the opt-in
   real-WSL test run locally.
-- Linux x86_64 and macOS aarch64: `cargo clippy --workspace --all-targets -D warnings`
-  type-checks locally for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`
-  (with SQLite unbundled, because this Windows machine has no C cross
-  compiler). Full builds, tests and real-host smoke tests run in CI; **the
-  first CI run has not happened yet**, so nothing below is marked real-tested
-  on native Linux or macOS.
+- First CI run, 2026-12-16, run 49931117874 on commit a059eca (the code now
+  on `develop`): fmt, clippy `-D warnings`, 59 tests and build passed on
+  GitHub runners `ubuntu-26.04` (x86_64), `macos-26-arm64` and
+  `windows-2025-vs2026`. `cargo check --target x86_64-apple-darwin` passed.
+  The `aarch64-unknown-linux-gnu` cross build failed: the step installed
+  `gcc-aarch64-linux-gnu` without `libc6-dev-arm64-cross`, so bundled SQLite
+  had no target headers. The workflow now installs that package; the fix has
+  not run in CI yet.
+- On each CI runner the CLI smoke test scans the real host twice and asserts
+  that `identity`, `resources`, `os` and `tools` report `available`, that an
+  OS name was read, and that every command returns valid JSON. It does not
+  check inventory contents, so package and app adapters that ran there stay at
+  level 3 below.
 
-Pure parsers are platform-independent and their fixture tests run on every
-OS, so "tested with fixtures" below means those tests pass on Windows today
-and are expected to pass in CI.
+Fixture tests are platform-independent and passed on all three CI runners.
 
 ## By capability
 
 | Capability | Windows host | WSL distro (from Windows) | Linux host | macOS host |
 |---|---|---|---|---|
-| `identity` | 4 Real env | uses host id | 2 Compiled (CI pending) | 3 Fixtures (`ioreg` parser) |
-| `resources` (sysinfo) | 4 Real env | 4 Real env (`df` + VHDX size) | 2 Compiled (CI pending) | 2 Compiled (CI pending) |
-| `os` | 4 Real env (Windows 11 from build ≥ 22000) | 4 Real env | 3 Fixtures (os-release, uname) | 3 Fixtures (`sw_vers`) |
-| `tools` | 4 Real env (PATH walk, WindowsApps aliases) | 4 Real env (locate script, `/mnt` skipped, nvm) | 3 Fixtures + script test (CI pending) | 3 Fixtures + script test (CI pending) |
+| `identity` | 4 Real env | uses host id | 4 Real env (CI smoke: `available`) | 4 Real env (CI smoke: `available`, via `ioreg`) |
+| `resources` (sysinfo) | 4 Real env | 4 Real env (`df` + VHDX size) | 4 Real env (CI smoke: `available`) | 4 Real env (CI smoke: `available`) |
+| `os` | 4 Real env (Windows 11 from build ≥ 22000) | 4 Real env | 4 Real env (CI smoke: name read) | 4 Real env (CI smoke: name read via `sw_vers`) |
+| `tools` | 4 Real env (PATH walk, WindowsApps aliases) | 4 Real env (locate script, `/mnt` skipped, nvm) | 4 Real env (CI smoke: `available`; script test passed) | 4 Real env (CI smoke: `available`; script test passed) |
 | `apps.registry` | 4 Real env (114 apps of 359 keys) | – | – | – |
-| `apps.bundles` | – | – | – | 3 Fixtures (XML and binary `Info.plist`) |
-| `packages.dpkg` | – | 4 Real env (625 packages) | 3 Fixtures (recorded) | – |
+| `apps.bundles` | – | – | – | 3 Fixtures (ran in CI smoke, output not checked) |
+| `packages.dpkg` | – | 4 Real env (625 packages) | 3 Fixtures (recorded; ran in CI smoke, output not checked) | – |
 | `packages.snap` | – | 4 Real env (0 snaps) | 3 Fixtures (synthesized) | – |
 | `packages.rpm`, `.pacman`, `.flatpak` | – | 4 Real env as "unavailable" only | 3 Fixtures (synthesized) | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
-| Store, diff, findings, CLI | 4 Real env | 4 Real env | 2 Compiled (CI pending) | 2 Compiled (CI pending) |
+| Store, diff, findings, CLI | 4 Real env | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
 
 "Script test" is `locate_script_skips_drive_mounts_only_when_asked`, which
 runs the real locate script with `/bin/sh`; it is compiled only on unix and
-has not run yet (the same script was exercised manually inside Ubuntu on
-WSL with flags `1` and `0`).
+passed on the Ubuntu and macOS CI runners.
 
 No capability is at level 5 yet.
 

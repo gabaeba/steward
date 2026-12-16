@@ -58,7 +58,9 @@ jobs:
           CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          # libc6-dev-arm64-cross is only a recommendation of the compiler package;
+          # without it bundled SQLite compiles against the host's x86_64 headers.
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
           cargo build --workspace --locked --target aarch64-unknown-linux-gnu
 
