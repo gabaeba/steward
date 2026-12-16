@@ -36,7 +36,7 @@ nothing it does not have to, and keep what it learns local.
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Not fetched in Phase 1. | Release notes and advisories will be stored as untrusted evidence; an optional LLM may summarize them but never act on instructions inside them. |
 | Compromised repositories / packages | Not fetched in Phase 1. | Evidence-based update classification; never auto-update without policy approval. |
-| Side effects of version probes | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. | Best effort: a tool may still write its own cache (corepack, for example). |
+| Side effects of version probes | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
 | Privilege escalation | No elevation code. Programs run with the user's rights. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
 | Unauthenticated remote commands | No listener, no IPC, no network. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
@@ -45,6 +45,10 @@ nothing it does not have to, and keep what it learns local.
 
 ## Known limitations
 
+- rustup, dotnet, corepack and go also search parent directories of the
+  working directory. On Windows those parents are `AppData\Local\steward\data`,
+  the user profile and `C:\`; a `rust-toolchain.toml`, `global.json`,
+  `package.json` or `go.mod` placed there would still affect probes.
 - The database is not encrypted; it relies on file permissions. On unix the
   data directory is created with mode 0700. On Windows it lives in the
   user's `%LOCALAPPDATA%`.

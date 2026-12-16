@@ -62,8 +62,9 @@ Everything stays in one SQLite file. `steward data path` prints it:
 | Linux | `$XDG_DATA_HOME/steward/steward.db` (usually `~/.local/share/steward/steward.db`) |
 
 Override with `--db <path>` or `STEWARD_DB`. On Windows steward also creates
-an empty `probe-cwd` folder next to the database; version probes run there so
-project files cannot change their behaviour.
+an empty `probe-cwd` folder in the default data folder above (even when
+`--db` points elsewhere); version probes run there so project files cannot
+change their behaviour. `data delete --yes` removes it if it is empty.
 
 The 50 most recent scans per environment are kept. To delete everything:
 

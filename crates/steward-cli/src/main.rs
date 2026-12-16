@@ -154,10 +154,24 @@ fn main() -> Result<()> {
     }
 }
 
+/// The platform's local data directory for steward, if the user has a home directory.
+fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "steward").map(|d| d.data_local_dir().to_path_buf())
+}
+
 fn default_db() -> Result<PathBuf> {
-    let dirs = directories::ProjectDirs::from("", "", "steward")
-        .context("no home directory to store data in")?;
-    Ok(dirs.data_local_dir().join("steward.db"))
+    Ok(data_dir()
+        .context("no home directory to store data in")?
+        .join("steward.db"))
+}
+
+/// Probe working directory on Windows. Always under the default data dir, never next to a
+/// `--db` file, so a database placed inside a project cannot put probes under that
+/// project's rust-toolchain.toml, global.json, package.json or go.mod.
+fn probe_path(db: &Path) -> PathBuf {
+    data_dir()
+        .unwrap_or_else(|| db.parent().unwrap_or(Path::new(".")).to_path_buf())
+        .join("probe-cwd")
 }
 
 /// Empty working directory for probes, so project files cannot change what a tool does.
@@ -165,7 +179,7 @@ fn probe_dir(db: &Path) -> Result<PathBuf> {
     if cfg!(unix) {
         return Ok(PathBuf::from("/"));
     }
-    let dir = db.parent().unwrap_or(Path::new(".")).join("probe-cwd");
+    let dir = probe_path(db);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     Ok(dir)
 }
@@ -348,7 +362,7 @@ fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
             deleted.push(p.display().to_string());
         }
     }
-    let probe = db.parent().unwrap_or(Path::new(".")).join("probe-cwd");
+    let probe = probe_path(db);
     // remove_dir only succeeds on an empty directory, so nothing else is ever removed.
     if probe.is_dir() && std::fs::remove_dir(&probe).is_ok() {
         deleted.push(probe.display().to_string());
