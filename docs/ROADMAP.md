@@ -7,6 +7,9 @@ actions, conservative automation, minimal idle resources, no telemetry, no
 mandatory cloud, core works without an LLM. Output distinguishes observed
 facts, vendor claims, community reports, inferences and hypotheses.
 
+Full requirements per phase: [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md), section 20
+for the phase list and sections 5 to 19 for what each feature must do.
+
 ## Phase 1: Foundation (in progress)
 
 | Milestone | Status |

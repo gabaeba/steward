@@ -67,6 +67,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Docs and claims
 
+- `docs/PRODUCT_BRIEF.md` is the owner's requirements, verbatim. Read the
+  sections for a phase before starting it. Change the file only at the
+  owner's request. Where a later owner decision in `docs/DECISIONS.md`
+  differs (for example ADR-015, CI on `main` only), the decision wins.
 - Keep `README.md` and `docs/` true to the code in the same change.
 - Never claim a platform level that was not reached. Update
   `docs/PLATFORM_SUPPORT.md` only with evidence (a passing CI run or a real

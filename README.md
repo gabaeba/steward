@@ -79,6 +79,7 @@ Machine identity is stored only as a salted hash.
 ## Documentation
 
 - [AGENTS.md](AGENTS.md): build, test and contribution rules
+- [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md) (the owner's requirements)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/SECURITY.md](docs/SECURITY.md)
 - [docs/DECISIONS.md](docs/DECISIONS.md)
