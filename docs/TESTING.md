@@ -1,0 +1,55 @@
+# Testing
+
+```sh
+cargo test --workspace --locked
+```
+
+## What is covered
+
+| Area | Where | Kind |
+|---|---|---|
+| Version extraction, sanitizing, timestamps | `steward-core/src/text.rs` | unit |
+| Diff (added, removed, version, OS, not-compared sources) | `steward-core/src/diff.rs` | unit |
+| Diagnostics (disk thresholds and dedupe, PATH, multiple installs) | `steward-core/src/findings.rs` | unit |
+| `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection | `steward-discovery/src/wsl.rs` | fixtures |
+| os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision | `steward-discovery/src/unix.rs` | fixtures |
+| Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
+| Java, Go, Python, Node version outputs; install hints; dedupe; tool names safe for argv | `steward-discovery/src/tools.rs` | fixtures |
+| Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
+| `Info.plist` XML and binary | `steward-discovery/src/macos.rs` | fixtures |
+| ioreg UUID, machine id hashing | `steward-discovery/src/identity.rs` | fixtures |
+| WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
+| Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
+| Fresh migration, idempotent reopen, newer schema refused, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
+| Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
+
+On Windows: 55 tests pass and 2 are ignored (opt-in). On Linux and macOS
+the PATH-walk test is Windows-only, the locate-script test is unix-only and the
+real-WSL file is empty, so 55 should pass and 1 be ignored.
+
+## Opt-in tests
+
+```sh
+# Real WSL distro scan. Refuses to run if the distro is not already running.
+STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real_wsl -- --ignored --nocapture
+
+# Store timing: 5,000-component scan insert, load and diff. Prints, never asserts on time.
+cargo test -p steward-store --release --test store -- --ignored --nocapture timing
+```
+
+## Fixtures
+
+Parsers are pure functions; their inputs live in
+`crates/steward-discovery/tests/fixtures/`, kept byte-exact by
+`.gitattributes` (`-text`). The folder README marks each file `recorded`
+(real tool, source OS and version, scrubbed) or `synthesized`. When you add a
+parser, add a fixture; record it from a real tool if you can, and scrub user
+names, hostnames and anything employer-related.
+
+## CI
+
+`.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
+ubuntu-latest, windows-latest and macos-latest; `x86_64-apple-darwin` build on
+macOS; `aarch64-unknown-linux-gnu` build on Linux with
+`gcc-aarch64-linux-gnu`; `cargo deny check advisories`. The CLI smoke test
+runs a real read-only scan on each runner.

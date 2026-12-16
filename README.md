@@ -3,5 +3,90 @@
 Local-first personal software maintenance and workstation intelligence for
 Windows, macOS, Linux and WSL, written in Rust.
 
-Status: bootstrapping Phase 1 (read-only discovery CLI). See `docs/` once the
-foundation lands.
+steward answers "what is installed on this machine, where did it come from,
+and what changed since last time?" It runs locally, stores its history in a
+local SQLite file, sends nothing anywhere and needs no account or LLM.
+
+## Status
+
+Phase 1 (foundation) is in progress on branch `phase-1-foundation`: a
+**read-only** discovery CLI with local history and scan-to-scan change
+detection. It never installs, updates or removes anything. See
+[docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
+
+What a scan collects today:
+
+- OS name, version and build; hardware summary; memory, swap, uptime, disks.
+- Developer tools and package managers on the search path (rustc, cargo, go,
+  node, npm, python, java, git, docker, winget, brew, apt, ...), each
+  confirmed by running its version command.
+- Installed apps: Windows uninstall registry keys, macOS `.app` bundles.
+- Linux packages: dpkg, rpm, pacman, flatpak, snap.
+- WSL (from Windows): distro list with state and disk size, and, only when
+  you ask, the tools and packages inside a running distro.
+- Basic diagnostics: low disk space, missing PATH entries, tools installed
+  more than once.
+
+Platform coverage differs by OS; [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md)
+says exactly what has been tested where.
+
+## Quickstart
+
+Requires a stable Rust toolchain (edition 2024).
+
+```sh
+cargo build --release
+./target/release/steward scan                       # scan this machine
+./target/release/steward scan --wsl Ubuntu-24.04    # Windows: also scan one running distro
+./target/release/steward changes                    # what changed since the previous scan
+./target/release/steward inventory --kind tool      # tool | package-manager | app | package
+./target/release/steward inventory --search python
+./target/release/steward health                     # diagnostics; prints little when healthy
+./target/release/steward capabilities               # what each adapter could and could not do
+./target/release/steward environments               # host and WSL distros
+```
+
+Every command accepts `--json`. Read commands take `--env host` (default) or
+`--env wsl:<distro>`. `scan` never starts a stopped WSL distro unless you pass
+`--allow-start`; `--all-running-wsl` scans running distros except Docker
+Desktop's. Set `STEWARD_LOG=debug` to log each command steward runs to stderr.
+
+## Your data
+
+Everything stays in one SQLite file. `steward data path` prints it:
+
+| OS | Default location |
+|---|---|
+| Windows | `%LOCALAPPDATA%\steward\data\steward.db` |
+| macOS | `~/Library/Application Support/steward/steward.db` |
+| Linux | `$XDG_DATA_HOME/steward/steward.db` (usually `~/.local/share/steward/steward.db`) |
+
+Override with `--db <path>` or `STEWARD_DB`. On Windows steward also creates
+an empty `probe-cwd` folder next to the database; version probes run there so
+project files cannot change their behaviour.
+
+The 50 most recent scans per environment are kept. To delete everything:
+
+```sh
+steward data delete --yes
+```
+
+The database is a plain SQLite file you can open with any SQLite client.
+Machine identity is stored only as a salted hash.
+
+## Documentation
+
+- [AGENTS.md](AGENTS.md): build, test and contribution rules
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+- [docs/SECURITY.md](docs/SECURITY.md)
+- [docs/DECISIONS.md](docs/DECISIONS.md)
+- [docs/TESTING.md](docs/TESTING.md)
+
+## Repository notes
+
+The repository is private on a GitHub Free account, so branch protection is
+not available (the API returns HTTP 403). CI runs on Linux, Windows and macOS;
+private-repo minutes are billed with multipliers (Windows x2, macOS x10), so
+the matrix is kept small.
+
+No license has been chosen yet.
