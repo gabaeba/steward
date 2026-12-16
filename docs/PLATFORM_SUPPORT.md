@@ -52,6 +52,18 @@ WSL with flags `1` and `0`).
 
 No capability is at level 5 yet.
 
+## Known behavior
+
+- `wsl.exe --list --verbose` can take 10 s or more, and sometimes exceeds the
+  15 s probe timeout, while WSL compacts a distro's virtual disk (state
+  `Compacting`). The `wsl.distros` capability then reports `failed` and
+  selected distros are reported as not scanned; nothing is started.
+- `--allow-start` starts only a `Stopped` distro. A distro in a transitional
+  state (`Compacting`, `Installing`, `Converting`) is skipped as busy.
+- Distro states are matched as English words (`Running`, `Stopped`). Where
+  `wsl.exe` localizes them, distros read as busy and are skipped: safe, but
+  not scanned. Not tested on a non-English Windows.
+
 ## Not supported in Phase 1
 
 - Package listings from winget, scoop, Chocolatey, Homebrew, MacPorts, npm

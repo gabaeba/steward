@@ -74,7 +74,13 @@ fn disposition_text(d: Option<&WslDistro>, disposition: Disposition) -> &'static
     match disposition {
         Disposition::Scan => "scanned",
         Disposition::SkippedStopped => "skipped: stopped (pass --allow-start to start it)",
+        Disposition::SkippedBusy => {
+            "skipped: busy (not Running or Stopped); not started, try again later"
+        }
         Disposition::NotFound => "not found",
+        Disposition::ListUnavailable => {
+            "not scanned: the WSL distro list could not be read (see `steward capabilities`)"
+        }
         Disposition::NotSelected if d.is_some_and(WslDistro::docker_desktop) => {
             "not selected (Docker Desktop distro)"
         }

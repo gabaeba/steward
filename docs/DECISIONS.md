@@ -48,7 +48,9 @@ environment.
 `steward scan` on Windows lists distros (`wsl.exe --list --verbose`, plus the
 Lxss registry for GUID and VHDX size) without starting any. Inventory inside
 a distro only for `--wsl NAME` or `--all-running-wsl`; stopped distros are
-skipped unless `--allow-start`. `--all-running-wsl` excludes
+skipped unless `--allow-start`, which starts only a `Stopped` distro;
+transitional states (`Compacting`, `Installing`, ...) are always skipped. If
+the distro list cannot be read, nothing is scanned. `--all-running-wsl` excludes
 `docker-desktop*`. WSL is never shut down. Inside a distro, `/mnt/<drive>`
 dirs are skipped (the caller decides, not the script) so Windows binaries
 are never attributed to Linux.

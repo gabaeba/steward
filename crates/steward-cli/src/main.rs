@@ -206,31 +206,27 @@ async fn scan(
     store.save_machine(&host.machine)?;
     let mut outcomes = vec![record(&mut store, host.report)?];
 
-    let mut plan = Vec::new();
+    let plan = wsl::plan(
+        host.wsl_distros.as_deref(),
+        wsl_names,
+        all_running,
+        allow_start,
+    );
     let distros = host.wsl_distros.unwrap_or_default();
-    if !distros.is_empty() {
-        for d in &distros {
-            store.save_environment(&wsl::environment(&host.machine.id, d))?;
+    for d in &distros {
+        store.save_environment(&wsl::environment(&host.machine.id, d))?;
+    }
+    for (name, disposition) in &plan {
+        let Some(d) = distros.iter().find(|d| &d.name == name) else {
+            continue;
+        };
+        if *disposition != Disposition::Scan {
+            continue;
         }
-        plan = wsl::plan(&distros, wsl_names, all_running, allow_start);
-        for (name, disposition) in &plan {
-            let Some(d) = distros.iter().find(|d| &d.name == name) else {
-                continue;
-            };
-            if *disposition != Disposition::Scan {
-                continue;
-            }
-            tracing::info!(distro = %name, running = d.running(), "scanning WSL distro");
-            let env = wsl::environment(&host.machine.id, d);
-            let report =
-                scan_wsl_distro(&WslExec::new(&d.name, cwd.clone()), env, d.vhdx_bytes).await;
-            outcomes.push(record(&mut store, report)?);
-        }
-    } else if !wsl_names.is_empty() || all_running {
-        plan = wsl_names
-            .iter()
-            .map(|n| (n.clone(), Disposition::NotFound))
-            .collect();
+        tracing::info!(distro = %name, running = d.running(), "scanning WSL distro");
+        let env = wsl::environment(&host.machine.id, d);
+        let report = scan_wsl_distro(&WslExec::new(&d.name, cwd.clone()), env, d.vhdx_bytes).await;
+        outcomes.push(record(&mut store, report)?);
     }
 
     let total_ms = started.elapsed().as_millis();
@@ -263,7 +259,7 @@ fn latest(store: &Store, selector: &str, n: usize) -> Result<(Environment, Vec<S
     let scans = store.recent_scans(&env, n)?;
     if scans.is_empty() {
         bail!(
-            "{selector} has not been scanned yet; run `steward scan`{}",
+            "{selector} has not been scanned yet; run `steward scan{}`",
             wsl_hint(&env)
         );
     }

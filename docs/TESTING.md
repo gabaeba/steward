@@ -23,9 +23,9 @@ cargo test --workspace --locked
 | Fresh migration, idempotent reopen, newer schema refused, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 57 tests pass and 2 are ignored (opt-in). On Linux and macOS
+On Windows: 59 tests pass and 2 are ignored (opt-in). On Linux and macOS
 the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty, so 57 should pass and 1 be ignored.
+real-WSL file is empty, so 59 should pass and 1 be ignored.
 
 ## Opt-in tests
 
@@ -36,6 +36,14 @@ STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real
 # Store timing: 5,000-component scan insert, load and diff. Prints, never asserts on time.
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
 ```
+
+The real-WSL test fails, by design, when `wsl.exe --list --verbose` does not
+answer within 15 s. Observed on 2026-12-16: while WSL compacted the
+distro's virtual disk (state `Compacting`), the listing took about 10 s on one
+run and more than 15 s on another. Wait for the distro to be `Running` or
+`Stopped` and re-run. In that situation `steward scan --wsl NAME` reports the
+`wsl.distros` capability as failed and marks the distro "not scanned: the WSL
+distro list could not be read", never "not found", and never starts it.
 
 ## Fixtures
 

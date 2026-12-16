@@ -19,6 +19,12 @@ impl WslDistro {
         self.state.eq_ignore_ascii_case("running")
     }
 
+    /// Only a `Stopped` distro may be started on request. Transitional states (`Installing`,
+    /// `Converting`, `Compacting`, `Uninstalling`) mean another operation owns the distro.
+    pub fn stopped(&self) -> bool {
+        self.state.eq_ignore_ascii_case("stopped")
+    }
+
     /// Docker Desktop's own distros: managed by Docker, never scanned implicitly.
     pub fn docker_desktop(&self) -> bool {
         self.name.to_ascii_lowercase().starts_with("docker-desktop")
@@ -114,27 +120,41 @@ pub enum Disposition {
     Scan,
     /// Selected but stopped; `--allow-start` was not given.
     SkippedStopped,
+    /// Selected but in a transitional state such as `Compacting`; never started or scanned.
+    SkippedBusy,
     NotSelected,
     NotFound,
+    /// Selected, but the distro list could not be read (for example `wsl.exe` timed out while
+    /// WSL was compacting a virtual disk), so its state is unknown and it is not touched.
+    ListUnavailable,
 }
 
 /// Decides which distros to scan. Explicit names win; `all_running` adds running distros
 /// except Docker Desktop's. A stopped distro is never started without `allow_start`.
+/// `distros` is `None` when enumeration failed: nothing is scanned, since no state is known.
 pub fn plan(
-    distros: &[WslDistro],
+    distros: Option<&[WslDistro]>,
     selected: &[String],
     all_running: bool,
     allow_start: bool,
 ) -> Vec<(String, Disposition)> {
+    let Some(distros) = distros else {
+        return selected
+            .iter()
+            .map(|s| (s.clone(), Disposition::ListUnavailable))
+            .collect();
+    };
     let mut out: Vec<(String, Disposition)> = distros
         .iter()
         .map(|d| {
             let named = selected.iter().any(|s| s.eq_ignore_ascii_case(&d.name));
             let disposition = if named {
-                if d.running() || allow_start {
+                if d.running() || (d.stopped() && allow_start) {
                     Disposition::Scan
-                } else {
+                } else if d.stopped() {
                     Disposition::SkippedStopped
+                } else {
+                    Disposition::SkippedBusy
                 }
             } else if all_running && d.running() && !d.docker_desktop() {
                 Disposition::Scan
@@ -222,7 +242,7 @@ mod tests {
         ];
         use Disposition::*;
         let p = plan(
-            &distros,
+            Some(&distros),
             &[
                 "ubuntu-26.04".into(),
                 "docker-desktop".into(),
@@ -240,8 +260,36 @@ mod tests {
                 ("Nope".into(), NotFound)
             ]
         );
-        let p = plan(&distros, &["Debian".into()], false, true);
+        let p = plan(Some(&distros), &["Debian".into()], false, true);
         assert_eq!(p[2], ("Debian".into(), Scan));
+    }
+
+    #[test]
+    fn allow_start_never_touches_a_distro_in_a_transitional_state() {
+        // Observed 2026-12-16: Ubuntu-26.04 in `Compacting` while another tool compacted its disk.
+        let distros = [d("Ubuntu-26.04", "Compacting"), d("Debian", "Installing")];
+        let p = plan(
+            Some(&distros),
+            &["Ubuntu-26.04".into(), "Debian".into()],
+            true,
+            true,
+        );
+        assert!(
+            p.iter().all(|(_, x)| *x == Disposition::SkippedBusy),
+            "{p:?}"
+        );
+    }
+
+    #[test]
+    fn failed_enumeration_is_not_reported_as_not_found() {
+        use Disposition::*;
+        let p = plan(None, &["Ubuntu-26.04".into()], true, true);
+        assert_eq!(p, [("Ubuntu-26.04".into(), ListUnavailable)]);
+        assert!(plan(None, &[], true, true).is_empty());
+        assert_eq!(
+            plan(Some(&[]), &["Ubuntu".into()], false, false),
+            [("Ubuntu".into(), NotFound)]
+        );
     }
 
     #[test]
@@ -252,12 +300,12 @@ mod tests {
             d("Debian", "Stopped"),
         ];
         use Disposition::*;
-        let p = plan(&distros, &[], true, false);
+        let p = plan(Some(&distros), &[], true, false);
         assert_eq!(
             p.iter().map(|(_, x)| *x).collect::<Vec<_>>(),
             [Scan, NotSelected, NotSelected]
         );
-        let p = plan(&distros, &["docker-desktop".into()], true, false);
+        let p = plan(Some(&distros), &["docker-desktop".into()], true, false);
         assert_eq!(p[1].1, Scan);
     }
 }

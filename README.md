@@ -48,7 +48,8 @@ cargo build --release
 
 Every command accepts `--json`. Read commands take `--env host` (default) or
 `--env wsl:<distro>`. `scan` never starts a stopped WSL distro unless you pass
-`--allow-start`; `--all-running-wsl` scans running distros except Docker
+`--allow-start`, and never touches one in a transitional state such as
+`Compacting`; `--all-running-wsl` scans running distros except Docker
 Desktop's. Set `STEWARD_LOG=debug` to log each command steward runs to stderr.
 
 ## Your data

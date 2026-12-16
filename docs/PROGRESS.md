@@ -32,7 +32,7 @@ Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
 |---|---|
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
-| `cargo test --workspace --locked` | pass: 57 passed, 2 ignored |
+| `cargo test --workspace --locked` | pass: 59 passed, 2 ignored |
 | `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo check --target x86_64-unknown-linux-gnu` with bundled SQLite | not possible here: no `x86_64-linux-gnu-gcc` |
