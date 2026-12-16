@@ -9,7 +9,7 @@ local SQLite file, sends nothing anywhere and needs no account or LLM.
 
 ## Status
 
-Phase 1 (foundation) is in progress on branch `phase-1-foundation`: a
+Phase 1 (foundation) is on `develop`, not yet released to `main`: a
 **read-only** discovery CLI with local history and scan-to-scan change
 detection. It never installs, updates or removes anything. See
 [docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
@@ -86,9 +86,13 @@ Machine identity is stored only as a salted hash.
 
 ## Repository notes
 
+Work happens on `develop`, the default branch. `main` holds released versions
+and changes only when `develop` is promoted with a version bump. CI runs only
+on pushes to `main`, on Linux, Windows and macOS, because private-repo
+minutes are limited and billed with multipliers (Windows x2, macOS x10).
+Release builds come from `main`. Details in `AGENTS.md`.
+
 The repository is private on a GitHub Free account, so branch protection is
-not available (the API returns HTTP 403). CI runs on Linux, Windows and macOS;
-private-repo minutes are billed with multipliers (Windows x2, macOS x10), so
-the matrix is kept small.
+not available (the API returns HTTP 403).
 
 No license has been chosen yet.

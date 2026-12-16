@@ -20,8 +20,9 @@ STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
 ```
 
-All four gates must pass before a commit. CI runs them on Linux, Windows and
-macOS, plus `cargo check` for `x86_64-apple-darwin`, a cross build for
+All four gates must pass locally before a commit. CI runs them only on pushes
+to `main` (see "Branches, CI and releases"), on Linux, Windows and macOS, plus
+`cargo check` for `x86_64-apple-darwin`, a cross build for
 `aarch64-unknown-linux-gnu`, and a RustSec advisory check.
 
 ## Layout
@@ -72,10 +73,27 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   run you performed).
 - Record measured numbers in `docs/PROGRESS.md`, not estimates.
 
+## Branches, CI and releases
+
+- `develop` is the perpetual integration branch and the repository default.
+  All work targets `develop`: commit there directly for small changes, or use
+  a short-lived feature branch merged into `develop` for larger ones.
+- `main` holds released versions only. It changes only by promoting `develop`
+  to `main`, and a promotion always bumps the version.
+- To release: on `develop`, bump `version` under `[workspace.package]` in the
+  root `Cargo.toml` and update `docs/PROGRESS.md`, run the four gates locally,
+  then promote `develop` to `main` (fast-forward when possible).
+- CI (`.github/workflows/ci.yml`) runs only on pushes to `main`, because
+  GitHub Actions minutes are limited. It does not run on `develop`, feature
+  branches or pull requests. To check `develop` before promoting, start the
+  workflow manually (`gh workflow run CI --ref develop`); this costs minutes.
+- Release builds are made from `main` only, after CI passes on the promoted
+  commit. Never build or publish a release from `develop`.
+- Never commit directly to `main`, never force-push `main` or `develop`.
+
 ## Git
 
-- Follow the existing branch and commit style; small, logically grouped commits
-  that each build.
+- Small, logically grouped commits that each build.
 - Do not mention assistants, AI or generated code in branch names, commit
   messages, PR text or authorship metadata. No co-author trailers.
 - Never commit databases, logs, scan output or evidence files.

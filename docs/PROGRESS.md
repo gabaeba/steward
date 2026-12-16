@@ -2,7 +2,7 @@
 
 ## Phase 1 status (2026-12-16)
 
-Done on branch `phase-1-foundation`, not yet merged:
+Done on `develop`, not yet promoted to `main` (no release yet):
 
 - Workspace with `steward-core`, `steward-discovery`, `steward-store`,
   `steward-cli`; `Cargo.lock` committed.

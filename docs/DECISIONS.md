@@ -102,3 +102,17 @@ Private repository on GitHub Free: branch protection is unavailable (HTTP
 only on Linux, cross-target steps folded into existing jobs (`x86_64-apple-darwin`
 is `cargo check` only, `aarch64-unknown-linux-gnu` is a full cross build),
 advisories in a separate small Linux job.
+
+## ADR-015: develop and main, CI on main only
+
+Decided by the owner on 2026-12-16 to save Actions minutes. `develop` is the
+perpetual integration branch and the GitHub default branch; all work targets
+it. `main` changes only when `develop` is promoted, and every promotion bumps
+the workspace version. CI runs only on pushes to `main` (plus manual
+`workflow_dispatch`), never on `develop`, feature branches or pull requests.
+Release builds come from `main` after CI passes.
+
+Tradeoff: a cross-platform break (macOS or Linux only) is found after the
+promotion rather than before it. It is fixed on `develop` and promoted again;
+a manual CI run on `develop` before promoting avoids that at the cost of one
+extra run.

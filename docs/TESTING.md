@@ -56,6 +56,13 @@ names, hostnames and anything employer-related.
 
 ## CI
 
+CI runs only on pushes to `main`, that is, when `develop` is promoted for a
+release (see "Branches, CI and releases" in `AGENTS.md`). It does not run on
+`develop`, feature branches or pull requests, so the local gates are the only
+check before a promotion unless the workflow is started by hand
+(`gh workflow run CI --ref develop`). A breakage found by CI is fixed on
+`develop` and promoted again.
+
 `.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
 ubuntu-latest, windows-latest and macos-latest; `cargo check` (not build) for
 `x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build on Linux with
