@@ -1,0 +1,17 @@
+[package]
+name = "steward-store"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde_json = "1.0.157"
+steward-core = { version = "0.1.0", path = "../steward-core" }
+thiserror = "2.0.21"
+
+[dev-dependencies]
+tempfile = "3.27.0"
