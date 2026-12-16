@@ -1,0 +1,26 @@
+# Build output
+/target/
+
+# Local data: never commit scan databases or diagnostics
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+/evidence/
+*.log
+
+# Secrets and machine-specific config
+.env
+.env.*
+*.pem
+*.key
+.steward.local.toml
+
+# Editors and OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db

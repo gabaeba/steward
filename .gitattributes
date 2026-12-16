@@ -1,0 +1,3 @@
+* text=auto eol=lf
+# Recorded command output must stay byte-exact (some fixtures are UTF-16LE).
+**/tests/fixtures/** -text
