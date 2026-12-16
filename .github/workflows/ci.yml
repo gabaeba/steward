@@ -43,11 +43,11 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
 
-      - name: Compile for x86_64-apple-darwin
+      - name: Check x86_64-apple-darwin (check only; macOS minutes bill x10)
         if: runner.os == 'macOS'
         run: |
           rustup target add x86_64-apple-darwin
-          cargo build --workspace --locked --target x86_64-apple-darwin
+          cargo check --workspace --locked --target x86_64-apple-darwin
 
       - name: Compile for aarch64-unknown-linux-gnu
         if: runner.os == 'Linux'

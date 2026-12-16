@@ -21,8 +21,8 @@ cargo test -p steward-store --release --test store -- --ignored --nocapture timi
 ```
 
 All four gates must pass before a commit. CI runs them on Linux, Windows and
-macOS, plus cross-compiles for `x86_64-apple-darwin` and
-`aarch64-unknown-linux-gnu` and checks RustSec advisories.
+macOS, plus `cargo check` for `x86_64-apple-darwin`, a cross build for
+`aarch64-unknown-linux-gnu`, and a RustSec advisory check.
 
 ## Layout
 

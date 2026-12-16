@@ -97,5 +97,6 @@ The owner has not chosen a license. No `LICENSE` file until they do.
 
 Private repository on GitHub Free: branch protection is unavailable (HTTP
 403) and Actions minutes bill Windows x2 and macOS x10. One job per OS, fmt
-only on Linux, cross-compile checks folded into existing jobs, advisories in
-a separate small Linux job.
+only on Linux, cross-target steps folded into existing jobs (`x86_64-apple-darwin`
+is `cargo check` only, `aarch64-unknown-linux-gnu` is a full cross build),
+advisories in a separate small Linux job.
