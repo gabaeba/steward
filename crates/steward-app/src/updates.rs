@@ -6,11 +6,12 @@ use anyhow::{Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{Evidence, Facts};
 use steward_core::text::format_day;
+use steward_online::Source;
 use steward_store::Store;
 
 use crate::check::{
-    CheckOptions, DAY_MS, ItemReport, NotAsked, OPERATING_SYSTEM, StoredReports, Support, Topic,
-    stored_reports,
+    CheckOptions, DAY_MS, Failed, ItemReport, NotAsked, Notes, OPERATING_SYSTEM, StoredReports,
+    Support, Topic, stored_reports,
 };
 use crate::settings::UpdateSettings;
 
@@ -619,6 +620,226 @@ impl Updates {
             Some(n) => bail!("no source is asked about {query}: {}", n.reason),
             None => bail!("the latest scan has no {query:?}; see `steward inventory`"),
         }
+    }
+}
+
+/// Installs of one package with the same verdict, one group each with how many there are: a
+/// Debian source package is often installed as ten binary packages.
+pub fn same_update<'a>(items: &[&'a Judged]) -> Vec<(&'a Judged, usize)> {
+    let mut groups: Vec<(&Judged, usize)> = Vec::new();
+    for i in items {
+        let same = |g: &&mut (&Judged, usize)| {
+            let (a, b) = (&g.0.report, &i.report);
+            (&a.environment, &a.ecosystem, &a.package, &a.installed)
+                == (&b.environment, &b.ecosystem, &b.package, &b.installed)
+                && g.0.verdict == i.verdict
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.1 += 1,
+            None => groups.push((i, 1)),
+        }
+    }
+    groups
+}
+
+/// The dimensions no source says anything about.
+pub const NOT_JUDGED: [&str; 4] = [
+    "performance",
+    "compatibility",
+    "features",
+    "migration effort",
+];
+
+/// Why a group of installs has its label, and every stored answer that says so: everything
+/// `steward explain` shows, in its order. Times are milliseconds, for each front end to word.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Explanation {
+    pub environment: String,
+    pub ecosystem: String,
+    pub package: String,
+    pub installed: String,
+    /// Set for the operating system, which is named by it alone.
+    pub os_name: Option<String>,
+    /// The version the label is about.
+    pub version: Option<String>,
+    pub installs: usize,
+    /// `None`: no newer version known, nothing to decide.
+    pub label: Option<Label>,
+    pub reasons: Vec<MarkedReason>,
+    /// Only with a label. The dimensions in [`NOT_JUDGED`] have no source.
+    pub dimensions: Option<DimensionWords>,
+    pub failed: Vec<Failed>,
+    /// Support of a line that has not ended. An ended one is a reason.
+    pub support: Option<Support>,
+    /// Advisories the newer version fixes, and those it brings.
+    pub fixes: Vec<AdvisoryNote>,
+    pub brings: Vec<AdvisoryNote>,
+    pub notes: Option<Notes>,
+    /// Why there are no release notes, when there is a version to have them for.
+    pub notes_missing: Option<String>,
+    pub scanned_ms: i64,
+    /// The stored answers the reasons cite, numbered from 1 in the order first cited.
+    pub sources: Vec<SourceNote>,
+}
+
+/// One reason with the sources it rests on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkedReason {
+    pub text: String,
+    /// Numbers of [`Explanation::sources`].
+    pub sources: Vec<usize>,
+    /// The scan says it.
+    pub from_scan: bool,
+}
+
+/// The dimensions as `--json` words them, with `_` as a space.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DimensionWords {
+    pub security: String,
+    pub stability: String,
+    pub breaking_changes: String,
+    pub rollback: String,
+    pub age_days: Option<i64>,
+    pub confidence: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdvisoryNote {
+    pub id: String,
+    /// From its record, when steward read it.
+    pub summary: Option<String>,
+    pub aliases: Vec<String>,
+}
+
+/// A stored answer, as an explanation lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SourceNote {
+    pub number: usize,
+    pub title: String,
+    /// Package and version, when the answer is about one version.
+    pub about: Option<String>,
+    /// Fact, vendor claim or community report, in words.
+    pub kind: String,
+    pub retrieved_at_ms: i64,
+    pub url: String,
+}
+
+/// The words of a value as `--json` writes it, with `_` as a space.
+fn word(v: impl Serialize) -> String {
+    serde_json::json!(v)
+        .as_str()
+        .unwrap_or_default()
+        .replace('_', " ")
+}
+
+/// Builds what `steward explain` shows for `installs` installs judged like `i`. `evidence` holds
+/// the stored answers by id; `scanned_ms` is when the environment was scanned.
+pub fn explanation(
+    i: &Judged,
+    installs: usize,
+    evidence: &HashMap<i64, Evidence>,
+    scanned_ms: i64,
+) -> Explanation {
+    let (r, v) = (&i.report, &i.verdict);
+    // Short numbers instead of row ids. An advisory's record is quoted, not numbered.
+    let mut rows: Vec<i64> = Vec::new();
+    let reasons = v
+        .reasons
+        .iter()
+        .map(|reason| {
+            let cited = reason.evidence.iter().filter(|id| {
+                evidence
+                    .get(id)
+                    .is_some_and(|e| !matches!(e.facts, Facts::Advisory(_)))
+            });
+            let sources = cited
+                .map(|id| match rows.iter().position(|r| r == id) {
+                    Some(n) => n + 1,
+                    None => {
+                        rows.push(*id);
+                        rows.len()
+                    }
+                })
+                .collect();
+            MarkedReason {
+                text: reason.text.clone(),
+                sources,
+                from_scan: reason.from_scan,
+            }
+        })
+        .collect();
+    let dimensions = v.label.map(|_| {
+        let d = &v.dimensions;
+        DimensionWords {
+            security: word(d.security),
+            stability: word(d.stability),
+            breaking_changes: word(d.breaking_changes),
+            rollback: word(d.rollback),
+            age_days: d.age_days,
+            confidence: word(d.confidence),
+        }
+    });
+    let advisories = |ids: &Option<Vec<String>>| -> Vec<AdvisoryNote> {
+        let ids = ids.as_deref().unwrap_or_default();
+        ids.iter()
+            .map(|id| {
+                let record = r
+                    .evidence
+                    .iter()
+                    .filter_map(|c| evidence.get(&c.id))
+                    .find_map(|e| match &e.facts {
+                        Facts::Advisory(a) if a.id == *id => Some(a),
+                        _ => None,
+                    });
+                AdvisoryNote {
+                    id: id.clone(),
+                    summary: record.and_then(|a| a.summary.clone()),
+                    aliases: record.map(|a| a.aliases.clone()).unwrap_or_default(),
+                }
+            })
+            .collect()
+    };
+    let sources = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(n, id)| {
+            let e = evidence.get(id)?;
+            let about = &e.subject;
+            Some(SourceNote {
+                number: n + 1,
+                title: Source::parse(&e.source)
+                    .map_or("a stored answer", Source::title)
+                    .to_string(),
+                about: (!about.version.is_empty())
+                    .then(|| format!("{} {}", about.package, about.version)),
+                kind: word(e.kind),
+                retrieved_at_ms: e.retrieved_at_ms,
+                url: e.url.clone(),
+            })
+        })
+        .collect();
+    Explanation {
+        environment: r.environment.clone(),
+        ecosystem: r.ecosystem.clone(),
+        package: r.package.clone(),
+        installed: r.installed.clone(),
+        os_name: i.is_os().then(|| r.name.clone()),
+        version: v.version.clone(),
+        installs,
+        label: v.label,
+        reasons,
+        dimensions,
+        failed: r.failed.clone(),
+        support: r.support.clone().filter(|s| !s.ended),
+        fixes: advisories(&r.fixed_by_newer),
+        brings: advisories(&r.added_by_newer),
+        notes: r.notes.clone(),
+        notes_missing: r
+            .notes_missing
+            .clone()
+            .filter(|_| r.notes.is_none() && v.version.is_some()),
+        scanned_ms,
+        sources,
     }
 }
 

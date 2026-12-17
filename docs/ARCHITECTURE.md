@@ -27,7 +27,7 @@ does.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, run, report), `updates` (the rules that label updates), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network |
 
@@ -128,6 +128,15 @@ question deletes the row.
 4. `judge` adds the dimensions and the reasons. The first reason decided the label; the
    others are worth knowing, such as a release line that has ended. Each names the
    evidence rows it rests on, or the scan.
+5. `same_update` groups installs of one package with the same verdict, and `explanation`
+   gathers everything `steward explain` shows about one group, in its order: reasons
+   with their sources numbered in the order first cited (advisory records are quoted,
+   not numbered), dimensions in words, failed attempts, support, advisories fixed and
+   brought, release notes or why none, and the numbered sources with their times in
+   milliseconds. The CLI and the window word the times and lay it out themselves.
+
+`steward_app::check::disclosure_text` words what a check sends, the same list for every
+front end; it names no CLI flag, so the CLI adds "(--refresh asks again)" itself.
 
 The waiting periods come from the settings (`updates.*`). The label of an update from
 the distribution's archive (`ItemReport::archive`) does not need a release date.

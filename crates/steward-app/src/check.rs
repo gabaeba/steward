@@ -2045,3 +2045,137 @@ fn not_in(mut all: Vec<AdvisoryRef>, other: &[AdvisoryRef]) -> Vec<AdvisoryRef> 
     all.retain(|a| !other.contains(a.id.as_str()));
     all
 }
+
+/// The first line of [`disclosure_text`] when every answer is still fresh. A front end can say
+/// how to ask again.
+pub const ALL_FRESH: &str = "Nothing is sent: every stored answer is still fresh.\n";
+
+/// Everything a check sends, and what it leaves out, in words: shown before anything is sent.
+pub fn disclosure_text(plan: &Plan) -> String {
+    let mut out = String::new();
+    let contacted: Vec<_> = plan.disclosures.iter().filter(|d| d.contacted).collect();
+    match contacted.len() {
+        0 if plan.disclosures.is_empty() => out.push_str("Nothing to ask online.\n"),
+        0 => out.push_str(ALL_FRESH),
+        n => out.push_str(&format!(
+            "An online check contacts {n} host{} over HTTPS and sends only this:\n",
+            if n == 1 { "" } else { "s" }
+        )),
+    }
+    for d in contacted {
+        let title = if d.title == d.host {
+            String::new()
+        } else {
+            format!(" ({})", d.title)
+        };
+        out.push_str(&format!("  {}{title}: {}\n", d.host, sent_to(d)));
+        if let Some(doc) = &d.document {
+            let products: Vec<String> = doc.used_for.iter().map(|p| p.to_string()).collect();
+            out.push_str(&wrapped(&products, ","));
+        }
+        let osv = d.source == "osv";
+        let ask: Vec<_> = d.asks.iter().filter(|a| !a.fresh).collect();
+        let mut ecosystems: Vec<&str> = ask.iter().map(|a| a.ecosystem.as_str()).collect();
+        ecosystems.dedup();
+        for e in ecosystems {
+            let names: Vec<String> = ask
+                .iter()
+                .filter(|a| a.ecosystem == e)
+                .map(|a| {
+                    let versions = a.versions.join(" and ");
+                    format!("{} {versions}", a.package).trim_end().to_string()
+                })
+                .collect();
+            if osv {
+                out.push_str(&format!("   {e}:\n"));
+            }
+            out.push_str(&wrapped(&names, ","));
+        }
+    }
+    if !plan.not_asked.is_empty() {
+        out.push_str("Not sent:\n");
+        for n in &plan.not_asked {
+            out.push_str(&format!("  {} {}\n", n.names.len(), n.reason));
+            if !n.reason.starts_with("no online source") {
+                out.push_str(&wrapped(&n.names, ","));
+            }
+        }
+    }
+    out
+}
+
+/// What one host is sent, in a few words.
+fn sent_to(d: &Disclosure) -> String {
+    if d.document.is_some() {
+        return "one public list, the same for everybody, so no name is sent; read for".into();
+    }
+    let n = d.asks.iter().filter(|a| !a.fresh).count();
+    let s = if n == 1 { "" } else { "s" };
+    let mut out = match d.source {
+        "osv" if n == 0 => "ids of advisories to read".to_string(),
+        "osv" => format!(
+            "{n} package name{s} with versions, newer versions the\n    registries report, and ids of advisories to read"
+        ),
+        "github" => {
+            let y = if n == 1 { "y" } else { "ies" };
+            format!("{n} repositor{y}, for the release notes of newer versions")
+        }
+        _ => format!("{n} package name{s}"),
+    };
+    let source = Source::parse(d.source);
+    if let Some(max) = source.map(Source::max_requests).filter(|m| *m < u32::MAX) {
+        out.push_str(&format!(" (at most {max} requests)"));
+    }
+    let interval = source.map_or(0, |s| s.interval().as_secs());
+    if interval > 1 && n > 1 {
+        let minutes = (n as u64 * interval).div_ceil(60);
+        out.push_str(&format!(
+            ", one every {interval} seconds: up to {minutes} min"
+        ));
+    }
+    let fresh = d.asks.len() - n;
+    if fresh > 0 {
+        out.push_str(&format!("; {fresh} answered recently, not asked again"));
+    }
+    out
+}
+
+/// `items` joined with `sep`, wrapped at about 100 columns and indented.
+pub fn wrapped(items: &[String], sep: &str) -> String {
+    let mut out = String::new();
+    let mut width = 0;
+    for (n, i) in items.iter().enumerate() {
+        let last = n + 1 == items.len();
+        let word = format!("{i}{}", if last { "" } else { sep });
+        if width > 0 && width + word.len() > 96 {
+            out.push('\n');
+            width = 0;
+        }
+        out.push_str(if width == 0 { "    " } else { " " });
+        out.push_str(&word);
+        width += word.len() + 1;
+    }
+    out.push('\n');
+    out
+}
+
+/// `ends 2028-04-30 (Security Support)`.
+pub fn support_text(s: &Support) -> String {
+    let mut out = match (s.ended, s.ends_ms) {
+        (true, Some(ms)) => format!("ended {}", format_day(ms)),
+        (true, None) => "ended".to_string(),
+        (false, Some(ms)) => format!("ends {}", format_day(ms)),
+        (false, None) => "supported, no end date known".to_string(),
+    };
+    // Labels that name no particular kind of support say nothing more.
+    const PLAIN: [&str; 4] = [
+        "Supported",
+        "Support Status",
+        "Service Status",
+        "End of Life",
+    ];
+    if let Some(what) = s.what.as_deref().filter(|w| !PLAIN.contains(w)) {
+        out.push_str(&format!(" ({what})"));
+    }
+    out
+}

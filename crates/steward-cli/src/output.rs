@@ -5,20 +5,19 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use steward_app::check::{
-    CheckReport, Disclosure, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, Support,
+    self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
 use steward_app::settings::UpdateSettings;
-use steward_app::updates::{Judged, Label, Updates};
+use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
 use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
-use steward_core::evidence::{Evidence, Facts};
+use steward_core::evidence::Evidence;
 use steward_core::text::{format_day as day, format_utc};
 use steward_core::{
     CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
     ScanReport, Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
-use steward_online::Source;
 use steward_store::StoredScan;
 
 const KINDS: [ComponentKind; 4] = [
@@ -475,115 +474,16 @@ pub fn print_capabilities(env: &Environment, scan: &StoredScan, json: bool) {
     }
 }
 
-/// `items` joined with `sep`, wrapped at about 100 columns and indented.
-fn wrapped(items: &[String], sep: &str) -> String {
-    let mut out = String::new();
-    let mut width = 0;
-    for (n, i) in items.iter().enumerate() {
-        let last = n + 1 == items.len();
-        let word = format!("{i}{}", if last { "" } else { sep });
-        if width > 0 && width + word.len() > 96 {
-            out.push('\n');
-            width = 0;
-        }
-        out.push_str(if width == 0 { "    " } else { " " });
-        out.push_str(&word);
-        width += word.len() + 1;
-    }
-    out.push('\n');
-    out
-}
-
-/// What one host is sent, in a few words.
-fn sent_to(d: &Disclosure) -> String {
-    if d.document.is_some() {
-        return "one public list, the same for everybody, so no name is sent; read for".into();
-    }
-    let n = d.asks.iter().filter(|a| !a.fresh).count();
-    let s = if n == 1 { "" } else { "s" };
-    let mut out = match d.source {
-        "osv" if n == 0 => "ids of advisories to read".to_string(),
-        "osv" => format!(
-            "{n} package name{s} with versions, newer versions the\n    registries report, and ids of advisories to read"
-        ),
-        "github" => {
-            let y = if n == 1 { "y" } else { "ies" };
-            format!("{n} repositor{y}, for the release notes of newer versions")
-        }
-        _ => format!("{n} package name{s}"),
-    };
-    let source = Source::parse(d.source);
-    if let Some(max) = source.map(Source::max_requests).filter(|m| *m < u32::MAX) {
-        out.push_str(&format!(" (at most {max} requests)"));
-    }
-    let interval = source.map_or(0, |s| s.interval().as_secs());
-    if interval > 1 && n > 1 {
-        let minutes = (n as u64 * interval).div_ceil(60);
-        out.push_str(&format!(
-            ", one every {interval} seconds: up to {minutes} min"
-        ));
-    }
-    let fresh = d.asks.len() - n;
-    if fresh > 0 {
-        out.push_str(&format!("; {fresh} answered recently, not asked again"));
-    }
-    out
-}
-
 /// Everything a check sends, and what it leaves out. Printed before anything is sent.
 pub fn disclosure_text(plan: &Plan) -> String {
-    let mut out = String::new();
-    let contacted: Vec<_> = plan.disclosures.iter().filter(|d| d.contacted).collect();
-    match contacted.len() {
-        0 if plan.disclosures.is_empty() => out.push_str("Nothing to ask online.\n"),
-        0 => out.push_str(
-            "Nothing is sent: every stored answer is still fresh (--refresh asks again).\n",
-        ),
-        n => out.push_str(&format!(
-            "An online check contacts {n} host{} over HTTPS and sends only this:\n",
-            if n == 1 { "" } else { "s" }
-        )),
-    }
-    for d in contacted {
-        let title = if d.title == d.host {
-            String::new()
-        } else {
-            format!(" ({})", d.title)
-        };
-        out.push_str(&format!("  {}{title}: {}\n", d.host, sent_to(d)));
-        if let Some(doc) = &d.document {
-            let products: Vec<String> = doc.used_for.iter().map(|p| p.to_string()).collect();
-            out.push_str(&wrapped(&products, ","));
+    let text = check::disclosure_text(plan);
+    match text.strip_prefix(check::ALL_FRESH) {
+        Some(rest) => {
+            let fresh = check::ALL_FRESH.trim_end_matches(".\n");
+            format!("{fresh} (--refresh asks again).\n{rest}")
         }
-        let osv = d.source == "osv";
-        let ask: Vec<_> = d.asks.iter().filter(|a| !a.fresh).collect();
-        let mut ecosystems: Vec<&str> = ask.iter().map(|a| a.ecosystem.as_str()).collect();
-        ecosystems.dedup();
-        for e in ecosystems {
-            let names: Vec<String> = ask
-                .iter()
-                .filter(|a| a.ecosystem == e)
-                .map(|a| {
-                    let versions = a.versions.join(" and ");
-                    format!("{} {versions}", a.package).trim_end().to_string()
-                })
-                .collect();
-            if osv {
-                out.push_str(&format!("   {e}:\n"));
-            }
-            out.push_str(&wrapped(&names, ","));
-        }
+        None => text,
     }
-    if !plan.not_asked.is_empty() {
-        out.push_str("Not sent:\n");
-        for n in &plan.not_asked {
-            out.push_str(&format!("  {} {}\n", n.names.len(), n.reason));
-            if !n.reason.starts_with("no online source") {
-                out.push_str(&wrapped(&n.names, ","));
-            }
-        }
-    }
-    out
 }
 
 fn plan_json(plan: &Plan) -> Value {
@@ -683,27 +583,6 @@ fn checked(items: &[&ItemReport]) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => parts.concat(),
     }
-}
-
-/// `ends 2028-04-30 (Security Support)`.
-fn support_text(s: &Support) -> String {
-    let mut out = match (s.ended, s.ends_ms) {
-        (true, Some(ms)) => format!("ended {}", day(ms)),
-        (true, None) => "ended".to_string(),
-        (false, Some(ms)) => format!("ends {}", day(ms)),
-        (false, None) => "supported, no end date known".to_string(),
-    };
-    // Labels that name no particular kind of support say nothing more.
-    const PLAIN: [&str; 4] = [
-        "Supported",
-        "Support Status",
-        "Service Status",
-        "End of Life",
-    ];
-    if let Some(what) = s.what.as_deref().filter(|w| !PLAIN.contains(w)) {
-        out.push_str(&format!(" ({what})"));
-    }
-    out
 }
 
 /// What a check found in one environment. Installs of one package at one version are one line:
@@ -859,37 +738,32 @@ fn ago(ms: i64) -> String {
     format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Installs of one package with the same verdict, one group each: a Debian source package is
-/// often installed as ten binary packages.
-fn same_update<'a>(items: &[&'a Judged]) -> Vec<(&'a Judged, usize)> {
-    let mut groups: Vec<(&Judged, usize)> = Vec::new();
-    for i in items {
-        let same = |g: &&mut (&Judged, usize)| {
-            let (a, b) = (&g.0.report, &i.report);
-            (&a.environment, &a.ecosystem, &a.package, &a.installed)
-                == (&b.environment, &b.ecosystem, &b.package, &b.installed)
-                && g.0.verdict == i.verdict
-        };
-        match groups.iter_mut().find(same) {
-            Some(g) => g.1 += 1,
-            None => groups.push((i, 1)),
-        }
-    }
-    groups
-}
-
 /// `npm lodash 4.17.15 → 4.17.21 (2 installs)`.
 fn update_text(i: &Judged, n: usize) -> String {
     let r = &i.report;
-    let mut out = format!("{} {} {}", r.ecosystem, r.package, r.installed);
-    if i.is_os() {
-        out = r.name.clone();
-    }
-    if let Some(v) = &i.verdict.version {
+    let os = i.is_os().then_some(r.name.as_str());
+    let version = i.verdict.version.as_deref();
+    heading(&r.ecosystem, &r.package, &r.installed, os, version, n)
+}
+
+/// [`update_text`] from its parts: the operating system is named by `os_name` alone.
+fn heading(
+    ecosystem: &str,
+    package: &str,
+    installed: &str,
+    os_name: Option<&str>,
+    version: Option<&str>,
+    n: usize,
+) -> String {
+    let mut out = match os_name {
+        Some(name) => name.to_string(),
+        None => format!("{ecosystem} {package} {installed}"),
+    };
+    if let Some(v) = version {
         out.push_str(&format!(" → {v}"));
     }
     if n > 1 {
-        let what = if r.ecosystem == "deb" {
+        let what = if ecosystem == "deb" {
             "packages"
         } else {
             "installs"
@@ -1060,11 +934,6 @@ pub fn print_updates(u: &Updates, periods: &UpdateSettings, now_ms: i64, json: b
     );
 }
 
-/// The words of a dimension, as `--json` writes them.
-fn word(v: impl serde::Serialize) -> String {
-    json!(v).as_str().unwrap_or_default().replace('_', " ")
-}
-
 /// Why a component has its label, and every stored answer that says so.
 fn explain_text(
     i: &Judged,
@@ -1073,29 +942,26 @@ fn explain_text(
     scanned_ms: i64,
     now_ms: i64,
 ) -> String {
-    let (r, v) = (&i.report, &i.verdict);
-    let mut out = format!("{}: {}\n", r.environment, update_text(i, n));
+    let e = explanation(i, n, evidence, scanned_ms);
+    let mut out = format!(
+        "{}: {}\n",
+        e.environment,
+        heading(
+            &e.ecosystem,
+            &e.package,
+            &e.installed,
+            e.os_name.as_deref(),
+            e.version.as_deref(),
+            e.installs
+        )
+    );
     out.push_str(&format!(
         "  {}\n",
-        v.label
+        e.label
             .map_or("No newer version known: nothing to decide.", Label::text)
     ));
-    // Short numbers instead of row ids.
-    let mut rows: Vec<i64> = Vec::new();
-    for reason in &v.reasons {
-        let mut marks: Vec<String> = reason
-            .evidence
-            .iter()
-            .filter(|id| evidence.get(id).is_some_and(|e| !is_record(e)))
-            .map(|id| {
-                let known = rows.iter().position(|r| r == id);
-                let n = known.unwrap_or_else(|| {
-                    rows.push(*id);
-                    rows.len() - 1
-                });
-                (n + 1).to_string()
-            })
-            .collect();
+    for reason in &e.reasons {
+        let mut marks: Vec<String> = reason.sources.iter().map(usize::to_string).collect();
         if reason.from_scan {
             marks.push("scan".into());
         }
@@ -1106,24 +972,20 @@ fn explain_text(
         };
         out.push_str(&format!("  - {}{marks}\n", reason.text));
     }
-    if v.label.is_some() {
-        let d = &v.dimensions;
+    if let Some(d) = &e.dimensions {
         let age = d.age_days.map_or("not known".into(), |n| {
             format!("{n} day{}", if n == 1 { "" } else { "s" })
         });
         out.push_str(&format!(
             "  security: {}; stability: {}; breaking changes: {}; rollback: {}; age: {age}; confidence: {}\n",
-            word(d.security),
-            word(d.stability),
-            word(d.breaking_changes),
-            word(d.rollback),
-            word(d.confidence),
+            d.security, d.stability, d.breaking_changes, d.rollback, d.confidence,
         ));
-        out.push_str(
-            "  not judged, no source: performance, compatibility, features, migration effort\n",
-        );
+        out.push_str(&format!(
+            "  not judged, no source: {}\n",
+            NOT_JUDGED.join(", ")
+        ));
     }
-    for f in &r.failed {
+    for f in &e.failed {
         let on = day(f.failed_at_ms);
         let what = if f.asked {
             format!("the last attempt to ask {} on {on} failed", f.source)
@@ -1136,74 +998,55 @@ fn explain_text(
             day(f.answer_retrieved_ms)
         ));
     }
-    if let Some(s) = r.support.as_ref().filter(|s| !s.ended) {
+    if let Some(s) = &e.support {
         out.push_str(&format!(
             "  support, according to endoflife.date: {} {}\n",
             s.line,
             support_text(s)
         ));
     }
-    for (title, ids) in [("fixes", &r.fixed_by_newer), ("brings", &r.added_by_newer)] {
-        let ids = ids.as_deref().unwrap_or_default();
-        if ids.is_empty() {
+    for (title, notes) in [("fixes", &e.fixes), ("brings", &e.brings)] {
+        if notes.is_empty() {
             continue;
         }
         out.push_str(&format!(
             "  advisories it {title} (one problem can have several):\n"
         ));
-        for id in ids {
-            let record = r
-                .evidence
-                .iter()
-                .filter_map(|c| evidence.get(&c.id))
-                .find_map(|e| match &e.facts {
-                    Facts::Advisory(a) if a.id == *id => Some(a),
-                    _ => None,
-                });
-            let mut line = format!("    {id}");
-            if let Some(a) = record {
-                if let Some(s) = &a.summary {
-                    line.push_str(&format!(": {s}"));
-                }
-                if !a.aliases.is_empty() {
-                    line.push_str(&format!(" (also {})", a.aliases.join(", ")));
-                }
+        for a in notes {
+            let mut line = format!("    {}", a.id);
+            if let Some(s) = &a.summary {
+                line.push_str(&format!(": {s}"));
+            }
+            if !a.aliases.is_empty() {
+                line.push_str(&format!(" (also {})", a.aliases.join(", ")));
             }
             out.push_str(&line);
             out.push('\n');
         }
     }
-    if let Some(notes) = &r.notes {
+    if let Some(notes) = &e.notes {
         out.push_str(&format!("  release notes: {}\n", notes.url));
-    } else if let Some(why) = r.notes_missing.as_ref().filter(|_| v.version.is_some()) {
+    } else if let Some(why) = &e.notes_missing {
         out.push_str(&format!("  release notes: none, {why}\n"));
     }
     out.push_str("  sources:\n");
     out.push_str(&format!(
         "    [scan] steward scan of {}\n",
-        format_utc(scanned_ms)
+        format_utc(e.scanned_ms)
     ));
-    for (n, id) in rows.iter().enumerate() {
-        let Some(e) = evidence.get(id) else { continue };
-        let source = Source::parse(&e.source).map_or("a stored answer", Source::title);
-        let about = if e.subject.version.is_empty() {
-            String::new()
-        } else {
-            format!(" about {} {}", e.subject.package, e.subject.version)
-        };
+    for s in &e.sources {
+        let about = s.about.as_ref().map(|a| format!(" about {a}"));
         out.push_str(&format!(
-            "    [{}] {source}{about} ({}, {} old): {}\n",
-            n + 1,
-            word(e.kind),
-            ago(now_ms - e.retrieved_at_ms),
-            e.url
+            "    [{}] {}{} ({}, {} old): {}\n",
+            s.number,
+            s.title,
+            about.unwrap_or_default(),
+            s.kind,
+            ago(now_ms - s.retrieved_at_ms),
+            s.url
         ));
     }
     out
-}
-
-fn is_record(e: &Evidence) -> bool {
-    matches!(e.facts, Facts::Advisory(_))
 }
 
 pub fn print_explain(u: &Updates, found: &[&Judged], now_ms: i64, json: bool) {
@@ -1255,9 +1098,9 @@ pub fn print_config_path(path: &Path, json: bool) {
 
 #[cfg(test)]
 mod tests {
-    use steward_app::check::{Cited, Failed, LaterLine, Missing, Topic};
+    use steward_app::check::{Cited, Failed, LaterLine, Missing, Support, Topic};
     use steward_app::updates::{Reason, Verdict, judge};
-    use steward_core::evidence::{Advisory, Subject};
+    use steward_core::evidence::{Advisory, Facts, Subject};
 
     use super::*;
 
