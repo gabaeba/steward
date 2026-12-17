@@ -57,9 +57,9 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `packages.snap` | – | 4 Real env (0 snaps) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (0 snaps) | – |
 | `packages.rpm`, `.pacman`, `.flatpak` | – | 4 Real env as "unavailable" only | 3 Fixtures (synthesized; the M1 rpm query format with the epoch has not run on a real rpm system) | – |
 | Language packages: `packages.npm`, `.cargo`, `.rustup` | 4 Real env (4 npm globals, 1 crate, 3 toolchains) | 4 Real env (npm per nvm node, 0 crates, 1 toolchain) | 3 Fixtures (ran in the CLI smoke test inside WSL, output not checked) | 3 Fixtures (type-checked only) |
-| `packages.go`, `.pip`, `.uv` | 4 Real env (4 Go binaries; pip and uv with 0 items) | 4 Real env as "unavailable" only | 3 Fixtures | 3 Fixtures (type-checked only) |
+| `packages.go`, `.pip`, `.uv` | 4 Real env (4 Go binaries; pip and uv with 0 items) | 4 Real env (pip 0, uv 1 tool, Go with no `~/go/bin`; test tools installed for this) | 3 Fixtures (proven offline in WSL with `unshare -rn`) | 3 Fixtures (type-checked only; not shown offline on macOS yet) |
 | `packages.pnpm` | 4 Real env as "unavailable" only | 4 Real env (empty global dir) | 3 Fixtures | 3 Fixtures (type-checked only) |
-| pipx | – (no adapter: not proven offline, M2) | – | – | – |
+| `packages.pipx` | 4 Real env as "unavailable" only | 4 Real env (1 application; test tools installed for this) | 3 Fixtures (recorded in WSL) | 3 Fixtures (type-checked only; not shown offline on macOS yet) |
 | `packages.choco` | 4 Real env (27 packages) | – | – | – |
 | `packages.winget` | reported as not run, by design (owner decision 5) | – | – | – |
 | `candidates.apt` | – | 4 Real env (55 candidates, dated) | 3 Fixtures (recorded in WSL; ran in the CLI smoke test inside WSL, output not checked) | – |
@@ -95,9 +95,10 @@ No capability is at level 5 yet.
 
 ## Not supported yet
 
-- Package listings from winget, scoop, Chocolatey, Homebrew, MacPorts and
-  pipx (the managers themselves are detected as tools). npm, pnpm, cargo,
-  pip, uv, Go and rustup listings arrived in Phase 2 M2.
+- Package listings from winget (never run, owner decision), Scoop, Homebrew
+  and MacPorts (the managers themselves are detected as tools). npm, pnpm,
+  cargo, pip, pipx, uv, Go and rustup listings arrived in Phase 2 M2,
+  Chocolatey in M3.
 - MSIX/Store apps, services, drivers, startup items.
 - Running steward inside WSL to enumerate other distros (reported as
   unsupported; run it from Windows).

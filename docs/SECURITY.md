@@ -65,9 +65,9 @@ ADR-022). Fetch code arrives in M5; until then steward has no network code.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
-  `snap refresh --list`) are not run by a scan or a check (ADR-019). winget
-  is the one open case: M3 measures whether `winget list` touches the
-  network, and the owner decides with that evidence (decision 5).
+  `snap refresh --list`) are not run by a scan or a check (ADR-019). `winget
+  list` is not run either: M3 measured that it refreshes its index over the
+  network, and the owner decided it is never run (decision 5).
 
 ### What is sent
 

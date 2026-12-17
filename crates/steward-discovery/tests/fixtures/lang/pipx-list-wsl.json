@@ -1,0 +1,47 @@
+{
+    "pipx_spec_version": "0.1",
+    "venvs": {
+        "uv": {
+            "metadata": {
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/home/user/.local/share/pipx/venvs/uv/bin/uv",
+                            "__type__": "Path"
+                        },
+                        {
+                            "__Path__": "/home/user/.local/share/pipx/venvs/uv/bin/uvx",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "uv",
+                        "uvx"
+                    ],
+                    "apps_of_dependencies": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "man_pages": [],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [],
+                    "man_paths_of_dependencies": {},
+                    "package": "uv",
+                    "package_or_url": "uv",
+                    "package_version": "0.13.17",
+                    "pinned": false,
+                    "pip_args": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.5",
+                "python_version": "Python 3.14.4",
+                "source_interpreter": {
+                    "__Path__": "/usr/bin/python3.14",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        }
+    }
+}

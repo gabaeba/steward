@@ -14,7 +14,7 @@ pub const WINGET_SOURCE: &str = "packages.winget";
 /// Chocolatey 2.x lists local packages only.
 pub const CHOCO_ARGS: &[&str] = &["list", "--limit-output"];
 /// Why steward does not run `winget list` (ROADMAP M3, Phase 2 owner decision 5).
-pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16); owner decision pending";
+pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16), so steward never runs it (owner decision, 2026-12-16)";
 
 /// `choco list --limit-output`: one `name|version` line per package.
 pub fn parse_choco(text: &str) -> Result<Vec<Component>, String> {

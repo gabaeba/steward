@@ -112,6 +112,7 @@ after another.
 | `packages.cargo` | the first `cargo` (all share `CARGO_HOME`) | `cargo install --list` | `cargo:<name>` |
 | `packages.pip` | `pip` and `pip3`, one per directory, `pip` preferred | `pip list --user --format=json --disable-pip-version-check --no-input` | `pip:<pip path>:<normalized name>` |
 | `packages.uv` | the first `uv` (the tool directory is shared) | `uv tool list --show-paths --show-version-specifiers` | `uv:<normalized name>` |
+| `packages.pipx` | the first `pipx` (PIPX_HOME is shared) | `pipx list --json` | `pipx:<normalized name>` |
 | `packages.go` | the first `go` | `go env -json GOBIN GOPATH GOROOT`, then `go version -m <dir>` | `go:<binary path>` |
 | `packages.rustup` | the first `rustup` | `rustup toolchain list -v`, then `<toolchain>/bin/rustc --version` | `rustup:<toolchain>` |
 
@@ -131,8 +132,8 @@ after another.
 - `location` of a language package is the manager install that lists it,
   except pnpm (the global directory), uv (the tool's directory, when uv
   prints it), Go (the binary) and rustup (the toolchain directory).
-- pipx has no adapter yet: no pipx was available to show its listing works
-  offline.
+- pipx: the first `pipx`, `pipx list --json`, one package per venv (its main
+  package; injected packages are not listed), key `pipx:<normalized name>`.
 
 ### Windows package managers
 
@@ -143,8 +144,8 @@ after another.
   (see `SECURITY.md`).
 - `packages.winget` never runs winget. Measured on 2026-12-16, `winget list`
   refreshes its source index over the network when the index is older than
-  15 minutes, so the capability is `unavailable` with that reason until the
-  owner decides (Phase 2 decision 5).
+  15 minutes, so the capability is `unavailable` with that reason: the owner
+  decided on 2026-12-16 that steward never runs it (Phase 2 decision 5).
 
 ### Update candidates (`candidates.apt`)
 
@@ -212,7 +213,7 @@ Besides its key, each component carries:
 | `packages.pacman`, `.flatpak`, `.snap` | `pacman`, `flatpak`, `snap` | name or app id | – | none yet |
 | `packages.npm`, `.pnpm` | `npm` | package name | – | `semver` |
 | `packages.cargo` | `crates.io` for registry crates; none for path and git installs | crate name | – | `semver` |
-| `packages.pip`, `.uv` | `pypi` | PEP 503 normalized name | – | `pep440` |
+| `packages.pip`, `.pipx`, `.uv` | `pypi` | PEP 503 normalized name | – | `pep440` |
 | `packages.go` | `go` | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
 | `packages.rustup` | `rustup` | toolchain name | – | `semver` |
 | `packages.choco` | `chocolatey` | package name | – | `dotted` |

@@ -136,7 +136,7 @@ components) was copied and opened with the M1 release build.
 
 ## Phase 2, M2: language package adapters (2026-12-16)
 
-Done on `develop`, except pipx (below). Listings of npm and pnpm globals,
+Done on `develop`; pipx was added after M3 (below). Listings of npm and pnpm globals,
 `cargo install`, pip user installs, uv tools, Go binaries and rustup
 toolchains, one `packages.*` capability each, on every platform and inside
 WSL.
@@ -157,11 +157,14 @@ repository):
   `go version -m` and a toolchain's `rustc` opened no socket, and each gave
   identical stdout when run again with HTTP(S) proxy variables pointing at a
   closed local port.
-- pipx is not installed on this PC or in the distro, so its command could
-  not be shown to work offline and it has no adapter yet.
-- pip, uv and Go are not installed in Ubuntu-26.04, so their commands were
-  shown to work offline on Windows only. Their adapters also run in Linux,
-  macOS and WSL scans, where that has not been shown yet.
+- pipx, pip, uv and Go were not installed in Ubuntu-26.04 at first, so pip,
+  uv and Go were proven on Windows only and pipx not at all. After M3 the
+  owner accepted installing test tools there (apt: pipx 1.8.0, python3-pip
+  25.1.1, golang-go 1.26.8; uv 0.13.17 through pipx; ruff as a uv tool).
+  Then `pipx list --json`, `pip3 list --user ...`, `uv tool list ...`,
+  `go env -json ...` and `go version -m /usr/lib/go/bin` gave identical
+  stdout under `unshare -rn`, and pipx got its adapter (`packages.pipx`).
+  macOS is not shown yet for any of them.
 
 Results:
 
@@ -245,8 +248,8 @@ Results:
 
 Not done in M3, because the command could not be shown to work offline on
 any machine here: Scoop (not installed), Homebrew (macOS), dnf, pacman and
-flatpak candidates (not installed in this distro). winget waits for the
-owner's decision 5.
+flatpak candidates (not installed in this distro). winget is never run (owner
+decision 5, 2026-12-16).
 
 ## Local validation on the development PC
 

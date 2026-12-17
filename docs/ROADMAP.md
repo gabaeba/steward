@@ -55,7 +55,7 @@ host runs are the owner's; until then those platforms stay at the levels
 | 2 | How to validate Phase 1 before Phase 2 code | Install rustup (user-level) and `gcc-aarch64-linux-gnu` with `libc6-dev-arm64-cross` in Ubuntu-26.04, run the Linux gates and the aarch64 cross build there. Done 2026-12-16; results in `PROGRESS.md`. |
 | 3 | Online checks: per-item queries or whole OSV databases (measured 2026-12-16: crates.io 4 MB, Go 13 MB, PyPI 39 MB, Debian 93 MB, npm 225 MB, Ubuntu 956 MB) | Per-item queries: package names and versions go to each source, always shown first by the dry run. |
 | 4 | `deny.toml` exceptions for GPUI's two MPL-2.0 crates, `dwrote` and `cbindgen` (ADR-012) | Accepted. Added with GPUI in M4. |
-| 5 | winget latest versions: may a check run `winget` itself? | Measure in M3 whether `winget list` touches the network, then ask the owner with the evidence. |
+| 5 | winget latest versions: may a check run `winget` itself? | No (2026-12-16, after the M3 measurement): `winget list` refreshes its index over the network, so neither a scan nor a check runs it. |
 | 6 | GitHub API | Stays anonymous (60 requests per hour). |
 
 Answers on the clickable mockup (ADR-023): environment selector in the
@@ -63,9 +63,18 @@ sidebar; the GUI opens on "All environments"; online checks run only on
 request for now; the brief's seven update labels are kept verbatim; sections
 of later phases are visible but disabled.
 
-GPUI on the owner's macOS and Linux machines: not reported yet (2026-12-16).
-M4 waits for those results; if GPUI fails on either, M4 stops and the iced
-fallback is proposed with the same measurements (ADR-012).
+GPUI on the owner's macOS and Linux machines: not run. On 2026-12-16, after
+M3, the owner decided not to wait: M4 proceeds on GPUI, after a search for
+reports of GPUI failing on macOS or Linux (ADR-012). The owner tests the app
+on their Mac later; if GPUI fails there, the iced fallback is proposed with
+the same measurements.
+
+Answers after M3 (2026-12-16): winget is never run (decision 5 above).
+Commands not yet shown to work offline follow the recommendation the owner
+accepted: pipx, pip, uv and Go were proven in Ubuntu-26.04 with test tools
+installed there (apt: pipx, python3-pip, golang-go; uv through pipx); pip, uv
+and Go keep running on macOS until the owner's Mac run; Scoop, Homebrew, dnf,
+pacman and flatpak wait for a machine that has them.
 
 ### Milestones
 
@@ -95,7 +104,7 @@ What the planned free sources cover. "none" means no source in Phase 2.
 | Homebrew | Homebrew JSON API, and `brew outdated` on disk | none | GitHub releases, when the formula's source is on GitHub | none |
 | Chocolatey | Chocolatey community feed | none | none | none |
 | Scoop | none | none | none | none |
-| winget and Windows apps | decision 5, otherwise none | none | none | endoflife.date, for products it lists |
+| winget and Windows apps | none (decision 5: winget is never run) | none | none | endoflife.date, for products it lists |
 | macOS app bundles | none | none | none | endoflife.date, for products it lists |
 | Runtimes on PATH | Node.js release index, Go release list, endoflife.date for Python, Java, .NET and Rust | Node.js index security flag, OSV for the Go standard library, none for the rest | GitHub releases for Node.js and Go | endoflife.date |
 
@@ -105,7 +114,7 @@ steward never guesses one from a package name.
 Under ADR-021 rule 4, an item with no advisory source gets "Insufficient
 information" at best. In Phase 2 that covers most Windows and macOS apps and
 all Homebrew, Chocolatey and Scoop packages. That is the honest answer; winget
-(decision 5) is the largest gap.
+apps are the largest gap (decision 5: winget is never run).
 
 The GUI shell (M4) comes before the network work so the owner can run it on
 macOS and Linux while M5 and M6 are built, and before any recommendation
@@ -131,7 +140,7 @@ Acceptance:
 - A v1 database fixture migrates to v2 with its scans intact; an older
   binary still refuses the v2 file.
 
-#### M2. Language package adapters (done 2026-12-16, except pipx)
+#### M2. Language package adapters (done 2026-12-16; pipx added after M3)
 
 Scope, on Windows, macOS, Linux and inside WSL, offline only:
 
@@ -158,14 +167,14 @@ Acceptance:
 - Real scans list the packages per manager and environment; the extra scan
   time is measured and becomes the budget.
 
-#### M3. OS package adapters and expanded WSL inventory (partial, 2026-12-16: Chocolatey, apt candidates, WSL config and disk; winget, Scoop, Homebrew, dnf, pacman and flatpak wait for the owner)
+#### M3. OS package adapters and expanded WSL inventory (partial, 2026-12-16: Chocolatey, apt candidates, WSL config and disk; winget never run by owner decision; Scoop, Homebrew, dnf, pacman and flatpak wait for a machine that has them)
 
 Scope:
 
 - Windows: Chocolatey (`choco list --limit-output`), Scoop (`scoop
   export`), winget only if a run is shown not to contact the network
-  (measured on this PC); otherwise `unavailable` with the reason, and owner
-  decision 5.
+  (measured on this PC); otherwise `unavailable` with the reason. Measured:
+  it does; the owner decided it is never run (decision 5).
 - macOS: Homebrew formulae and casks (`brew info --json=v2 --installed`,
   auto-update off).
 - Linux and WSL, offline update candidates from metadata already on disk,

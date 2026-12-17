@@ -19,11 +19,12 @@ pub const PNPM: &str = "packages.pnpm";
 pub const CARGO: &str = "packages.cargo";
 pub const PIP: &str = "packages.pip";
 pub const UV: &str = "packages.uv";
+pub const PIPX: &str = "packages.pipx";
 pub const GO: &str = "packages.go";
 pub const RUSTUP: &str = "packages.rustup";
 
 /// Every capability [`discover`] reports, in report order.
-pub const CAPABILITIES: [&str; 7] = [NPM, PNPM, CARGO, PIP, UV, GO, RUSTUP];
+pub const CAPABILITIES: [&str; 8] = [NPM, PNPM, CARGO, PIP, UV, PIPX, GO, RUSTUP];
 
 pub const NPM_ARGS: &[&str] = &["ls", "-g", "--json", "--depth=0"];
 pub const PNPM_ARGS: &[&str] = &["ls", "-g", "--json"];
@@ -36,6 +37,7 @@ pub const PIP_ARGS: &[&str] = &[
     "--no-input",
 ];
 pub const UV_ARGS: &[&str] = &["tool", "list", "--show-paths", "--show-version-specifiers"];
+pub const PIPX_ARGS: &[&str] = &["list", "--json"];
 pub const GO_ENV_ARGS: &[&str] = &["env", "-json", "GOBIN", "GOPATH", "GOROOT"];
 pub const RUSTUP_ARGS: &[&str] = &["toolchain", "list", "-v"];
 /// Exits 0 when `$1` is a directory.
@@ -49,18 +51,19 @@ pub async fn discover<E: Exec>(
     tools: &[Component],
     unix: bool,
 ) -> (Vec<Capability>, Vec<Component>) {
-    let (a, b, c, d, e, f, g) = tokio::join!(
+    let (a, b, c, d, e, x, f, g) = tokio::join!(
         npm(exec, tools, unix),
         pnpm(exec, tools, unix),
         cargo(exec, tools, unix),
         pip(exec, tools, unix),
         uv(exec, tools, unix),
+        pipx(exec, tools, unix),
         go(exec, tools, unix),
         rustup(exec, tools, unix),
     );
     let mut caps = Vec::new();
     let mut comps = Vec::new();
-    for (cap, list) in [a, b, c, d, e, f, g] {
+    for (cap, list) in [a, b, c, d, e, x, f, g] {
         caps.push(cap);
         comps.extend(list);
     }
@@ -269,6 +272,20 @@ async fn uv<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
         .and_then(|s| parse_uv(&s));
     l.add(uv, r);
     l.finish(UV, t)
+}
+
+async fn pipx<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
+    let t = Instant::now();
+    // PIPX_HOME is shared by every pipx binary of an environment.
+    let Some(pipx) = installs(tools, "pipx").first().copied() else {
+        return unavailable(PIPX, "pipx");
+    };
+    let mut l = Listing::default();
+    let r = stdout(exec, unix, pipx, PIPX_ARGS)
+        .await
+        .and_then(|s| parse_pipx(&s));
+    l.add(pipx, r);
+    l.finish(PIPX, t)
 }
 
 async fn go<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
@@ -579,6 +596,52 @@ pub fn parse_uv(text: &str) -> Result<Vec<Component>, String> {
 }
 
 #[derive(Deserialize)]
+struct PipxMain {
+    package: String,
+    package_version: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct PipxMetadata {
+    main_package: PipxMain,
+}
+
+#[derive(Deserialize)]
+struct PipxVenv {
+    metadata: PipxMetadata,
+}
+
+#[derive(Deserialize)]
+struct PipxList {
+    venvs: BTreeMap<String, PipxVenv>,
+}
+
+/// `pipx list --json`: one application per venv, from its main package. Injected packages
+/// are not listed.
+pub fn parse_pipx(text: &str) -> Result<Vec<Component>, String> {
+    let list: PipxList = json(text)?;
+    Ok(list
+        .venvs
+        .into_values()
+        .map(|v| {
+            let main = v.metadata.main_package;
+            let id = pep503(&main.package);
+            Component {
+                key: format!("pipx:{id}"),
+                package_id: Some(id),
+                ..package(
+                    PIPX,
+                    Some(ecosystem::PYPI),
+                    Scheme::Pep440,
+                    &main.package,
+                    main.package_version.as_deref(),
+                )
+            }
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
 struct GoEnv {
     #[serde(rename = "GOBIN", default)]
     gobin: String,
@@ -851,6 +914,19 @@ mod tests {
             (plain[0].key.as_str(), plain[0].location.as_deref()),
             ("uv:typing-ext", None)
         );
+        let wsl = parse_uv(&fixture("uv-tool-list-wsl.txt")).unwrap();
+        assert_eq!(
+            (
+                wsl[0].key.as_str(),
+                wsl[0].version.as_deref(),
+                wsl[0].location.as_deref()
+            ),
+            (
+                "uv:ruff",
+                Some("0.17.7"),
+                Some("/home/user/.local/share/uv/tools/ruff")
+            )
+        );
         assert_eq!(parse_uv("").unwrap(), vec![]);
         assert_eq!(parse_uv("No tools installed\n").unwrap(), vec![]);
         for bad in [
@@ -860,6 +936,35 @@ mod tests {
             "black v1.0 [required: >=1\n",
         ] {
             assert!(parse_uv(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn parses_pipx_list() {
+        let comps = parse_pipx(&fixture("pipx-list-wsl.json")).unwrap();
+        assert_eq!(comps.len(), 1);
+        let uv = &comps[0];
+        assert_eq!(
+            (
+                uv.key.as_str(),
+                uv.name.as_str(),
+                uv.version.as_deref(),
+                uv.source.as_str()
+            ),
+            ("pipx:uv", "uv", Some("0.13.17"), PIPX)
+        );
+        assert_eq!(
+            (uv.ecosystem.as_deref(), uv.scheme),
+            (Some("pypi"), Some(Scheme::Pep440))
+        );
+        let named = parse_pipx(
+            r#"{"venvs": {"x": {"metadata": {"main_package": {"package": "Zope.Interface", "package_version": "7.2"}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(named[0].key, "pipx:zope-interface");
+        assert_eq!(parse_pipx(r#"{"venvs": {}}"#).unwrap(), vec![]);
+        for bad in ["", "[]", "{}", "garbage", r#"{"venvs": {"x": {}}}"#] {
+            assert!(parse_pipx(bad).is_err(), "{bad}");
         }
     }
 

@@ -43,6 +43,8 @@ generated in the documented format, because no such system was available.
 | `lang/pip-list-user-empty.json` | recorded: `pip list --user --format=json --disable-pip-version-check --no-input`, pip 26.2.1, Windows 11 |
 | `lang/pip-list-user.json` | synthesized: same format, names that need PEP 503 normalization and an editable install |
 | `lang/uv-tool-list-windows.txt` | synthesized: `uv tool list --show-paths --show-version-specifiers` format from uv's docs, two tools (one with a specifier), Windows paths |
+| `lang/uv-tool-list-wsl.txt` | recorded: same command, uv 0.13.17 with one tool (ruff), Ubuntu 26.04 on WSL2 |
+| `lang/pipx-list-wsl.json` | recorded: `pipx list --json`, pipx 1.8.0 with one venv (uv), Ubuntu 26.04 on WSL2 |
 | `lang/go-env-windows.json` | recorded: `go env -json GOBIN GOPATH GOROOT`, Go 1.27.0, Windows 11 |
 | `lang/go-version-m-windows.txt` | recorded: `go version -m <GOBIN>`, Go 1.27.0, Windows 11; trimmed to three binaries and five `dep` lines for gopls |
 | `lang/rustup-toolchain-list-windows.txt` | recorded: `rustup toolchain list -v`, rustup 1.29.3, Windows 11 |

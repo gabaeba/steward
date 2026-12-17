@@ -32,8 +32,8 @@ What a scan collects today:
   reports it as not run.
 - Language packages, on every platform and inside WSL, listed offline by
   their own manager: npm and pnpm globals (per node install), `cargo
-  install` crates, pip user installs, uv tools, Go binaries in `GOBIN` or
-  `GOPATH/bin`, and rustup toolchains.
+  install` crates, pip user installs, pipx applications, uv tools, Go
+  binaries in `GOBIN` or `GOPATH/bin`, and rustup toolchains.
 - WSL (from Windows): distro list with state and disk size, and, only when
   you ask, the tools and packages inside a running distro.
 - WSL configuration: `%USERPROFILE%\.wslconfig` on the host and each scanned

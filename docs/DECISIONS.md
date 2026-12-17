@@ -236,11 +236,11 @@ steward learns "latest version" in two separate ways:
 Neither a scan nor a check runs package-manager commands that refresh their
 own indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
 `snap refresh --list`), because they write the manager's state and give
-steward no control over rate limits, caching or what is disclosed. winget is
-the open case: no documented public API answers "latest version of a winget
-package", so in M3 steward measures whether `winget list` touches the
-network and the owner decides with that evidence (decision 5 in the Phase 2
-plan).
+steward no control over rate limits, caching or what is disclosed. That
+includes winget: no documented public API answers "latest version of a
+winget package", M3 measured that `winget list` refreshes its index over the
+network, and the owner decided on 2026-12-16 that neither a scan nor a check
+runs it (decision 5 in the Phase 2 plan).
 
 Package listing uses structured output where the manager has it (`--json`,
 `--format=json`, `--json=v2`, `--limit-output`) and documented commands in
@@ -253,8 +253,9 @@ Decided while building M2 (2026-12-16):
   process tree while it runs (the TCP and UDP tables polled about every
   15 ms, with a positive control that does connect) plus identical output
   with HTTP(S) proxies pointing at a closed port. A command the owner cannot
-  run here (pipx, Scoop, Homebrew, dnf, pacman, flatpak) gets no adapter
-  until it is shown on a real machine.
+  run here (Scoop, Homebrew, dnf, pacman, flatpak) gets no adapter until it
+  is shown on a real machine. pipx, pip, uv and Go were shown in Ubuntu-26.04
+  after the owner allowed test tools there; macOS waits for the owner.s run.
 - Go binaries are listed with the text form of `go version -m <dir>`: its
   `-json` form leaves out each binary's file name, and older Go versions do
   not have it.
@@ -268,8 +269,8 @@ Decided while building M3 (2026-12-16):
 - winget is not run for listing. Measured: `winget list` downloads and
   installs a new source index when its copy is older than 15 minutes, and
   queries the Microsoft Store source; it also writes its databases and logs
-  on every run. `packages.winget` reports this until the owner decides
-  (decision 5).
+  on every run. The owner decided on 2026-12-16 that steward never runs it,
+  in scans or checks (decision 5); `packages.winget` reports why.
 - An apt candidate is a package `apt-get -s dist-upgrade` would upgrade from
   the lists on disk (the same set `apt list --upgradable` shows; plain
   `upgrade` keeps some back). apt runs with its binary caches disabled so it
