@@ -713,8 +713,11 @@ command.
 | `environments`, `inventory`, `changes`, `health`, through `cmd` | 20 each | medians 24 to 27 ms | none |
 | `explain node` and `check --dry-run`, both, through `cmd` | 20 each | median 42 ms | none |
 
-Not measured again, because the code did not change since: a day's first check (225.9 s in
-M5b, 220.9 s in M7; budget 5 min) and the window (M7; budgets 1.5 s, 2 % and 100 MiB).
+Not measured again: a day's first check (225.9 s in M5b, 220.9 s in M7; budget 5 min), whose
+code did not change since, and the window (M7; budgets 1.5 s, 2 % and 100 MiB), because that
+opens windows. steward's own window code did not change, but the crate update above did change
+what it is built from. The updated window was built and its unit tests pass; it has not been
+opened yet, on Windows or under WSLg.
 
 Database, 52 real scans of each environment with 50 kept: 221,184 bytes after one scan of
 each, 1,691,648 after 10, 8,298,496 after 50. The answers of a full check add about
