@@ -567,7 +567,7 @@ withdrawn, at the end of its line or at the newest of a supported line, so "Skip
 release", "Manual migration required" and the 30 days were seen only in tests;
 performance, compatibility, features and migration effort have no source.
 
-## Phase 2, M7: the window's updates, evidence and online check (2026-12-17, runs that show windows pending)
+## Phase 2, M7: the window's updates, evidence and online check (2026-12-17)
 
 The desktop window gets the Updates page and evidence panel on real data, Check
 online with the list of what is sent first, Stop, settings for the sources, names
@@ -627,11 +627,53 @@ Tested:
   run, read for private names: 10 hosts, public packages only (one new since M6,
   `@anthropic-ai/claude-code`).
 
-Not run yet, waiting for a time the owner chooses (they show a window, a dialog or a
-notification): the UI Automation script on the fixed window, a real check with Send
-this list and Stop from the window, the notification and its count (a counter of
-the notification center is ready), the removal of the registration, start and idle
-times, and the window under WSLg.
+Runs that show windows, while the owner left the computer idle (2026-12-17, about
+18:30 to 19:10 UTC), release build of the fixed window:
+
+- The UI Automation script with `-Dialogs -AllowFocus`: on a copy of `judged.db` 83
+  checks passed, 116 controls, the evidence panel followed 46 of 46 update groups;
+  after a scan 83 passed, 107 controls; with no database 53 passed, 39 controls, in
+  each of 3 runs. The switch that once did not toggle in the helper's runs did not
+  fail again in these 5 runs.
+- Focus: the first action through UI Automation brought steward to the front. A probe
+  showed that `Invoke`, `Toggle` and `Select` each do, while reading the tree does
+  not. GPUI calls nothing that activates a window on that path; the cause is not
+  known. The script now stops when that happens unless `-AllowFocus`.
+- A real check from the window on a fresh scan of the host and Ubuntu-26.04 (all
+  environments, notifications on). The first attempt was cut after 2 s when the run's
+  own driver closed the window too early: 18 answers were stored and kept, none
+  failed. The second ran to its end in 220.9 s: npm 4 requests, Chocolatey 26, OSV.dev
+  47, GitHub 6, none answered 304; 10 advisory records and the notes of 4 repositories
+  left for the next check.
+- Exactly one notification in the notification center (0 before, 1 after, counted with
+  `ToastNotificationManager.History`): "Updates need your attention / 8 security
+  updates recommended, 2 release lines past their end of support: Windows host, WSL ·
+  Ubuntu-26.04". The window's banner says the same, and a count made apart from the
+  window's code, from `steward updates --json`, gives 8 security update groups, no
+  migration and 2 ended lines (Oracle JDK 8, Node.js 20). The registration
+  `HKCU\Software\Classes\AppUserModelId\steward.gui` appeared with DisplayName
+  `steward`.
+- Stop: a check of a copy of the same scan, Stop pressed 20 s after Send: it ended
+  0.5 s later; 25 answers kept, no failed attempt; its notification replaced the first
+  (still one in the center: "6 security updates recommended, 2 release lines past
+  their end of support: ...") and the status line said the check was stopped.
+- `steward data delete --yes --db <a copy>` left the registration; `steward data
+  delete --yes` on the default location (no database there) removed it and listed it.
+- Start and idle, computer reserved (Agent Studio's own window used about 5.6 % of
+  the CPU meanwhile):
+
+  | Measure | M4 | M7 |
+  |---|---|---|
+  | Process start to window, 5 runs | 667, 685, 717, 746, 1020 ms | 594, 514, 523, 494, 534 ms |
+  | Idle, window open, untouched, 30 s | 406 ms CPU (1.35 % of one core) | 172 ms CPU (0.57 %) |
+  | Working set / private bytes | 55.9 / 70.2 MiB | 58.8 / 72.3 MiB |
+
+  Within the budgets set in M4 (1.5 s, 2 %, 100 MiB).
+- Linux: the window (debug build) opened under WSLg in Ubuntu-26.04 on a scan made
+  inside it, and its Overview was read from a capture: "Is anything urgent? Yes, 3
+  security updates recommended" (from the security archive alone), "Not checked
+  online yet" for the rest. WSLg has no notification service
+  (`org.freedesktop.Notifications` is not provided), so no notification can show there.
 
 | Executable | M6 | M7 |
 |---|---|---|
@@ -644,7 +686,9 @@ while a check runs, the notification does not; "components no source is asked
 about" counts every environment; after Delete all steward data, notifications may not
 show until steward restarts; GPUI's test support, which can record notifications, was
 not added (it brings proptest and others), so "at most one per check" rests on the
-single call site and the pure functions' tests until the real run counts it.
+single call site, the pure functions' tests and the real runs above (one notification
+after one check, still one after the next); every action through UI Automation brings
+the window to the front, so the script runs only while nobody uses the computer.
 
 ## Local validation on the development PC
 

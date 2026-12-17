@@ -14,10 +14,13 @@ online and cancels it (nothing is sent: the database is unchanged and the window
 connection), switches the theme, sets every setting and checks the settings file, searches,
 closes the window and checks the exit code. It never presses Send this list and never opens a
 release-notes link. The settings file turns system notifications off, so no notification is
-shown. It never takes the focus from whoever uses the computer: Export and Delete open native
-dialogs, which Windows brings to the front, so they are pressed only with -Dialogs; and after
-every action the script checks the foreground window and stops at once, closing steward, if it
-belongs to steward. Exits with 1 on any failure. Windows PowerShell 5.1.
+shown. It must not take the focus from whoever uses the computer, but on Windows 11 every
+action through UI Automation (Invoke, Toggle, Select) brings steward to the front, while reading
+the tree does not (measured 2026-12-17). So after every action the script checks the foreground
+window and stops at once, closing steward, if it belongs to steward, unless -AllowFocus is
+given; and Export and Delete, whose native dialogs come to the front too, are pressed only with
+-Dialogs. In practice: run it with -AllowFocus -Dialogs only when nobody else uses the computer.
+Exits with 1 on any failure. Windows PowerShell 5.1.
 
 .PARAMETER NoScan
 Skip the CLI scan and check the empty state instead.
@@ -31,6 +34,10 @@ opened.
 Also press Export data and Delete all steward data, whose native dialogs take the focus, and
 cancel them. Only when nobody else is using the computer.
 
+.PARAMETER AllowFocus
+Do not stop when steward takes the focus, which every action through UI Automation does. Only
+when nobody else is using the computer.
+
 .PARAMETER Display
 Display index passed to --display (1 is the second display on the owner's PC).
 #>
@@ -38,6 +45,7 @@ param(
     [switch]$NoScan,
     [string]$Database,
     [switch]$Dialogs,
+    [switch]$AllowFocus,
     [int]$Display = 1
 )
 
@@ -62,7 +70,7 @@ foreach ($exe in $gui, $cli) {
 $A = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
 $script:failures = 0
-$script:focusExpected = $false
+$script:focusExpected = [bool]$AllowFocus
 function Write-Fail([string]$text) { $script:failures++; Write-Host "FAIL $text" }
 function Write-Pass([string]$text) { Write-Host "ok   $text" }
 

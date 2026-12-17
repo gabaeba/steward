@@ -142,10 +142,13 @@ has sources and release-notes links), starts `steward-gui --display 1
 
 It exits with 1 on any failure. `-Display` picks another display (default
 1, the second display on the owner's PC). The window opens without taking
-focus, and the script must never take it from whoever uses the computer: after
-every action it checks the foreground window and stops at once, closing
-steward, when it belongs to steward. Run `-Dialogs` only when nobody else is
-using the computer.
+focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
+Select) brings it to the front; reading the tree does not (measured 2026-12-17
+with `focus-probe.ps1` outside the repository; GPUI has no activation call on
+that path, so the cause is likely in how Windows handles the call). So after
+every action the script checks the foreground window and stops at once, closing
+steward, when it belongs to steward, unless `-AllowFocus` is given. Run it with
+`-AllowFocus -Dialogs` only when nobody else is using the computer.
 
 ## Online sources
 
