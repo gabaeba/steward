@@ -12,6 +12,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 steward-core = { version = "0.1.0", path = "../steward-core" }
 steward-discovery = { version = "0.1.0", path = "../steward-discovery" }
+steward-online = { version = "0.1.0", path = "../steward-online" }
 steward-store = { version = "0.1.0", path = "../steward-store" }
 tracing = "0.1.45"
 
@@ -19,4 +20,5 @@ tracing = "0.1.45"
 workspace = true
 
 [dev-dependencies]
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile = "3.27.0"

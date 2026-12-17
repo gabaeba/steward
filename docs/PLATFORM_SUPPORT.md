@@ -76,6 +76,7 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `wsl.config` | 4 Real env (`.wslconfig`, 4 settings) | 4 Real env (`/etc/wsl.conf`, 2 settings) | – | – |
 | Scoop, Homebrew, dnf/pacman/flatpak candidates | – (no adapter: not proven offline, M3) | – | – | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
+| Online check (`steward check`) | 4 Real env (2026-12-17: npm, crates.io, PyPI, Go proxy and OSV answered, 304 on the second check) | 4 Real env (checked from Windows: 695 packages, dpkg through OSV's Ubuntu data) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only: no network at all gives "insufficient information" for every package | 1 Implemented (never built there: `aws-lc-sys` needs a C compiler for macOS) |
 | Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
 | Version comparison (`core::version`) | 3 Fixtures (pure code, no OS dependency; checked against dpkg, Python `packaging` and npm `semver` on Ubuntu 26.04) | same | same | same |
 
@@ -105,6 +106,10 @@ No capability is at level 5 yet.
 
 ## Not supported yet
 
+- Online answers for winget, Windows and macOS apps, Chocolatey, Homebrew,
+  rustup toolchains, rpm, pacman, flatpak and snap packages, and runtimes on
+  PATH. `steward check` lists them as not asked about. Runtimes, Chocolatey
+  and end-of-life data come with the second part of M5.
 - Package listings from winget (never run, owner decision), Scoop, Homebrew
   and MacPorts (the managers themselves are detected as tools). npm, pnpm,
   cargo, pip, pipx, uv, Go and rustup listings arrived in Phase 2 M2,

@@ -72,9 +72,20 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   all data). Keyboard and screen-reader accessible; light and dark themes.
   Flags `--db`, `--config`, `--display N` and `--no-activate`. It never uses
   the network.
+- `steward check [--dry-run] [--refresh] [--env ...]`, the first command that
+  uses the network: it asks the npm registry, the crates.io index, PyPI, the
+  Go module proxy and OSV.dev about the packages of the latest scan and
+  reports newer versions with their release dates, security advisories, and
+  which advisories a newer version fixes. It prints every host, name and
+  version it sends before the first request; `--dry-run` stops there.
+- Answers of online checks are stored with their source, time and content
+  hash, reused for an hour, revalidated afterwards, and included in `steward
+  data export` under `"evidence"`.
 - Scans of Linux hosts and WSL distros tell the distribution's own dpkg
   packages from a vendor's or local ones, from the package lists already on
   disk (`origins.apt`).
+- Settings `check.disabled_sources` and `check.exclude` turn sources off and
+  keep package names from being sent.
 
 ### Changed
 
@@ -91,12 +102,16 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema version 4 (expected findings). steward
   upgrades an older database automatically the first time it opens it; a
   steward built before this change refuses the upgraded file.
+- The database moves to schema version 5 (answers of online sources). steward
+  upgrades an older database automatically the first time it opens it; a
+  steward built before this change refuses the upgraded file.
 - Packages that did not come from their public registry or distribution have
   no `ecosystem` in `--json` output: linked npm and pnpm packages, editable
   pip installs, uv tools and pipx applications installed from a path, a URL or
   another index, Go binaries built from a local checkout, modules matching
   `GOPRIVATE` or `GONOPROXY`, and dpkg packages from a vendor's archive or a
-  local file.
+  local file. `steward check` asks for a new scan when the latest one is older
+  than this change.
 - `steward health --json` lists findings marked as expected under
   `"expected"` instead of `"findings"`.
 - rpm package versions include the epoch when the package has one. On rpm

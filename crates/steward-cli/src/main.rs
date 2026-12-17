@@ -6,10 +6,13 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
+use steward_app::check::CheckOptions;
 use steward_app::settings::{self, Settings};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
 use steward_core::diff::diff;
+use steward_core::text::now_ms;
+use steward_online::http::Https;
 
 mod output;
 
@@ -78,6 +81,21 @@ enum Command {
         /// Remove the expected mark from this finding.
         #[arg(long, value_name = "FINDING_ID")]
         unexpect: Option<String>,
+    },
+    /// Ask public registries and OSV.dev about newer versions and security advisories.
+    ///
+    /// The only command that uses the network. It first prints every host it contacts and every
+    /// package name and version it sends.
+    Check {
+        /// Environment (repeatable; default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
+        /// Print what would be sent and stop. Contacts nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Ask again even when the stored answers are still fresh.
+        #[arg(long)]
+        refresh: bool,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
@@ -196,6 +214,14 @@ fn main() -> Result<()> {
             expect,
             unexpect,
         } => health(&db, &selector(env), expect, unexpect, cli.json),
+        Command::Check {
+            env,
+            dry_run,
+            refresh,
+        } => {
+            let opts = CheckOptions::from_settings(&Settings::load(&config()?)?, refresh);
+            check(&db, env, &opts, dry_run, cli.json)
+        }
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
             command: DataCommand::Path,
@@ -300,6 +326,35 @@ fn health(
         }
     }
     output::print_health(&env, &scans[0], &open, &expected, json);
+    Ok(())
+}
+
+fn check(
+    db: &Path,
+    mut envs: Vec<String>,
+    opts: &CheckOptions,
+    dry_run: bool,
+    json: bool,
+) -> Result<()> {
+    if envs.is_empty() {
+        envs.push(selector(None));
+    }
+    let mut store = open_existing(db)?;
+    let plan = steward_app::check::plan(&store, &envs, opts, now_ms())?;
+    let disclosure = output::disclosure_text(&plan);
+    if dry_run {
+        output::print_dry_run(&plan, &disclosure, json);
+        return Ok(());
+    }
+    // Shown before anything is sent; standard output stays clean for --json.
+    if json {
+        eprint!("{disclosure}");
+    } else {
+        print!("{disclosure}");
+    }
+    let https = Https::new().map_err(anyhow::Error::msg)?;
+    let report = steward_app::check::run(&mut store, &plan, opts, &https)?;
+    output::print_check(&plan, &report, json);
     Ok(())
 }
 

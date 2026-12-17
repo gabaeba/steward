@@ -3,6 +3,7 @@
 use std::time::Instant;
 
 use steward_core::diff::{Direction, diff};
+use steward_core::evidence::{AdvisoryRef, Evidence, EvidenceKind, Facts, Subject};
 use steward_core::version::Scheme;
 use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
@@ -94,7 +95,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -109,7 +110,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -126,17 +127,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 4,
+            supported: 5,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v4 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v5 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v4() {
+fn v1_database_migrates_to_v5() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -149,7 +150,7 @@ fn v1_database_migrates_to_v4() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 4);
+    assert_eq!(store.schema_version().unwrap(), 5);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -157,6 +158,8 @@ fn v1_database_migrates_to_v4() {
     let wsl_scans = store.recent_scans(&wsl, 10).unwrap();
     assert_eq!((host_scans.len(), wsl_scans.len()), (2, 1));
     assert!(store.expected(&host).unwrap().is_empty());
+    assert!(store.all_evidence().unwrap().is_empty());
+    assert!(host_scans.iter().all(|s| !s.origins_known));
     assert_eq!(host_scans[1].report.findings.len(), 1);
     assert_eq!(
         wsl_scans[0].report.resources.wsl_vhdx_bytes,
@@ -256,7 +259,7 @@ fn v1_database_migrates_to_v4() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 4);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 5);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -281,7 +284,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 4);
+        assert_eq!(t.join().unwrap().unwrap(), 5);
     }
 }
 
@@ -558,4 +561,56 @@ fn timing_5000_component_scan() {
          load 2 scans {load:.1} ms; diff {diff_ms:.1} ms ({} changed)",
         d.changed.len()
     );
+}
+
+#[test]
+fn evidence_is_replaced_per_question_and_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    let answer = |version: &str, ids: &[&str], expires_at_ms: i64| Evidence {
+        id: 0,
+        source: "osv".into(),
+        kind: EvidenceKind::VendorClaim,
+        url: "https://api.osv.dev/v1/querybatch".into(),
+        subject: Subject::new("npm", "lodash", version),
+        facts: Facts::Advisories {
+            ids: ids
+                .iter()
+                .map(|id| AdvisoryRef {
+                    id: id.to_string(),
+                    modified: "2026-10-17T02:55:38.085813Z".into(),
+                })
+                .collect(),
+        },
+        text: Some("line one\nline two".into()),
+        http_status: 200,
+        content_sha256: "ab".repeat(32),
+        etag: Some("W/\"x\"".into()),
+        last_modified: Some("Thu, 17 Dec 2026 02:21:56 GMT".into()),
+        retrieved_at_ms: 1,
+        expires_at_ms,
+    };
+    let (old, new) = (answer("1.0.0", &["A", "B"], 10), answer("2.0.0", &[], 20));
+    store.save_evidence(&[old.clone(), new.clone()]).unwrap();
+    let get = |store: &Store, e: &Evidence| store.evidence(&e.url, &e.subject).unwrap();
+    let stored = get(&store, &old).unwrap();
+    assert_eq!(
+        Evidence {
+            id: 0,
+            ..stored.clone()
+        },
+        old,
+        "exact roundtrip"
+    );
+    let elsewhere = Subject::new("npm", "lodash", "3.0.0");
+    assert_eq!(store.evidence(&old.url, &elsewhere).unwrap(), None);
+
+    store.save_evidence(&[answer("1.0.0", &["A"], 30)]).unwrap();
+    let replaced = get(&store, &old).unwrap();
+    assert_eq!(replaced.id, stored.id, "cited ids stay valid");
+    assert_eq!(replaced.expires_at_ms, 30);
+    assert_eq!(store.all_evidence().unwrap().len(), 2);
+
+    assert_eq!(store.delete_evidence_expired_before(30).unwrap(), 1);
+    assert!(get(&store, &new).is_none() && get(&store, &old).is_some());
 }

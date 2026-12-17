@@ -36,7 +36,11 @@ path to the `steward` binary.
 - `crates/steward-core`: domain types, diff, diagnostics, text sanitizing. No IO.
 - `crates/steward-discovery`: command execution and platform adapters.
 - `crates/steward-store`: SQLite persistence and migrations.
+- `crates/steward-online`: online sources and the only HTTP client.
+- `crates/steward-app`: what the CLI and the GUI share: scan, online check,
+  settings, export.
 - `crates/steward-cli`: the `steward` binary.
+- `crates/steward-gui`: the `steward-gui` desktop window.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
@@ -77,11 +81,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   not raw machine ids.
 - Strip control characters from external text before storing or printing
   (`ScanReport::sanitize`).
-- Network access lives only in the explicit online check (Phase 2), never in
-  discovery, and follows "Network access" in `docs/SECURITY.md`: HTTPS only,
+- Network access lives only in the explicit online check (`steward check`,
+  `crates/steward-online`), never in discovery, and follows "Network access" in `docs/SECURITY.md`: HTTPS only,
   one shared client with caching and per-source rate limits, no user, host,
   machine or repository identifiers in requests, and every response treated
-  as untrusted text that is never executed or turned into a command.
+  as untrusted text that is never executed or turned into a command. Tests
+  answer from recorded responses and never touch the network.
 - Use only free sources that need no account. Anything paid or needing an
   account or key needs the owner's approval first.
 

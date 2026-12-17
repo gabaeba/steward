@@ -6,9 +6,9 @@ nothing it does not have to, and keep what it learns local.
 ## Principles
 
 - Local-first: no telemetry, no account, no cloud. The core works without
-  any LLM. Phase 1 makes no network calls. From Phase 2, steward contacts
-  public data sources only when you run an online check (see "Network
-  access"); scans stay offline.
+  any LLM. steward contacts public data sources only when you run
+  `steward check` (see "Network access"); scans, every other command and the
+  desktop window stay offline.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights, and Phase 1 has no code path that elevates.
 - Read-only discovery: no install, update, removal, service start or config
@@ -39,7 +39,7 @@ nothing it does not have to, and keep what it learns local.
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, exports and deletes. It never uses the network and loads no remote content. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans is drawn as plain text, never interpreted. |
-| steward ↔ public data sources over HTTPS (Phase 2, from M5) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
+| steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
 ## Threats
@@ -53,14 +53,16 @@ nothing it does not have to, and keep what it learns local.
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
 | Privilege escalation | No elevation code. Programs run with the user's rights. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
-| Unauthenticated remote commands | No listener, no IPC, no network. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
+| Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
 | Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. | Registered repos (Phase 4) only when the user registers them. |
 
 ## Network access (Phase 2)
 
 Status: approved by the owner with the Phase 2 plan on 2026-12-16 (ADR-019,
-ADR-022). Fetch code arrives in M5; until then steward has no network code.
+ADR-022), built in M5. The sources so far are the npm registry, the crates.io
+sparse index, PyPI, the Go module proxy and OSV.dev; the second part of M5 adds
+the rest of ADR-022's list.
 
 ### When steward goes online
 
@@ -68,7 +70,10 @@ ADR-022). Fetch code arrives in M5; until then steward has no network code.
   Check button in the GUI. Never during `scan`, never at startup, never in
   the background. Scheduled checks are Phase 5 and will be opt-in.
 - `steward check --dry-run` prints every host it would contact and what it
-  would send, and contacts nothing.
+  would send, and contacts nothing. `steward check` prints the same list before
+  its first request, and sends no name and contacts no host that is not in it
+  (tested: every request of simulated checks is compared with the list, also
+  when part of the answers is already stored).
 - With no network, or a source down, the check reports that source as
   unavailable. Its items become "Insufficient information", never "Safe to
   update".
@@ -86,6 +91,19 @@ ADR-022). Fetch code arrives in M5; until then steward has no network code.
   names to the crates.io index. The dry run always lists them first. The
   owner chose these per-item queries over downloading whole advisory
   databases (4 MB to 956 MB per ecosystem) on 2026-12-16.
+- OSV.dev also gets the newer version a registry or apt named, to see which
+  advisories an update fixes, and the ids of advisory records steward reads.
+- Names that stay here: packages the manager says did not come from its public
+  registry (linked npm and pnpm packages, editable pip installs, cargo, uv and
+  pipx installs from a path or URL, pipx installs with another index, Go
+  binaries built from a local checkout and modules matching `GOPRIVATE` or
+  `GONOPROXY`), Debian packages whose installed version is not from the
+  distribution's own archive, and every name matching `check.exclude` in the
+  settings. A scan stored before steward knew the difference (schema v5) is
+  refused until the next scan. What a manager does not say, steward cannot
+  know: see "Known limitations".
+- The Go module proxy is asked with `Disable-Module-Fetch: true`. Without it
+  the proxy contacts the module's own host when it has not cached the module.
 - A generic `User-Agent: steward/<version>`. No user name, host name,
   machine id, repository URL, e-mail address, token or cookie. Sources whose
   terms require contact details in the User-Agent (the crates.io web API,
@@ -96,29 +114,39 @@ ADR-022). Fetch code arrives in M5; until then steward has no network code.
 
 ### Transport
 
-- HTTPS only, through rustls with certificate validation (root store: the
-  OS trust store or bundled Mozilla roots, decided in the M5 ADR); plain
-  HTTP and invalid certificates fail. No proxy auto-discovery; an explicit
-  proxy setting may come later.
-- Redirects: at most 3, HTTPS only.
-- Timeouts: 10 s to connect, 30 s per request. Response bodies are capped
-  per source (default 8 MiB after decompression; larger only for documented
-  bulk files) and parsing stops at the cap.
+- HTTPS only, through rustls with certificate validation against the OS trust
+  store; plain HTTP and invalid certificates fail. steward does not check
+  revocation: the OS verifier that does may contact certificate authorities,
+  hosts the dry run could not list (ADR-022). Proxy variables in the
+  environment are ignored; an explicit proxy setting may come later.
+- Redirects: at most 3, HTTPS only, and only within the same host. A redirect
+  to another host fails, because the dry run did not list it.
+- Timeouts: 10 s to connect, 30 s per request, 120 s for npm. Response bodies
+  are capped per source after decompression: 8 MiB, 32 MiB for PyPI and 64 MiB
+  for npm, whose full package documents are the only ones with release dates
+  (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI).
+  Reading stops at the cap and the answer is not used.
 
 ### Caching and rate limits
 
-- Responses are cached in the SQLite database with `ETag` and
-  `Last-Modified`, and revalidated with `If-None-Match` and
-  `If-Modified-Since`. A cached answer is reused until the later of the
-  server's `max-age` and steward's per-source TTL (1 h for registries,
-  24 h for end-of-life data). Every finding shows how old its data is.
+- The facts steward read from a response are stored in the SQLite database
+  with its `ETag` and `Last-Modified` (never the response itself), and
+  revalidated with `If-None-Match` and `If-Modified-Since`. A stored answer
+  is reused until the later of the server's `max-age` (at most 24 h) and
+  steward's TTL of 1 h; `--refresh` asks at once. OSV's batch queries are POST
+  requests without validators, so they are asked again after the TTL.
 - One request at a time per host, at most 1 per second by default. Tighter
   per-source budgets where the source asks for them: GitHub's anonymous
   limit is 60 requests per hour per IP, so a check spends at most 30;
   Chocolatey's community feed gets at most 10 per minute.
-- `Retry-After` is honoured. A 403 or 429 stops that source for the rest of
-  the check. At most 2 retries per request, with backoff; never a tight loop.
-- `steward data delete --yes` removes the cache with everything else.
+- `Retry-After` is honoured: up to 30 s by waiting, longer by leaving the
+  source alone for the rest of the check. So does a 403 or 429, and a source
+  that still fails after 2 retries with growing pauses. A refusal is not
+  remembered for the next check.
+- A check reads at most 40 advisory records; the next one reads the rest.
+- Answers not asked for again within 90 days after they expired are deleted.
+  `steward data delete --yes` removes them with everything else, and
+  `steward data export` includes them.
 
 ### Untrusted text
 
@@ -126,15 +154,16 @@ Release notes, advisory summaries, package descriptions and any other
 fetched text are data:
 
 - parsed into typed structs with size limits; unknown fields are ignored;
-- stripped of control and bidi characters and capped in
-  length (64 KiB per document) before storage, with the same
-  `steward_core::text::clean` used for scan output;
+- stripped of control and bidi characters and capped in length (64 KiB per
+  document, 500 bytes for names, versions and summaries) before storage, with
+  the same `steward_core::text::clean` used for scan output;
 - shown as plain text. The GUI does not render HTML and does not load
   images or links from fetched text; a link opens only when the user clicks
   it;
 - never executed, never turned into a command or a path, and never followed
   automatically: steward fetches only URLs it builds itself from a fixed
-  list of source endpoints;
+  list of source endpoints, and puts a package name or advisory id into one
+  only when it has the characters that source allows;
 - stored with its source URL, retrieval time, HTTP status and content hash,
   so every classification can cite where its evidence came from.
 
@@ -151,12 +180,23 @@ and cannot change a classification or start an action.
 | Man in the middle | HTTPS only, certificate validation, no downgrade on redirect. |
 | Malicious or compromised source says "safe" | A classification never runs anything; installing updates needs Phase 3 approvals. Evidence shows its source so a wrong claim can be traced. |
 | Oversized or endless response | Per-source size caps after decompression, timeouts, streaming parse that stops at the cap. |
-| Tracking through requests | Generic User-Agent, no identifiers, dry run before sending, only on user request. |
+| Tracking through requests | Generic User-Agent, no identifiers, no cookies, dry run before sending, only on user request. The list of installed packages is itself recognizable: OSV.dev receives all of it in one check. |
+| Private package names sent to public registries | Kept in when the manager says where a package came from, and by `check.exclude`; the dry run shows the rest. |
 | Getting the user's IP blocked | Per-source rate limits, `Retry-After`, stop on 403/429, cache revalidation. |
 | Terms-of-service violations | Documented APIs only, no HTML scraping, sources and budgets listed in an ADR. |
 
 ## Known limitations
 
+- Some managers do not say where a package came from, so an online check would
+  send its name unless `check.exclude` lists it: npm packages installed from a
+  tarball or a private registry, pip packages installed from a file, a URL or
+  another index, uv tools and pipx applications when the other index is set in
+  a configuration file, and a local `.deb` with the name of a distribution
+  package. Read `steward check --dry-run` before the first check.
+- Windows adds some root certificates to its store only when a program that
+  uses its own TLS needs them. steward reads the store as it is, so on a new
+  Windows installation a source can fail with "UnknownIssuer" until then.
+- Behind a network that requires a proxy, every online source is unreachable.
 - rustup, dotnet, corepack and go also search parent directories of the
   working directory. On Windows those parents are `AppData\Local\steward\data`,
   the user profile and `C:\`; a `rust-toolchain.toml`, `global.json`,
@@ -181,10 +221,11 @@ and cannot change a classification or start an action.
 - The desktop window is exposed to the platform's accessibility API, as any
   desktop app is: a program running as the same user can read it and press
   its buttons. Deleting data still needs the native confirmation prompt.
-- apt-get runs only as a simulation (`-s`) with its binary caches disabled
-  (`-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`), so it installs
-  nothing and writes no cache, even when the distro's default user is root.
-  It reads the package lists already on disk and never refreshes them.
+- `apt-get` runs only as a simulation (`-s`) and `apt-cache` only as `policy`,
+  which reads. Both run with apt's binary caches disabled
+  (`-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`), so nothing is
+  installed and no cache is written, even when the distro's default user is
+  root. They read the package lists already on disk and never refresh them.
 
 ## Reporting
 

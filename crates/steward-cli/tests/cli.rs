@@ -95,11 +95,18 @@ fn scan_twice_then_read_everything_as_json() {
     expect_and_unexpect(&db);
     assert!(json(&db, &["capabilities", "--json"])["capabilities"].is_array());
 
+    // A dry run contacts nothing. The real check is never run by a test.
+    let dry = json(&db, &["check", "--dry-run", "--json"]);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["environments"][0]["environment"], local.as_str());
+    assert!(dry["hosts"].is_array() && dry["not_asked"].is_array());
+
     let path = json(&db, &["data", "path", "--json"]);
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 4);
+    assert_eq!(export["schema_version"], 5);
+    assert_eq!(export["evidence"], Value::Array(Vec::new()));
     let own_export = export["environments"]
         .as_array()
         .unwrap()

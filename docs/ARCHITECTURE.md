@@ -1,6 +1,6 @@
 # Architecture
 
-A modular monolith: six crates with one-way dependencies. `steward-cli`
+A modular monolith: seven crates with one-way dependencies. `steward-cli`
 builds the `steward` binary and `steward-gui` the `steward-gui` binary; both
 go through `steward-app`.
 
@@ -8,8 +8,13 @@ go through `steward-app`.
 steward-cli ─┐
              ├─► steward-app ──► steward-discovery ──► steward-core
 steward-gui ─┘        │                                    ▲
-                      └────────► steward-store ────────────┘
+                      ├────────► steward-store ────────────┤
+                      └────────► steward-online ───────────┘
 ```
+
+`steward-online` is the only crate with an HTTP client. `steward-cli` creates
+the client (`steward_online::http::Https`) for `steward check`; nothing else
+does.
 
 `steward-cli` also uses `steward-core` and `steward-store` types and
 `steward_discovery::local_selector` directly, for printing and the default
@@ -18,10 +23,11 @@ steward-gui ─┘        │                                    ▲
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks | know about platforms |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
+| `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers | read the store or the machine, or decide what is asked |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, run, report), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network |
 
@@ -49,6 +55,49 @@ steward-gui ─┘        │                                    ▲
    same environment and notes which findings are marked as expected; the CLI
    prints a short summary.
 
+## Online check (`steward_app::check`)
+
+`steward check` works from the latest stored scan of each environment named
+with `--env` (default: the one steward runs in). It runs no discovery.
+
+1. `plan` turns components into questions and contacts nothing. Each component
+   gets a registry from its `ecosystem` (npm, crates.io, PyPI, Go) or, for
+   dpkg packages, the candidate the scan recorded, and an OSV ecosystem
+   (`npm`, `crates.io`, `PyPI`, `Go`, `Ubuntu:26.04:LTS`, `Debian:13`; a
+   derivative distribution has none, decided by `ID` in os-release).
+   Components left out are listed with the reason, also those whose installed
+   version steward cannot read. The plan holds one
+   `Disclosure` per host: every package name and version that would be sent,
+   which of them have a fresh answer, and whether the host is contacted at
+   all. An OSV name counts as fresh only when its registry is not asked either,
+   because the registry can name a version OSV is then asked about.
+2. `run` obeys the plan. Registries are asked first, one thread per host; only
+   the main thread writes to the store, and it stores each answer as it
+   arrives, so an interrupted check keeps what it has. Then OSV is asked in
+   batches of 100 for the installed and the newer version of each package,
+   following every page. Last, up to 40 advisory records are read
+   (`DECISIONS.md`, ADR-021).
+3. Each component gets an `ItemReport`: newer version and release date,
+   advisories on the installed version, those the newer version fixes, what is
+   missing, and the ids of the evidence rows used. A non-empty `missing` means
+   "insufficient information".
+
+`steward_online::fetch::Session` is one source during one check: at most one
+request per second, two retries, `Retry-After`, redirects within the host, and
+a full stop on 403, 429 or when the source stays unreachable. Everything
+outside goes through `trait Transport` (one request in, one answer out, and
+the clock), which tests replace with recorded answers.
+
+| Source | Request | Read from the answer |
+|---|---|---|
+| npm registry | `GET registry.npmjs.org/<name>` (full document) | `dist-tags.latest`, `time`, `deprecated` |
+| crates.io index | `GET index.crates.io/<prefix>/<name>` | `vers`, `pubtime`, `yanked`; latest is the highest version not yanked, stable if possible |
+| PyPI | `GET pypi.org/pypi/<name>/json` | `info.version`, first `upload_time_iso_8601` per release, `yanked` with its reason |
+| Go module proxy | `GET proxy.golang.org/<module>/@latest` | `Version`, `Time` |
+| OSV.dev | `POST api.osv.dev/v1/querybatch`, `GET /v1/vulns/<id>` | advisory ids and `modified`; aliases, severity, summary, dates, `withdrawn`, details as text |
+
+Of a registry's releases the latest and the 100 newest stable ones are kept.
+
 ## Settings (`steward_app::settings`)
 
 One JSON file, `config.json` in the platform's configuration directory
@@ -61,7 +110,8 @@ an error naming the file; steward never falls back to defaults silently.
 `Settings::save` validates, writes a temporary file in the same directory
 and renames it over the old one. Fields: `theme`, `open_on`,
 `last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
-`wsl.stopped` and `history.scans_per_environment`; see `README.md`.
+`wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources` and
+`check.exclude`; see `README.md`.
 
 ## Expected findings
 
@@ -77,7 +127,7 @@ expected findings apart, and `scan` counts only the others.
 `schema_version`, `exported_at`, the machines (hostname and hardware
 summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
-findings. `steward data export` prints it or writes it to `--output`
+findings, plus every evidence row. `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
 
 ## Desktop window (`steward-gui`)
@@ -288,8 +338,8 @@ names.
   version, or when no archive has it any more (an update replaced it) and every
   archive with another version is the distribution's.
 - The detail counts them and names the others. Without `apt-get`, or when the
-  output is not recognized, dpkg packages keep their ecosystem but an
-  online check must not ask about them.
+  output is not recognized, dpkg packages keep their ecosystem but
+  `steward check` does not ask about them.
 
 ### WSL configuration (`core::wslconf`)
 
@@ -382,7 +432,7 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`) and `expected_findings`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings` and `evidence`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -393,6 +443,7 @@ only.
 | 2 | `components` gains `ecosystem`, `package_id`, `package_version` and `scheme`. Existing rows are filled from their source; Debian source packages and macOS bundle ids were not recorded in v1 and stay empty until the next scan. A stored scheme this steward does not know reads as none. |
 | 3 | `components` gains `candidate_version`, `candidate_origin` and `candidate_as_of`. No backfill; a component has a candidate only when `candidate_version` is set. |
 | 4 | New table `expected_findings (environment_id, finding_id, items, created_at)`, primary key `(environment_id, finding_id)`, deleted with its environment. `items` is the finding's items, sorted, as a JSON array. |
+| 5 | New table `evidence`: one row per question (`url`, `ecosystem`, `package`, `version`, unique together) with `source`, `kind`, `facts` (JSON), `text`, `http_status`, `content_sha256`, `etag`, `last_modified`, `retrieved_at` and `expires_at`. Not tied to an environment: it says nothing about where a package is installed. `scans` gains `origins_known`: 0 for scans made before private packages lost their public ecosystem, which `steward check` refuses. |
 
 ## Environments
 

@@ -317,6 +317,8 @@ Decided while building M3 (2026-12-16):
   never as ignored or wrong, because the page does not say what WSL does
   with it.
 
+## ADR-020: Package identity and version schemes
+
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M1.
 
 A package is identified by environment, ecosystem (npm, crates.io, PyPI, Go,
@@ -385,6 +387,33 @@ Confidence is high when two independent sources agree, medium with one
 vendor source, low otherwise. Every label comes with the evidence ids it
 used. Each installation is judged on its own.
 
+Decided while building M5 (2026-12-17):
+
+- Evidence and cache are one table (schema v5). A row is the answer to one
+  question, an address and a subject, and a newer answer replaces it under the
+  same id. It holds the facts steward read, typed and cleaned, never the
+  response: npm's document for `npm` is 26 MB and gives 100 releases in
+  7 KB. The cost: when a later version reads more from a response, its
+  migration must empty the table, or a 304 would keep the old facts.
+- Registry answers are observed facts; advisories are vendor claims.
+- "The update fixes it" is a comparison of two OSV answers: the advisories
+  listed for the installed version minus those listed for the newer one. It
+  needs no advisory record and no range evaluation in steward.
+- Records are read (at one per second) only where they explain something: for
+  language packages every advisory on the installed version, for distribution
+  packages those the update fixes. Ubuntu 26.04 lists more than 2,000 open
+  advisories for the packages of one WSL distro, 1,895 of them for the kernel
+  headers, and most have no fix yet.
+- An answer that expired and could not be confirmed does not count. The item
+  says which source did not answer.
+- OSV's "nothing listed" is an answer only where OSV can know. It answers the
+  same for a package it has never heard of (`docker-ce`) and for an Ubuntu
+  release it does not cover, and for a version it cannot read it lists
+  advisories of other versions. So steward asks only about dpkg packages from
+  the distribution's own archive (`origins.apt`, from `apt-cache policy`,
+  shown to work offline) and versions its own comparison can read, and treats
+  a distribution without a single listed advisory as not covered.
+
 ## ADR-022: Online sources, budgets and the HTTP client
 
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5.
@@ -400,6 +429,45 @@ rustls and no OpenSSL (ADR-018). Checks send per-item queries: package names
 and versions go to the source that serves their ecosystem, and the dry run
 always lists them first (owner's decision 3, 2026-12-16). GitHub stays
 anonymous (decision 6).
+
+Decided while building M5 (2026-12-17):
+
+- The network code is a crate of its own, `steward-online`, so the rule "no
+  network outside the online check" is visible in `Cargo.toml`: discovery and
+  the store cannot reach an HTTP client. `steward-app::check` decides what is
+  asked and stores the answers.
+- HTTP client: ureq 3.6 with rustls 0.23, the `aws-lc-rs` provider and
+  `rustls-native-certs`. Packages added to `Cargo.lock` (680 before):
+
+  | Option | Added |
+  |---|---|
+  | ureq, rustls with `ring`, `rustls-native-certs` | 15 |
+  | ureq, rustls with `aws-lc-rs`, `rustls-native-certs` (chosen) | 18 |
+  | ureq, rustls with `ring`, `rustls-platform-verifier` | 22 |
+  | reqwest 0.12, rustls with `ring`, native roots | 31 |
+
+  `ring` is smaller (by 0.9 MiB in a test program), but rustls 0.23.48
+  deprecated it as a provider ("no support for post-quantum algorithms").
+  `aws-lc-rs` is rustls's default, passes `cargo deny`, and cross-builds for
+  aarch64 Linux without extra tools. Not built on macOS yet.
+- `rustls-platform-verifier` was not chosen because on Windows it asks the OS
+  to check revocation, and the OS may then contact certificate authorities over
+  plain HTTP: hosts the dry run could not list. The cost is no revocation
+  check, and on Windows only the roots already in the store.
+- npm: the full package document, one request per package. It is the only npm
+  answer that states when the versions of an exactly named package were
+  published. The abbreviated document has only `modified`, which nightly
+  releases keep recent (TypeScript: `modified` on 2026-12-16, latest release
+  on 2026-07-08), `/<package>/latest` has no date, and the search endpoint has
+  one but matches text. Measured for this PC's 6 packages: 49 MiB unpacked on
+  the first check, nothing on the next (304).
+- Go: `@latest` of the module as installed. A new major version has another
+  module path and is not seen.
+- Redirects are followed only within the same host, and `Retry-After` is
+  honoured within one check (`SECURITY.md`).
+- Name filters: adapters give a package no ecosystem when its manager says it
+  did not come from the public registry, as cargo's already did, and
+  `check.exclude` covers what managers do not say.
 
 ## ADR-023: GUI crates
 

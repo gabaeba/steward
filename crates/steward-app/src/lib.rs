@@ -14,6 +14,7 @@ use steward_discovery::wsl::{self, Disposition, WslDistro};
 use steward_discovery::{scan_host, scan_wsl_distro};
 use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
 
+pub mod check;
 pub mod settings;
 
 use settings::{Settings, WslScan};
@@ -253,9 +254,9 @@ pub fn delete_data(db: &Path) -> Result<Vec<PathBuf>> {
     Ok(deleted)
 }
 
-/// Everything the store holds as one JSON document: machines, and for every environment its
+/// Everything the store holds as one JSON document: machines, for every environment its
 /// summary, its retained scans (newest first, with components and findings) and its
-/// expected findings.
+/// expected findings, and the stored answers of online sources.
 pub fn export(store: &Store) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
@@ -302,12 +303,22 @@ pub fn export(store: &Store) -> Result<Value> {
             "expected_findings": expected,
         }));
     }
+    let evidence: Vec<Value> = store
+        .all_evidence()?
+        .into_iter()
+        .map(|e| {
+            let mut v = serde_json::to_value(&e)?;
+            v["retrieved_at"] = json!(format_utc(e.retrieved_at_ms));
+            Ok(v)
+        })
+        .collect::<Result<_>>()?;
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
         "exported_at": format_utc(now_ms()),
         "machines": machines,
         "environments": environments,
+        "evidence": evidence,
     }))
 }
 
@@ -411,7 +422,7 @@ mod tests {
             .mark_expected(&env, &finding("path.missing_entries", &["x"]))
             .unwrap();
         let doc = export(&store).unwrap();
-        assert_eq!(doc["schema_version"], 4);
+        assert_eq!(doc["schema_version"], 5);
         assert_eq!(doc["machines"][0]["hostname"], "box");
         let host = &doc["environments"][0];
         assert_eq!(host["selector"], "host");

@@ -18,26 +18,29 @@ cargo test --workspace --locked
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
 | Java, Go, Python, Node version outputs; install hints; dedupe; tool names safe for argv | `steward-discovery/src/tools.rs` | fixtures |
 | npm (with problems and a dependency without version), pnpm, `cargo install --list` (registry, path and git sources, several binaries), pip user list, pipx list (recorded), PEP 503 names, uv tool list (synthesized and recorded), `go env` binary directory, `go version -m`, `rustup toolchain list -v`, toolchain `rustc --version`; garbage rejected, empty listings accepted | `steward-discovery/src/langpkg.rs` | fixtures |
-| Origin of language packages: linked npm (recorded), another npm registry, `link:` in pnpm, editable pip, uv tool from a local wheel (recorded) and from git, pipx by name, extra, path, URL and with another index, Go build without a checksum (recorded), `GOPRIVATE` patterns as in `go help private`; none of them keeps its public ecosystem | `steward-discovery/src/langpkg.rs` | fixtures |
 | Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk, `choco list --limit-output` (recorded, garbage rejected), winget never run | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
 | `Info.plist` XML and binary, bundle identifier | `steward-discovery/src/macos.rs` | fixtures |
 | ioreg UUID, machine id hashing | `steward-discovery/src/identity.rs` | fixtures |
 | WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
 | Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Language packages in the simulated Ubuntu (npm per nvm node with distinct keys, npm exit 1 with problems, cargo, rustup with its toolchain's rustc, Go with a missing binary dir, pnpm/pip/uv unavailable), garbage from one listing, a timed-out install, skipped when the locate step fails; Windows mode (managers run directly, pip/pip3 per directory, pnpm global dir listed once, a failing toolchain rustc) | `steward-discovery/tests/orchestration.rs` | fixture runner |
-| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v4 with every scan intact, identity backfilled per source, no candidates and no expected findings, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention (default and set, never below the scan just saved), previous-scan lookup, component order; expected findings: mark and unmark, per environment, item order ignored, changed or added items not expected, re-marking replaces, deleted with their environment | `steward-store/tests/store.rs` | temp SQLite |
-| v1, v2 and v3 code refuse a v4 database | `steward-store/src/lib.rs` | temp SQLite |
-| Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000 named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines and marks; data deletion | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
+| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v5 with every scan intact, identity backfilled per source, no candidates, no expected findings and no evidence, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention (default and set, never below the scan just saved), previous-scan lookup, component order; expected findings: mark and unmark, per environment, item order ignored, changed or added items not expected, re-marking replaces, deleted with their environment; evidence: exact roundtrip, replaced per question under the same id, deleted after it expired | `steward-store/tests/store.rs` | temp SQLite |
+| v1 to v4 code refuse a v5 database | `steward-store/src/lib.rs` | temp SQLite |
+| Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000, unknown sources and exclude patterns with a star in the middle named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines and marks; data deletion | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
 | Update candidates in the simulated Ubuntu (55 attached to a recorded dpkg listing; base packages with 52 unmatched), apt-get failing or printing garbage, no dpkg packages, no apt-get; `/etc/wsl.conf` present, with issues, missing (exit 3), unreadable; Chocolatey listing through the probed `choco`, failing and missing | `steward-discovery/tests/orchestration.rs` | fixture runner |
-| Candidate text in `steward inventory` | `steward-cli/src/output.rs` | unit |
+| Candidate text in `steward inventory`; check output: installs of one source package on one line, open advisories as counts, what is missing with its reason | `steward-cli/src/output.rs` | unit |
+| Origin of language packages: linked npm (recorded), another npm registry, `link:` in pnpm, editable pip, uv tool from a local wheel (recorded) and from git, pipx by name, extra, path, URL and with another index, Go build without a checksum (recorded), `GOPRIVATE` patterns as in `go help private`; none of them keeps its public ecosystem | `steward-discovery/src/langpkg.rs` | fixtures |
+| Registry addresses (npm scopes, index prefixes, Go capitals) and refused names; npm, crates.io, PyPI and Go answers (recorded, trimmed): latest, dates, yanked, deprecated, removed packages, at most 100 releases; OSV batch request and answer (recorded), advisory records (recorded) and a hostile one; HTML, empty and wrong-shape answers rejected; OSV ecosystem only for Ubuntu and Debian themselves | `steward-online/src/parse.rs`, files in `steward-online/tests/fixtures/` | fixtures |
+| One request per second, retries with growing waits then a full stop, 403 and 429, `Retry-After` short, long and as a date, redirects within the host and refused elsewhere, size cap, expiry from `max-age` | `steward-online/src/fetch.rs` | scripted answers and clock |
+| The real client refuses plain HTTP before connecting | `steward-online/src/http.rs` | unit |
+| The whole check: every request of a run compared with the dry run's list, private and excluded names never sent, newer versions and fixed advisories, apt candidates with an unknown source version, a distribution release OSV does not cover, scans from before origins were known, excluded names however they are spelled, part of the answers stored or expiring during the check, fresh answers not asked again, expired ones revalidated with `If-None-Match` and kept on 304, `--refresh`, no network (also with expired answers stored), advisory pages combined or the list refused, disabled sources, a package the registry does not have | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
 | Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding | `steward-gui/src/model.rs` | unit, temp SQLite |
-| Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
+| Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 127 tests pass and 2 are ignored (opt-in), measured 2026-12-17
-after M4 part B (12 of them in `steward-gui`).
-On Linux and macOS the PATH-walk test is Windows-only, the locate-script test
-is unix-only and the real-WSL file is empty: 127 pass and 1 is ignored
-(Ubuntu-26.04 on WSL2, 2026-12-17, after M4 part B).
+On Windows: 164 tests pass and 2 are ignored (opt-in), measured 2026-12-17
+after M5a. On Linux and macOS the PATH-walk test is Windows-only, the
+locate-script test is unix-only and the real-WSL file is empty: 164 pass and 1
+is ignored (Ubuntu-26.04 on WSL2, same day).
 
 ## Linux gates from Windows
 
@@ -117,10 +120,20 @@ It exits with 1 on any failure. `-Display` picks another display (default
 1, the second display on the owner's PC). The window opens without taking
 focus.
 
+## Online sources
+
+No test touches the network. Answers come from
+`crates/steward-online/tests/fixtures/`, recorded from the real sources on
+2026-12-17 and trimmed; its README says how. To check the real thing, run it by
+hand: `steward check --dry-run`, then `steward check`, then `steward check
+--refresh`, whose registry answers should be counted as "unchanged (304)".
+Without a network: `unshare -rn steward check` in Linux or WSL.
+
 ## Fixtures
 
 Parsers are pure functions; their inputs live in
-`crates/steward-discovery/tests/fixtures/`, kept byte-exact by
+`crates/steward-discovery/tests/fixtures/` (and, for online answers, in
+`crates/steward-online/tests/fixtures/`), kept byte-exact by
 `.gitattributes` (`-text`). The folder README marks each file `recorded`
 (real tool, source OS and version, scrubbed) or `synthesized`. When you add a
 parser, add a fixture; record it from a real tool if you can, and scrub user

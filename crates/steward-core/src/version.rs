@@ -93,6 +93,20 @@ pub fn compare(scheme: Scheme, a: &str, b: &str) -> Option<Ordering> {
     }
 }
 
+/// Whether `v` is a pre-release or development version; `None` when it does not parse or the
+/// scheme has no such notion.
+pub fn is_prerelease(scheme: Scheme, v: &str) -> Option<bool> {
+    match scheme {
+        Scheme::Semver => Some(!parse_semver(v)?.pre.is_empty()),
+        Scheme::Go => Some(!parse_go(v)?.pre.is_empty()),
+        Scheme::Pep440 => {
+            let v = parse_pep440(v)?;
+            Some(v.pre != Pre::Final || v.dev != Dev::None)
+        }
+        Scheme::Debian | Scheme::Rpm | Scheme::Dotted => None,
+    }
+}
+
 /// Compares two ASCII digit strings as unbounded integers.
 fn cmp_digits(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
@@ -640,6 +654,25 @@ mod tests {
     #[test]
     fn dotted_order() {
         check(Scheme::Dotted, "dotted");
+    }
+
+    #[test]
+    fn tells_prereleases_from_releases() {
+        for (scheme, v, want) in [
+            (Scheme::Semver, "1.2.3", Some(false)),
+            (Scheme::Semver, "1.2.3+build-1", Some(false)),
+            (Scheme::Semver, "0.175.0-alpha.1", Some(true)),
+            (Scheme::Pep440, "1.0", Some(false)),
+            (Scheme::Pep440, "1.0.post1", Some(false)),
+            (Scheme::Pep440, "1.0rc1", Some(true)),
+            (Scheme::Pep440, "1.0.dev3", Some(true)),
+            (Scheme::Pep440, "1.0.post1.dev3", Some(true)),
+            (Scheme::Go, "v0.0.0-20261217035428-bcad6bcb8ec2", Some(true)),
+            (Scheme::Semver, "latest", None),
+            (Scheme::Debian, "1.0~rc1", None),
+        ] {
+            assert_eq!(is_prerelease(scheme, v), want, "{v}");
+        }
     }
 
     #[test]

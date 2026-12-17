@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
+use steward_app::check::{CheckReport, ItemReport, Plan};
 use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
 use steward_core::text::format_utc;
@@ -256,11 +257,7 @@ pub fn print_environments(rows: &[EnvironmentRow], json: bool) {
 fn candidate_text(c: &CandidateVersion) -> String {
     let mut about: Vec<String> = c.origin.iter().cloned().collect();
     if let Some(ms) = c.as_of_ms {
-        let date = format_utc(ms);
-        about.push(format!(
-            "index {}",
-            date.split('T').next().unwrap_or_default()
-        ));
+        about.push(format!("index {}", day(ms)));
     }
     if about.is_empty() {
         format!("→ {}", c.version)
@@ -471,6 +468,251 @@ pub fn print_capabilities(env: &Environment, scan: &StoredScan, json: bool) {
     }
 }
 
+fn day(ms: i64) -> String {
+    let date = format_utc(ms);
+    date.split('T').next().unwrap_or_default().to_string()
+}
+
+/// `items` joined with `sep`, wrapped at about 100 columns and indented.
+fn wrapped(items: &[String], sep: &str) -> String {
+    let mut out = String::new();
+    let mut width = 0;
+    for (n, i) in items.iter().enumerate() {
+        let last = n + 1 == items.len();
+        let word = format!("{i}{}", if last { "" } else { sep });
+        if width > 0 && width + word.len() > 96 {
+            out.push('\n');
+            width = 0;
+        }
+        out.push_str(if width == 0 { "    " } else { " " });
+        out.push_str(&word);
+        width += word.len() + 1;
+    }
+    out.push('\n');
+    out
+}
+
+/// Everything a check sends, and what it leaves out. Printed before anything is sent.
+pub fn disclosure_text(plan: &Plan) -> String {
+    let mut out = String::new();
+    let contacted: Vec<_> = plan.disclosures.iter().filter(|d| d.contacted).collect();
+    match contacted.len() {
+        0 if plan.disclosures.is_empty() => out.push_str("Nothing to ask online.\n"),
+        0 => out.push_str(
+            "Nothing is sent: every stored answer is still fresh (--refresh asks again).\n",
+        ),
+        n => out.push_str(&format!(
+            "An online check contacts {n} host{} over HTTPS and sends only this:\n",
+            if n == 1 { "" } else { "s" }
+        )),
+    }
+    for d in contacted {
+        let ask: Vec<_> = d.asks.iter().filter(|a| !a.fresh).collect();
+        let osv = d.source == "osv";
+        let mut line = format!("  {} ({}): {} package name", d.host, d.title, ask.len());
+        if ask.len() != 1 {
+            line.push('s');
+        }
+        if osv {
+            line.push_str(" with versions, newer versions the\n    registries report, and ids of advisories to read");
+        }
+        let fresh = d.asks.len() - ask.len();
+        if fresh > 0 {
+            line.push_str(&format!("; {fresh} answered recently, not asked again"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+        let mut ecosystems: Vec<&str> = ask.iter().map(|a| a.ecosystem.as_str()).collect();
+        ecosystems.dedup();
+        for e in ecosystems {
+            let names: Vec<String> = ask
+                .iter()
+                .filter(|a| a.ecosystem == e)
+                .map(|a| {
+                    let versions = a.versions.join(" and ");
+                    format!("{} {versions}", a.package).trim_end().to_string()
+                })
+                .collect();
+            if osv {
+                out.push_str(&format!("   {e}:\n"));
+            }
+            out.push_str(&wrapped(&names, ","));
+        }
+    }
+    if !plan.not_asked.is_empty() {
+        out.push_str("Not sent:\n");
+        for n in &plan.not_asked {
+            out.push_str(&format!("  {} {}\n", n.names.len(), n.reason));
+            if !n.reason.starts_with("no online source") {
+                out.push_str(&wrapped(&n.names, ","));
+            }
+        }
+    }
+    out
+}
+
+fn plan_json(plan: &Plan) -> Value {
+    json!({
+        "environments": plan.environments.iter()
+            .map(|(e, at)| json!({ "environment": e, "scanned_at": format_utc(*at) }))
+            .collect::<Vec<_>>(),
+        "hosts": plan.disclosures,
+        "not_asked": plan.not_asked,
+    })
+}
+
+pub fn print_dry_run(plan: &Plan, disclosure: &str, json: bool) {
+    if json {
+        let mut v = plan_json(plan);
+        v["dry_run"] = json!(true);
+        print_json(&v);
+        return;
+    }
+    print!("{disclosure}");
+    println!("Dry run: nothing was sent.");
+}
+
+pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
+    if json {
+        let mut v = plan_json(plan);
+        v["dry_run"] = json!(false);
+        v["result"] = json!(report);
+        print_json(&v);
+        return;
+    }
+    for (env, scanned) in &plan.environments {
+        let items: Vec<&ItemReport> = report
+            .items
+            .iter()
+            .filter(|i| i.environment == *env)
+            .collect();
+        println!(
+            "{env}: {} checked, from the scan of {}",
+            plural(ComponentKind::Package, items.len()),
+            format_utc(*scanned)
+        );
+        print!("{}", check_text(&items));
+    }
+    let left_out: usize = plan.not_asked.iter().map(|n| n.names.len()).sum();
+    if left_out > 0 {
+        println!(
+            "{left_out} other components: insufficient information, not asked about (see above)"
+        );
+    }
+    println!("No advisory listed is not proof that there is none.");
+    for u in &report.usage {
+        println!(
+            "{}: {} request(s), {} unchanged (304), {:.1} KiB{}",
+            u.host,
+            u.requests,
+            u.not_modified,
+            u.bytes as f64 / 1024.0,
+            u.stopped
+                .as_ref()
+                .map(|s| format!("; stopped: {s}"))
+                .unwrap_or_default()
+        );
+    }
+    if report.advisories_unread > 0 {
+        println!(
+            "{} advisory records are left for the next check.",
+            report.advisories_unread
+        );
+    }
+    println!("Done in {}.", secs(u128::from(report.duration_ms)));
+}
+
+/// What a check found in one environment. Installs of one package at one version are one line:
+/// a Debian source package is often installed as ten binary packages.
+fn check_text(items: &[&ItemReport]) -> String {
+    let mut groups: Vec<(&ItemReport, usize)> = Vec::new();
+    for i in items {
+        let same = |g: &&mut (&ItemReport, usize)| {
+            let g = g.0;
+            (&g.ecosystem, &g.package, &g.installed, &g.newer)
+                == (&i.ecosystem, &i.package, &i.installed, &i.newer)
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.1 += 1,
+            None => groups.push((i, 1)),
+        }
+    }
+    let mut out = String::new();
+    let newer: Vec<_> = groups.iter().filter(|(i, _)| i.newer.is_some()).collect();
+    if !newer.is_empty() {
+        out.push_str("  newer version available:\n");
+    }
+    for (i, n) in newer {
+        let mut notes = Vec::new();
+        if let Some(ms) = i.newer_published_ms {
+            notes.push(format!("published {}", day(ms)));
+        }
+        if let Some(f) = i.fixed_by_newer.as_ref().filter(|f| !f.is_empty()) {
+            notes.push(format!("fixes {}", f.join(", ")));
+        }
+        if let Some(w) = &i.newer_withdrawn {
+            notes.push(format!("its source advises against it: {w}"));
+        }
+        if *n > 1 {
+            notes.push(format!("{n} packages"));
+        }
+        let notes = if notes.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", notes.join("; "))
+        };
+        out.push_str(&format!(
+            "    {} {} {} → {}{notes}\n",
+            i.ecosystem,
+            i.package,
+            i.installed,
+            i.newer.as_deref().unwrap_or_default()
+        ));
+    }
+    for (i, _) in &groups {
+        if let Some(w) = &i.installed_withdrawn {
+            out.push_str(&format!(
+                "  installed version advised against by its source: {} {} {}: {w}\n",
+                i.ecosystem, i.package, i.installed
+            ));
+        }
+    }
+    let open: Vec<String> = groups
+        .iter()
+        .filter_map(|(i, _)| {
+            let fixed = i.fixed_by_newer.as_ref().map_or(0, Vec::len);
+            let left = i.advisories.as_ref()?.len().saturating_sub(fixed);
+            (left > 0).then(|| format!("{} {} ({left})", i.package, i.installed))
+        })
+        .collect();
+    if !open.is_empty() {
+        out.push_str(
+            "  advisories listed that no newer version is known to fix (ids with --json):\n",
+        );
+        out.push_str(&wrapped(&open, ","));
+    }
+    let mut missing: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    for i in items {
+        for m in &i.missing {
+            missing.entry(m).or_default().push(i.name.clone());
+        }
+    }
+    let lacking = items.iter().filter(|i| !i.missing.is_empty()).count();
+    if lacking > 0 {
+        out.push_str(&format!("  insufficient information ({lacking}):\n"));
+    }
+    for (why, mut names) in missing {
+        // A source that did not answer affects every package it serves.
+        const SHOWN: usize = 20;
+        if let Some(more) = names.len().checked_sub(SHOWN + 1) {
+            names.truncate(SHOWN);
+            names.push(format!("and {} more (--json lists them)", more + 1));
+        }
+        out.push_str(&format!("   {why}:\n{}", wrapped(&names, ",")));
+    }
+    out
+}
+
 pub fn print_data_path(db: &Path, json: bool) {
     if json {
         print_json(&json!({ "database": db, "exists": db.exists() }));
@@ -513,5 +755,39 @@ mod tests {
         c.origin = None;
         assert_eq!(candidate_text(&c), "→ 1.23.7ubuntu1.1");
         assert_eq!(gib(3 << 29), "1.5 GiB");
+    }
+
+    #[test]
+    fn check_text_groups_installs_and_keeps_open_advisories_short() {
+        let item = |name: &str, missing: &[&str]| ItemReport {
+            environment: "wsl:U".into(),
+            key: name.into(),
+            name: name.into(),
+            ecosystem: "deb".into(),
+            package: "perl".into(),
+            installed: "5.40.1-7ubuntu0.5".into(),
+            newer: Some("5.40.1-7ubuntu0.6".into()),
+            newer_published_ms: None,
+            newer_withdrawn: None,
+            installed_withdrawn: None,
+            advisories: Some(vec!["USN-1-1".into(), "CVE-1".into(), "CVE-2".into()]),
+            fixed_by_newer: Some(vec!["USN-1-1".into()]),
+            missing: missing.iter().map(|m| m.to_string()).collect(),
+            evidence: Vec::new(),
+        };
+        let (a, b) = (item("perl", &[]), item("perl-base", &[]));
+        assert_eq!(
+            check_text(&[&a, &b]),
+            "  newer version available:\n\
+             \x20   deb perl 5.40.1-7ubuntu0.5 → 5.40.1-7ubuntu0.6 (fixes USN-1-1; 2 packages)\n\
+             \x20 advisories listed that no newer version is known to fix (ids with --json):\n\
+             \x20   perl 5.40.1-7ubuntu0.5 (2)\n"
+        );
+        let mut c = item("perl", &["OSV.dev did not answer"]);
+        (c.newer, c.advisories, c.fixed_by_newer) = (None, None, None);
+        assert_eq!(
+            check_text(&[&c]),
+            "  insufficient information (1):\n   OSV.dev did not answer:\n    perl\n"
+        );
     }
 }

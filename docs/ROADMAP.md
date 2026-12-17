@@ -84,7 +84,7 @@ pacman and flatpak wait for a machine that has them.
 | M2 | Language package adapters | npm, pnpm, cargo, pipx, uv, pip user, Go binaries, rustup | ADR-019 |
 | M3 | OS package adapters, expanded WSL | Chocolatey, Scoop, winget, Homebrew, apt/dnf/pacman/flatpak candidates, `.wslconfig` | ADR-019 |
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
-| M5 | Online check and evidence | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
+| M5 | Online check and evidence (first part done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations | seven labels, stabilization periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
@@ -211,8 +211,10 @@ Scope:
   the CLI also reads: theme (system, light, dark), the view to open on,
   scan on launch, which WSL distros to scan, what to do with stopped
   distros, history size, and data export and deletion. M5 adds the
-  online-check settings (when, sources, how advisories are checked, cache),
-  M6 the waiting periods, M7 the notification settings.
+  online-check settings to the file (`check.disabled_sources`,
+  `check.exclude`; checks run only on request and per item, as the owner
+  decided), M6 the waiting periods, M7 the notification settings and the
+  window's controls for both.
 - CI: the Linux job installs GPUI's libraries; the aarch64 cross build
   excludes `steward-gui`.
 
@@ -224,7 +226,20 @@ Acceptance:
   name, as the spike's did.
 - The owner confirms it runs on macOS and Linux.
 
-#### M5. Online check and evidence
+#### M5. Online check and evidence (M5a done 2026-12-17; M5b next)
+
+Built in two parts:
+
+- M5a: the HTTP layer, the evidence store (schema v5), `steward check` with
+  dry run and `--refresh`, `check.*` settings, and the sources npm, crates.io,
+  PyPI, Go module proxy and OSV.dev (also for Debian and Ubuntu packages).
+- M5b: the Node.js release index, the Go release list (with OSV for the Go
+  standard library), endoflife.date, Chocolatey's feed (at most 10 requests
+  per minute) and GitHub releases for release notes (at most 30 per check).
+  Homebrew's JSON API waits for the Homebrew adapter: without it no scan finds
+  a formula to ask about.
+
+The GUI's controls for the `check.*` settings come with its Check button in M7.
 
 Scope:
 

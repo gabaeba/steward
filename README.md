@@ -5,15 +5,17 @@ Windows, macOS, Linux and WSL, written in Rust.
 
 steward answers "what is installed on this machine, where did it come from,
 and what changed since last time?" It runs locally, stores its history in a
-local SQLite file, sends nothing anywhere and needs no account or LLM.
+local SQLite file and needs no account or LLM. It uses the network only when
+you run `steward check`, which shows what it sends first.
 
 ## Status
 
 Phase 1 (foundation) is on `development`, not yet released to `main`: a
 **read-only** discovery CLI with local history and scan-to-scan change
 detection. Phase 2 is in progress and adds a desktop window, `steward-gui`,
-over the same data (see [Desktop window](#desktop-window)). Neither
-installs, updates or removes anything. See
+over the same data (see [Desktop window](#desktop-window)) and an online
+check for newer versions and security advisories (see
+[Online check](#online-check)). Nothing updates or removes anything. See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -28,7 +30,8 @@ What a scan collects today:
   advisories use), rpm, pacman, flatpak, snap.
 - Update candidates for dpkg packages, offline: what apt would upgrade to
   from the package lists already on disk (a simulation, nothing installed),
-  each with the date of the list it comes from.
+  each with the date of the list it comes from. Packages from a vendor's
+  archive or a local file are told apart from the distribution's own.
 - Chocolatey packages on Windows (`choco list --limit-output`). winget is not
   run: `winget list` refreshes its index over the network, so the scan
   reports it as not run.
@@ -69,6 +72,8 @@ cargo build --release
 ./target/release/steward health --expect path.missing_entries   # mark a finding as expected
 ./target/release/steward capabilities               # what each adapter could and could not do
 ./target/release/steward environments               # host and WSL distros
+./target/release/steward check --dry-run            # what an online check would send
+./target/release/steward check                      # ask about newer versions and advisories
 ```
 
 Every command accepts `--json`. Read commands take `--env host` or
@@ -84,6 +89,40 @@ and says nothing needs attention when only expected findings remain. The mark
 holds only while the finding's items stay the same; a new item (another
 duplicate install, another missing PATH entry, a changed version) shows the
 finding again. `health --unexpect <finding-id>` removes the mark.
+
+## Online check
+
+`steward check` asks public sources about the packages of the latest scan. It
+is the only command that uses the network, it needs no account, and it runs
+only when you start it.
+
+```sh
+./target/release/steward check --dry-run                  # list every host, name and version; contact nothing
+./target/release/steward check                            # print the same list, then ask
+./target/release/steward check --env host --env wsl:Ubuntu-24.04
+./target/release/steward check --refresh                  # ask again before the stored answers expire
+```
+
+| Source | Asked about |
+|---|---|
+| npm registry, crates.io index, PyPI, Go module proxy | newest version, its release date, yanked or deprecated releases |
+| [OSV.dev](https://osv.dev) | security advisories for npm, crates.io, PyPI and Go packages and for Ubuntu and Debian packages |
+
+For each package it reports a newer version, the advisories listed for the
+installed version and which of them the newer version fixes. For apt packages
+the newer version comes from the scan. It does not recommend anything yet.
+When a source does not answer, or none covers a package, it says "insufficient
+information". No advisory listed is not proof that there is none.
+
+Package names and versions go to the source of their ecosystem, and nothing
+else does: no host name, user name or machine id. Names stay here when the
+package manager says they did not come from its public registry (linked,
+editable and local installs, `GOPRIVATE` modules, Debian packages that are not
+the distribution's). It cannot say so for every
+private package, so read the dry run first and list those names in
+`check.exclude` (see [Settings](#settings)). Answers are stored in the
+database and reused for an hour. [docs/SECURITY.md](docs/SECURITY.md) has the
+full rules.
 
 ## Desktop window
 
@@ -163,7 +202,8 @@ with an error naming the file. Fields steward does not know are ignored.
   "last_environment": null,
   "scan_on_launch": false,
   "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
-  "history": { "scans_per_environment": 50 }
+  "history": { "scans_per_environment": 50 },
+  "check": { "disabled_sources": [], "exclude": [] }
 }
 ```
 
@@ -175,6 +215,10 @@ with an error naming the file. Fields steward does not know are ignored.
   with `ask` the window asks "Start <distro> to scan it?" before a scan, and
   the CLI, which never asks, skips it and says to pass `--allow-start`.
 - `history.scans_per_environment`: scans kept per environment, 2 to 1000.
+- `check.disabled_sources`: sources `steward check` never contacts: `npm`,
+  `crates.io`, `pypi`, `go-proxy`, `osv`.
+- `check.exclude`: package names it never sends, each an exact name or a
+  prefix ending in `*`, such as `@your-company/*`.
 - `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and
   `scan_on_launch` are for the GUI; the CLI ignores them.
 
@@ -204,8 +248,8 @@ steward data delete --yes
 ```
 
 The export holds every environment with its retained scans (components,
-findings, paths) and expected findings, plus the machine's hostname and
-hardware summary. It refuses to overwrite a file unless you pass `--force`.
+findings, paths) and expected findings, the machine's hostname and hardware
+summary, and the stored answers of online checks. It refuses to overwrite a file unless you pass `--force`.
 `data delete` leaves the settings file in place. In the window, Settings >
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the

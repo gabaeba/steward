@@ -1,0 +1,5 @@
+{"name":"serde","vers":"1.0.95","deps":[],"cksum":"e47a9fd6b2d2d2330b19b0b3e5248a170a5acd6356fd88c7bb30362ef9c70567","features":{},"yanked":true,"pubtime":"2019-07-16T17:25:50Z"}
+{"name":"serde","vers":"1.0.227","deps":[],"cksum":"80ece43fc6fbed4eb5392ab50c07334d3e577cbf40997ee896fe7af40bba4245","features":{},"yanked":false,"rust_version":"1.56","pubtime":"2025-09-25T23:43:08Z"}
+{"name":"serde","vers":"1.0.228","deps":[],"cksum":"9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e","features":{},"yanked":false,"rust_version":"1.56","pubtime":"2025-09-27T16:51:35Z"}
+{"name":"serde","vers":"1.0.229","deps":[],"cksum":"4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba","features":{},"yanked":true,"rust_version":"1.56","pubtime":"2026-07-18T23:05:13Z"}
+{"name":"serde","vers":"1.0.230","deps":[],"cksum":"8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9","features":{},"yanked":false,"rust_version":"1.71","pubtime":"2026-12-08T22:29:31Z"}

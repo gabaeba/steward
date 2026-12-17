@@ -1,0 +1,39 @@
+{
+ "queries": [
+  {
+   "package": {
+    "name": "left-pad",
+    "ecosystem": "npm"
+   },
+   "version": "1.3.0"
+  },
+  {
+   "package": {
+    "name": "lodash",
+    "ecosystem": "npm"
+   },
+   "version": "4.17.15"
+  },
+  {
+   "package": {
+    "name": "lodash",
+    "ecosystem": "npm"
+   },
+   "version": "4.17.21"
+  },
+  {
+   "package": {
+    "name": "dpkg",
+    "ecosystem": "Ubuntu:26.04:LTS"
+   },
+   "version": "1.23.7ubuntu1"
+  },
+  {
+   "package": {
+    "name": "linux",
+    "ecosystem": "Ubuntu:26.04:LTS"
+   },
+   "version": "7.0.0-10.10"
+  }
+ ]
+}

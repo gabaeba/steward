@@ -330,6 +330,73 @@ Tested:
   available there, so it renders in software; content not checked.
 - macOS: not built here; the owner tests it on their Mac.
 
+## Phase 2, M5a: online check and evidence (2026-12-17)
+
+`steward check`, the first code that uses the network: npm, crates.io, PyPI,
+the Go module proxy and OSV.dev, an evidence table (schema v5), a dry run,
+`--refresh` and the `check.*` settings. `cargo update` at the start took
+`inventory` 0.3.27; its other changes only added second versions of
+`windows-sys`, `skrifa` and `read-fonts`, so those stayed. Client choice and
+its measurements: ADR-022. `Cargo.lock` grows from 680 to 698 packages besides
+the new `steward-online`.
+
+Found on the way and fixed:
+
+- Scans gave linked npm packages, editable pip installs, uv tools from a local
+  file and Go binaries built from a checkout their public ecosystem, so a check
+  would have sent private names to public registries.
+- A fresh-context review of the finished change found nine defects, all fixed
+  before the commit. The serious ones: scans stored by an older steward still
+  carried those names; in two states of the store OSV was sent names the
+  printed list left out; and packages from a vendor's archive read as "no
+  advisory listed". The last needed a new offline adapter, `origins.apt`.
+- Fourteen rules of the check and the adapters were broken on purpose, one at a
+  time. A test failed for each, after two tests that were too weak were
+  tightened.
+
+Tested:
+
+- Gates: Windows 164 tests passed, 2 ignored, `cargo deny` clean; Ubuntu-26.04
+  164 passed, 1 ignored; the aarch64 cross build passes with the TLS code in
+  it. macOS: not built.
+- Real runs from PowerShell, release build, host plus Ubuntu-26.04, 702
+  packages, computer reserved:
+
+  | Run | Requests | Answers 304 | Unpacked | Time |
+  |---|---|---|---|---|
+  | Dry run | 0 | – | – | 0.4 s, no socket opened |
+  | First check | 26 | 0 | 60.9 MiB | 36.1 s |
+  | Second check, answers fresh | 0 | – | – | 52 ms |
+  | Third check, `--refresh` | 17 | 9 of 9 from npm, crates.io and PyPI | 156 KiB | 24.4 s |
+
+  npm's documents are 49.1 MiB of the first check. Most of the time is OSV
+  answering batches (up to 11 s for one). The Go proxy sends no validators and
+  OSV's queries are POST requests, so neither can answer 304.
+- Sockets during the first check (the M2 watcher): five connections, one per
+  listed host, all to port 443.
+- No network at all (`unshare -rn steward check` inside Ubuntu-26.04): 695 of
+  695 packages "insufficient information", 10 s, exit code 0.
+- Certificates: expired, self-signed, untrusted root and wrong host name are
+  refused, and so is plain HTTP (a test program with the same client settings).
+- The database grows to 1.04 MiB with 4 scans of each environment and 466
+  stored answers.
+- Results on this PC: newer versions for 5 of 7 host packages; in Ubuntu 17
+  source packages with updates, 3 of which fix listed advisories (`perl`,
+  `patch`, `wget`). No advisory is listed for any language package.
+
+Timings, 3 runs: host scan 2.9 s, Ubuntu-26.04 scan 5.0 s. `origins.apt` adds
+1.2 s to a distro scan.
+
+| Executable | Before | After |
+|---|---|---|
+| `steward` | 5.6 MiB | 9.3 MiB |
+| `steward-gui` | 16.9 MiB | 18.4 MiB |
+
+Known limits: `SECURITY.md` "Known limitations"; a refusal (403, 429) is not
+remembered for the next check; a deprecated installed version is shown only
+when it is among the 100 newest stable releases; a new major version of a Go
+module is not seen.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

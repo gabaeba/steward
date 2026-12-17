@@ -17,6 +17,22 @@ pub fn clean_opt(s: Option<String>) -> Option<String> {
     s.map(|s| clean(&s)).filter(|s| !s.trim().is_empty())
 }
 
+/// [`clean`] for text with several lines, cut at `max` bytes (on a character boundary).
+pub fn clean_lines(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    for line in s.lines() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&clean(line));
+        if out.len() > max {
+            out.truncate(out.floor_char_boundary(max));
+            break;
+        }
+    }
+    out
+}
+
 /// First version-looking token in `text`: digits with at least one dot, optionally prefixed by
 /// `v` or `go`, keeping pre-release/build suffixes (`1.8.0_431`, `2.47.1.windows.2`).
 pub fn extract_version(text: &str) -> Option<String> {
@@ -79,6 +95,42 @@ pub fn format_utc(ms: i64) -> String {
     )
 }
 
+/// Milliseconds since 1970 of an RFC 3339 timestamp in UTC (`2026-12-16T22:48:43.441Z`), as
+/// package registries write them. `None` for anything else.
+pub fn parse_utc(s: &str) -> Option<i64> {
+    let (date, time) = s.strip_suffix('Z')?.split_once('T')?;
+    let numbers = |s: &str, sep: char, widths: [usize; 3]| -> Option<[i64; 3]> {
+        let parts: Vec<&str> = s.split(sep).collect();
+        let ok = parts.len() == 3
+            && std::iter::zip(&parts, widths)
+                .all(|(p, w)| p.len() == w && p.bytes().all(|b| b.is_ascii_digit()));
+        let n = |i: usize| parts.get(i)?.parse().ok();
+        ok.then_some(())?;
+        Some([n(0)?, n(1)?, n(2)?])
+    };
+    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    let [year, month, day] = numbers(date, '-', [4, 2, 2])?;
+    let [hour, minute, second] = numbers(time, ':', [2, 2, 2])?;
+    let fraction_ok = !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit());
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+        || !fraction_ok
+    {
+        return None;
+    }
+    // Days-from-civil, the inverse of the algorithm in `format_utc`.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    let millis: i64 = format!("{fraction:0<3}").get(..3)?.parse().ok()?;
+    Some((days * 86_400 + hour * 3600 + minute * 60 + second) * 1000 + millis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,6 +182,38 @@ mod tests {
             extract_last_version_on_first_line(out).as_deref(),
             Some("14.2.0")
         );
+    }
+
+    #[test]
+    fn parses_registry_timestamps() {
+        for ms in [0, 951_782_400_000, 1_797_449_820_000, 1_709_164_800_000] {
+            assert_eq!(parse_utc(&format_utc(ms)), Some(ms));
+        }
+        assert_eq!(
+            parse_utc("2026-12-16T19:37:00.123456Z"),
+            Some(1_797_449_820_123)
+        );
+        assert_eq!(parse_utc("2026-12-16T19:37:00.5Z"), Some(1_797_449_820_500));
+        for bad in [
+            "",
+            "2026-12-16",
+            "2026-12-16T19:37:00",
+            "2026-12-16T19:37:00+02:00",
+            "2026-13-16T19:37:00Z",
+            "2026-12-16T25:37:00Z",
+            "2026-12-16T19:37:00.Z",
+            "-026-12-16T19:37:00Z",
+            "２０２６-12-16T19:37:00Z",
+        ] {
+            assert_eq!(parse_utc(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn clean_lines_keeps_lines_and_cuts_between_characters() {
+        assert_eq!(clean_lines("a\u{1b}[1m\r\n\u{202e}b\n", 100), "a[1m\nb");
+        assert_eq!(clean_lines("ééé", 3), "é");
+        assert_eq!(clean_lines("ab\ncd\nef", 4), "ab\nc");
     }
 
     #[test]

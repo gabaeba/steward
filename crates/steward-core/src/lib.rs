@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 pub mod diff;
+pub mod evidence;
 pub mod findings;
 pub mod text;
 pub mod version;

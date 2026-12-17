@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use steward_core::evidence::{Evidence, EvidenceKind, Subject};
 use steward_core::text::now_ms;
 use steward_core::version::Scheme;
 use steward_core::{
@@ -97,6 +98,32 @@ CREATE TABLE expected_findings (
     PRIMARY KEY (environment_id, finding_id)
 );
 "#,
+    // v5 (Phase 2, M5): answers of online sources (ADR-021). One row per question (url and
+    // subject), replaced by a newer answer. A later change to the shape of `facts` must empty
+    // the table in its migration: every row can be asked again, but a 304 would keep old facts.
+    r#"
+CREATE TABLE evidence (
+    id INTEGER PRIMARY KEY,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    url TEXT NOT NULL,
+    ecosystem TEXT NOT NULL,
+    package TEXT NOT NULL,
+    version TEXT NOT NULL,
+    facts TEXT NOT NULL,
+    text TEXT,
+    http_status INTEGER NOT NULL,
+    content_sha256 TEXT NOT NULL,
+    etag TEXT,
+    last_modified TEXT,
+    retrieved_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    UNIQUE (url, ecosystem, package, version)
+);
+-- Scans made before v5 gave every language and dpkg package its public ecosystem, also the
+-- private ones. An online check must not use them.
+ALTER TABLE scans ADD COLUMN origins_known INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -120,6 +147,8 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct StoredScan {
     pub id: i64,
+    /// False for a scan made before steward told private packages from public ones (v5).
+    pub origins_known: bool,
     pub report: ScanReport,
 }
 
@@ -207,8 +236,9 @@ impl Store {
         let tx = self.conn.transaction()?;
         upsert_environment(&tx, &report.environment)?;
         tx.execute(
-            "INSERT INTO scans (environment_id, started_at, duration_ms, os, resources, capabilities, findings)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO scans (environment_id, started_at, duration_ms, os, resources, capabilities, findings,
+                                origins_known)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
             params![
                 report.environment.id,
                 report.started_at_ms,
@@ -316,7 +346,7 @@ impl Store {
     /// Up to `limit` scans of an environment, newest first, with components.
     pub fn recent_scans(&self, environment: &Environment, limit: usize) -> Result<Vec<StoredScan>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, started_at, duration_ms, os, resources, capabilities, findings
+            "SELECT id, started_at, duration_ms, os, resources, capabilities, findings, origins_known
              FROM scans WHERE environment_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let heads = stmt
@@ -329,15 +359,17 @@ impl Store {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
+                    r.get::<_, bool>(7)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         heads
             .into_iter()
             .map(
-                |(id, started_at_ms, duration_ms, os, resources, caps, findings)| {
+                |(id, started_at_ms, duration_ms, os, resources, caps, findings, origins_known)| {
                     Ok(StoredScan {
                         id,
+                        origins_known,
                         report: ScanReport {
                             environment: environment.clone(),
                             started_at_ms,
@@ -396,6 +428,73 @@ impl Store {
         .collect()
     }
 
+    /// The stored answer to one question, fresh or not.
+    pub fn evidence(&self, url: &str, subject: &Subject) -> Result<Option<Evidence>> {
+        self.conn
+            .prepare_cached(&format!(
+                "{SELECT_EVIDENCE} WHERE url = ?1 AND ecosystem = ?2 AND package = ?3 AND version = ?4"
+            ))?
+            .query_row(
+                params![url, subject.ecosystem, subject.package, subject.version],
+                evidence_row,
+            )
+            .optional()?
+            .transpose()
+    }
+
+    /// Every stored answer, oldest question first.
+    pub fn all_evidence(&self) -> Result<Vec<Evidence>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{SELECT_EVIDENCE} ORDER BY id"))?;
+        let rows = stmt.query_map([], evidence_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// Stores answers in one transaction, each replacing an earlier one to the same question.
+    /// A row keeps its id when it is replaced; the ids in `answers` are ignored.
+    pub fn save_evidence(&mut self, answers: &[Evidence]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO evidence (source, kind, url, ecosystem, package, version, facts, text,
+                    http_status, content_sha256, etag, last_modified, retrieved_at, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 ON CONFLICT(url, ecosystem, package, version) DO UPDATE SET
+                    source = ?1, kind = ?2, facts = ?7, text = ?8, http_status = ?9,
+                    content_sha256 = ?10, etag = ?11, last_modified = ?12, retrieved_at = ?13,
+                    expires_at = ?14",
+            )?;
+            for e in answers {
+                stmt.execute(params![
+                    e.source,
+                    e.kind.as_str(),
+                    e.url,
+                    e.subject.ecosystem,
+                    e.subject.package,
+                    e.subject.version,
+                    serde_json::to_string(&e.facts)?,
+                    e.text,
+                    e.http_status,
+                    e.content_sha256,
+                    e.etag,
+                    e.last_modified,
+                    e.retrieved_at_ms,
+                    e.expires_at_ms,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Deletes answers that stopped being fresh before `ms`. Returns how many.
+    pub fn delete_evidence_expired_before(&self, ms: i64) -> Result<usize> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM evidence WHERE expires_at < ?1", params![ms])?)
+    }
+
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
@@ -442,6 +541,40 @@ impl Store {
         rows.map(|row| row?.map_err(|kind| StoreError::Corrupt(format!("component kind {kind:?}"))))
             .collect()
     }
+}
+
+const SELECT_EVIDENCE: &str = "SELECT id, source, kind, url, ecosystem, package, version, facts,
+    text, http_status, content_sha256, etag, last_modified, retrieved_at, expires_at FROM evidence";
+
+/// The inner error is a stored value this steward cannot read.
+fn evidence_row(r: &rusqlite::Row) -> rusqlite::Result<Result<Evidence>> {
+    let kind: String = r.get(2)?;
+    let Some(kind) = EvidenceKind::parse(&kind) else {
+        return Ok(Err(StoreError::Corrupt(format!("evidence kind {kind:?}"))));
+    };
+    let facts = match serde_json::from_str(&r.get::<_, String>(7)?) {
+        Ok(f) => f,
+        Err(e) => return Ok(Err(e.into())),
+    };
+    Ok(Ok(Evidence {
+        id: r.get(0)?,
+        source: r.get(1)?,
+        kind,
+        url: r.get(3)?,
+        subject: Subject {
+            ecosystem: r.get(4)?,
+            package: r.get(5)?,
+            version: r.get(6)?,
+        },
+        facts,
+        text: r.get(8)?,
+        http_status: r.get(9)?,
+        content_sha256: r.get(10)?,
+        etag: r.get(11)?,
+        last_modified: r.get(12)?,
+        retrieved_at_ms: r.get(13)?,
+        expires_at_ms: r.get(14)?,
+    }))
 }
 
 /// A finding's items, sorted: the form [`Store::mark_expected`] stores and compares.
@@ -540,18 +673,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_code_refuses_a_v4_database() {
+    fn older_code_refuses_a_v5_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("steward.db");
         drop(Store::open(&path).unwrap());
         let mut conn = Connection::open(&path).unwrap();
-        for supported in [1, 2, 3] {
+        for supported in [1, 2, 3, 4] {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 4,
+                    found: 5,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 4 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 5 > {supported}, got {other:?}"),
             }
         }
     }

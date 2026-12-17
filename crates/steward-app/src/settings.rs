@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use steward_online::Source;
 
 /// Valid range of `history.scans_per_environment`. Two scans are the least a diff needs.
 pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 2..=1000;
@@ -22,6 +23,7 @@ pub struct Settings {
     pub scan_on_launch: bool,
     pub wsl: WslSettings,
     pub history: History,
+    pub check: CheckSettings,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,17 @@ impl Default for History {
     }
 }
 
+/// What an online check may ask, and about what.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CheckSettings {
+    /// Sources a check never contacts (`steward_online::Source::id`).
+    pub disabled_sources: Vec<String>,
+    /// Package names a check never sends: an exact name, or a prefix ending in `*`
+    /// (`@company/*`).
+    pub exclude: Vec<String>,
+}
+
 /// `config.json` in the platform's configuration directory for steward.
 pub fn default_path() -> Result<PathBuf> {
     Ok(directories::ProjectDirs::from("", "", "steward")
@@ -152,6 +165,22 @@ impl Settings {
                 HISTORY_RANGE.end()
             );
         }
+        for id in &self.check.disabled_sources {
+            if Source::parse(id).is_none() {
+                let known: Vec<&str> = Source::ALL.iter().map(|s| s.id()).collect();
+                bail!(
+                    "check.disabled_sources: unknown source {id:?}; known: {}",
+                    known.join(", ")
+                );
+            }
+        }
+        // A star elsewhere would silently match nothing, and the name would be sent.
+        for p in &self.check.exclude {
+            let name = p.strip_suffix('*').unwrap_or(p);
+            if p.trim().is_empty() || name.contains('*') {
+                bail!("check.exclude: {p:?} must be a name, or a prefix ending in *");
+            }
+        }
         Ok(())
     }
 }
@@ -177,6 +206,7 @@ mod tests {
                 "scan_on_launch": false,
                 "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
                 "history": { "scans_per_environment": 50 },
+                "check": { "disabled_sources": [], "exclude": [] },
             })
         );
     }
@@ -216,6 +246,12 @@ mod tests {
                 "{\"history\":{\"scans_per_environment\":1001}}",
                 "history.scans_per_environment",
             ),
+            (
+                "{\"check\":{\"disabled_sources\":[\"npmjs\"]}}",
+                "check.disabled_sources",
+            ),
+            ("{\"check\":{\"exclude\":[\"@acme/*/x\"]}}", "check.exclude"),
+            ("{\"check\":{\"exclude\":[\"\"]}}", "check.exclude"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = format!("{:#}", Settings::load(&path).unwrap_err());
