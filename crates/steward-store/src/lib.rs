@@ -99,8 +99,9 @@ CREATE TABLE expected_findings (
 );
 "#,
     // v5 (Phase 2, M5): answers of online sources (ADR-021). One row per question (url and
-    // subject), replaced by a newer answer. A later change to the shape of `facts` must empty
-    // the table in its migration: every row can be asked again, but a 304 would keep old facts.
+    // subject), replaced by a newer answer. A later change to the shape of `facts` must delete
+    // the rows it concerns in its migration: every one can be asked again, but a 304 would keep
+    // old facts.
     r#"
 CREATE TABLE evidence (
     id INTEGER PRIMARY KEY,
@@ -127,6 +128,9 @@ ALTER TABLE scans ADD COLUMN origins_known INTEGER NOT NULL DEFAULT 0;
     // v6 (Phase 2, M5): registry answers also name the project's repository. Stored ones do
     // not, and a 304 would keep them that way.
     "DELETE FROM evidence;",
+    // v7 (Phase 2, M6): endoflife.date's answers also say when a release line started. The
+    // other sources' facts did not change.
+    "DELETE FROM evidence WHERE source = 'endoflife';",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -693,10 +697,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 6,
+                    found: 7,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 6 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 7 > {supported}, got {other:?}"),
             }
         }
     }

@@ -121,6 +121,10 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   online sources. steward upgrades an older database automatically the first
   time it opens it; a steward built before this change refuses the upgraded
   file.
+- The database moves to schema version 7, which deletes the stored answers of
+  endoflife.date; the next check asks for them again. steward upgrades an older
+  database automatically the first time it opens it; a steward built before this
+  change refuses the upgraded file.
 - Packages that did not come from their public registry or distribution have
   no `ecosystem` in `--json` output: linked npm packages, pnpm packages when
   pnpm does not name the registry (pnpm 12 never does), editable pip installs, uv tools and pipx applications installed from a path, a URL or

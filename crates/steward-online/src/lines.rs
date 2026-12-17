@@ -142,6 +142,7 @@ struct EolLabels {
 #[serde(rename_all = "camelCase")]
 struct EolRelease {
     name: String,
+    release_date: Option<String>,
     is_eol: bool,
     eol_from: Option<String>,
     latest: Option<EolLatest>,
@@ -176,6 +177,7 @@ fn eol_line(r: &EolRelease) -> ReleaseLine {
     let latest = r.latest.as_ref();
     ReleaseLine {
         name: line(&r.name),
+        started_ms: r.release_date.as_deref().and_then(date),
         latest: latest.map(|l| line(&l.name)),
         latest_published_ms: latest.and_then(|l| date(l.date.as_deref()?)),
         security: None,
@@ -258,6 +260,7 @@ mod tests {
         assert_eq!(v20.ended, Some(true));
         assert_eq!(v20.ends_ms, parse_utc("2026-04-30T00:00:00Z"));
         assert_eq!(v20.latest.as_deref(), Some("20.20.2"));
+        assert_eq!(v20.started_ms, parse_utc("2023-04-18T00:00:00Z"));
         assert_eq!(get("nodejs").support.as_deref(), Some("Security Support"));
         assert_eq!(
             get("oracle-jdk").support.as_deref(),

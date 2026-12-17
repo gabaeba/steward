@@ -139,6 +139,8 @@ pub struct Lines {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ReleaseLine {
     pub name: String,
+    /// The day of its first release.
+    pub started_ms: Option<i64>,
     pub latest: Option<String>,
     pub latest_published_ms: Option<i64>,
     /// The newest release of the line that the source marks as a security release.

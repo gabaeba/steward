@@ -121,7 +121,7 @@ the clock), which tests replace with recorded answers.
 | Chocolatey | `GET community.chocolatey.org/api/v2/Packages()?$filter=(tolower(Id) eq '<name>') and IsLatestVersion&$select=Id,Version,Published` | `Version`, `Published` (Atom feed; an empty one means no such package) |
 | Node.js index | `GET nodejs.org/dist/index.json` | per major version the newest release, its date, and the newest one flagged `security` |
 | Go list | `GET go.dev/dl/?mode=json` | the newest stable release of each supported line; no dates |
-| endoflife.date | `GET endoflife.date/api/v1/products/full` | per product `labels.eol`; per line `name`, `isEol`, `eolFrom`, `latest` |
+| endoflife.date | `GET endoflife.date/api/v1/products/full` | per product `labels.eol`; per line `name`, `releaseDate`, `isEol`, `eolFrom`, `latest` |
 | GitHub | `GET api.github.com/repos/<owner>/<name>/releases?per_page=15`; for Node.js `/releases/tags/v<version>` | `tag_name`, `name`, `published_at`, `html_url`, `body` as text |
 | OSV.dev | `POST api.osv.dev/v1/querybatch`, `GET /v1/vulns/<id>` | advisory ids and `modified`; aliases, severity, summary, dates, `withdrawn`, details as text |
 
@@ -485,6 +485,7 @@ only.
 | 4 | New table `expected_findings (environment_id, finding_id, items, created_at)`, primary key `(environment_id, finding_id)`, deleted with its environment. `items` is the finding's items, sorted, as a JSON array. |
 | 5 | New table `evidence`: one row per question (`url`, `ecosystem`, `package`, `version`, unique together) with `source`, `kind`, `facts` (JSON), `text`, `http_status`, `content_sha256`, `etag`, `last_modified`, `retrieved_at` and `expires_at`. Not tied to an environment: it says nothing about where a package is installed. `scans` gains `origins_known`: 0 for scans made before private packages lost their public ecosystem, which `steward check` refuses. |
 | 6 | Empties `evidence`: registry answers now also hold the project's repository, and a 304 would have kept stored ones without it. |
+| 7 | Deletes the `evidence` rows of endoflife.date, which now also say when a release line started. The facts of the other sources did not change, so their answers stay. |
 
 ## Environments
 
