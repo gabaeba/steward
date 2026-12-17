@@ -87,7 +87,7 @@ pacman and flatpak wait for a machine that has them.
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner's own tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
-| M8 | Phase 2 validation (in progress: budgets and their tests done 2026-12-17; the window's re-run, the first macOS build and the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
+| M8 | Phase 2 validation (in progress: budgets, their tests and the window's runs done 2026-12-17; the first macOS build and the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
 
 ### What Phase 2 can know, per ecosystem
 
