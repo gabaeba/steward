@@ -293,3 +293,61 @@ fn unknown_environment_is_an_error() {
     let (ok, _, stderr) = steward(&db, &["inventory", "--env", "wsl:does-not-exist"]);
     assert!(!ok && stderr.contains("unknown environment"), "{stderr}");
 }
+
+/// Real scans, the database they fill and `updates`, each within its budget on the owner's PC
+/// (docs/TESTING.md, "Performance budgets"). Offline, and never starts a distro.
+/// STEWARD_TEST_WSL_DISTRO names a running distro. STEWARD_TEST_DATABASE may name a database a
+/// check filled: `updates` then judges a copy of it, with its answers, instead of the new scans.
+#[cfg(windows)]
+#[test]
+#[ignore = "timing of real scans, run by hand with --release"]
+fn budgets_of_real_scans_and_updates() {
+    use std::time::Instant;
+    if cfg!(debug_assertions) {
+        panic!("the budgets are for a release build: add --release");
+    }
+    let distro = std::env::var("STEWARD_TEST_WSL_DISTRO")
+        .expect("set STEWARD_TEST_WSL_DISTRO to a running distro name");
+    let wsl = format!("wsl:{distro}");
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let median_ms = |runs: usize, db: &Path, args: &[&str]| {
+        let mut ms: Vec<u128> = (0..runs)
+            .map(|_| {
+                let t = Instant::now();
+                let (ok, _, stderr) = steward(db, args);
+                assert!(ok, "steward {args:?} failed: {stderr}");
+                t.elapsed().as_millis()
+            })
+            .collect();
+        ms.sort_unstable();
+        println!("steward {}: {ms:?} ms", args.join(" "));
+        ms[runs / 2]
+    };
+    let size = || std::fs::metadata(&db).unwrap().len();
+
+    let scan = ["scan", "--json", "--wsl", distro.as_str()];
+    let first = json(&db, &scan);
+    let scanned: Vec<&str> = first["scans"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|s| s["environment"].as_str())
+        .collect();
+    assert_eq!(scanned, ["host", wsl.as_str()], "is {distro} running?");
+    let one = size();
+    let scan_ms = median_ms(5, &db, &scan);
+    // A scan adds the same again each time, and 50 are kept (checked against 50 real scans).
+    let full = one + (size() - one) / 5 * 49;
+    println!("database with 50 scans of each: {full} bytes, from {one} after one");
+
+    let judged = dir.path().join("judged.db");
+    let from = std::env::var_os("STEWARD_TEST_DATABASE").map_or(db.clone(), PathBuf::from);
+    std::fs::copy(&from, &judged).unwrap();
+    let updates = ["updates", "--env", "host", "--env", wsl.as_str()];
+    let updates_ms = median_ms(21, &judged, &updates);
+
+    assert!(scan_ms <= 18_000, "a scan took {scan_ms} ms");
+    assert!(full <= 12_000_000, "50 scans of each take {full} bytes");
+    assert!(updates_ms <= 250, "updates took {updates_ms} ms");
+}

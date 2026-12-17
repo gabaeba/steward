@@ -527,41 +527,50 @@ fn components_keep_discovery_order() {
     assert_eq!(keys, ["z", "a", "m"]);
 }
 
-/// Prints timings for a 5,000-component scan; no assertions on time.
-/// `cargo test -p steward-store --release -- --ignored --nocapture timing`
+/// Saving, loading and comparing a scan of 5,000 components, each within its budget
+/// (docs/TESTING.md, "Performance budgets"). The fastest of five runs counts: other work on the
+/// computer only slows a run down.
+/// `cargo test -p steward-store --release --test store -- --ignored --nocapture timing`
 #[test]
-#[ignore = "timing report, run manually"]
+#[ignore = "timing, run by hand with --release"]
 fn timing_5000_component_scan() {
+    const BUDGET_MS: f64 = 25.0;
+    if cfg!(debug_assertions) {
+        panic!("the budgets are for a release build: add --release");
+    }
+    let mut runs = [(); 5].map(|()| time_5000_components());
+    for (i, step) in ["save", "save the next", "load both", "compare"]
+        .iter()
+        .enumerate()
+    {
+        runs.sort_by(|a, b| a[i].total_cmp(&b[i]));
+        let (low, median, high) = (runs[0][i], runs[2][i], runs[4][i]);
+        println!("{step}: {low:.1} ms, median {median:.1}, slowest {high:.1}, budget {BUDGET_MS}");
+        assert!(low <= BUDGET_MS, "{step} took at least {low:.1} ms");
+    }
+}
+
+fn time_5000_components() -> [f64; 4] {
+    fn ms<T>(f: impl FnOnce() -> T) -> (f64, T) {
+        let t = Instant::now();
+        let r = f();
+        (t.elapsed().as_secs_f64() * 1000.0, r)
+    }
     let dir = tempfile::tempdir().unwrap();
-    let t = Instant::now();
     let mut store = open(&dir);
     store.save_machine(&machine()).unwrap();
-    let open_ms = t.elapsed().as_secs_f64() * 1000.0;
     let env = Environment::host("m1");
     let first = report(&env, 5000, "1.0", 1);
     let mut second = report(&env, 5000, "1.0", 2);
     for c in second.components.iter_mut().step_by(10) {
         c.version = Some("1.1".into());
     }
-
-    let t = Instant::now();
-    store.save_scan(&first).unwrap();
-    let insert1 = t.elapsed().as_secs_f64() * 1000.0;
-    let t = Instant::now();
-    store.save_scan(&second).unwrap();
-    let insert2 = t.elapsed().as_secs_f64() * 1000.0;
-    let t = Instant::now();
-    let scans = store.recent_scans(&env, 2).unwrap();
-    let load = t.elapsed().as_secs_f64() * 1000.0;
-    let t = Instant::now();
-    let d = diff(&scans[1].report, &scans[0].report);
-    let diff_ms = t.elapsed().as_secs_f64() * 1000.0;
+    let (save, _) = ms(|| store.save_scan(&first).unwrap());
+    let (save_next, _) = ms(|| store.save_scan(&second).unwrap());
+    let (load, scans) = ms(|| store.recent_scans(&env, 2).unwrap());
+    let (compare, d) = ms(|| diff(&scans[1].report, &scans[0].report));
     assert_eq!(d.changed.len(), 500);
-    println!(
-        "open+migrate {open_ms:.1} ms; insert 5000 {insert1:.1} ms; insert 5000 (2nd) {insert2:.1} ms; \
-         load 2 scans {load:.1} ms; diff {diff_ms:.1} ms ({} changed)",
-        d.changed.len()
-    );
+    [save, save_next, load, compare]
 }
 
 /// A 304 would keep stored facts that lack what a later steward reads. Answers of v5 lack a

@@ -686,3 +686,22 @@ file atomically (temporary file in the same directory, then rename). The
 CLI only reads it in M4 (`config path`, `config show`); settings are edited
 in the GUI. A stopped WSL distro is never started from a setting (ADR-007).
 
+## ADR-025: Performance budgets and what Phase 2 claims per platform
+
+Status: accepted by the owner on 2026-12-17, before M8.
+
+- Budgets come from measured runs on the owner's PC and are listed in `TESTING.md`. Opt-in
+  tests fail when a scan, `steward updates`, the database or the store exceeds its budget.
+  They never run in CI, whose computers are other ones. The window has a script of its own.
+  The online check's budgets are numbers in the docs only, because no test uses the network.
+- The database budget counts bytes after 50 scans worked out from the growth of 5. 50 real
+  scans of the host and Ubuntu-26.04 gave 8,298,496 bytes; the test worked out 8,458,240.
+- macOS: one CI run started by hand on `development`, at most $2.43 (every job at its time
+  limit). Another run needs the owner's yes again. The owner's Mac comes at the end.
+- Linux: no run on a native installation is asked for. WSL2 (Ubuntu-26.04) and CI's Linux
+  job are the evidence, and `PLATFORM_SUPPORT.md` says so wherever it counts: the window
+  stays "under WSLg", and its notification on Linux stays at level 2.
+- The window's UI Automation script brings steward to the front. The likely cause is
+  UI Automation's own `AutoSetFocus`, on by default, which sets the focus before most actions
+  (Microsoft's documentation of `IUIAutomation2`). A probe that turns it off is ready and
+  runs when the owner is away.

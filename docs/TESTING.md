@@ -43,8 +43,8 @@ cargo test --workspace --locked
 | Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding, and judging its updates from a stored answer with the settings passed in; the environments a check covers (one, or all with a usable scan, never scanned and pre-v5 scans named); the attention summary counted by update groups (a security update, a migration, an ended line with or without a label), its environments, singular and nothing; the notification decision; links that may open (`https://github.com/` only, hostile addresses refused); the Exclude names and waiting-period fields (valid values saved, invalid ones refused with the settings rules); overview answers from updates (security updates urgent, safe ones with the low-confidence count, ones to avoid, never checked, and a selection not checked although another environment was); update groups in label order with low confidence marked; a Chocolatey package and a runtime of one name and version told apart; ended release lines listed once per group with names that differ from their update rows; the attention banner worked out again from the current data | `steward-gui/src/model.rs` | unit, temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `check` without a terminal refused unless `--yes`, `updates` and `explain` before any check (no failed attempts in `--json`), `data export` to stdout and to a file (schema 8, no failed attempts) (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 226 tests pass and 2 are ignored (opt-in), measured 2026-12-17
-after the desktop window of M7. On Linux and macOS the PATH-walk test
+On Windows: 226 tests pass and 3 are ignored (opt-in), measured 2026-12-17
+in M8. On Linux and macOS the PATH-walk test
 is Windows-only, the locate-script test is unix-only and the real-WSL file is
 empty: 226 pass and 1 is ignored (Ubuntu-26.04 on WSL2, same day).
 
@@ -69,14 +69,25 @@ Inside WSL the CLI smoke test scans the distro itself, which steward stores
 as `wsl:<distro>`; it proves the Linux build in a WSL userland, not on
 native Linux hardware.
 
+## macOS type-check from Windows
+
+The whole workspace, window included, can be type-checked for macOS inside WSL without a
+Mac: `cargo clippy --target aarch64-apple-darwin` with `CC_aarch64_apple_darwin` and
+`AR_aarch64_apple_darwin` pointing at scripts that only create the files named in their
+arguments, and an empty `shaders.metallib` in the output folder of GPUI's Apple build script,
+which does its work only on a Mac. It proves that steward's Rust code compiles for macOS. It
+does not prove that the C code builds, that anything links, or that it runs.
+
 ## Opt-in tests
 
 ```sh
 # Real WSL distro scan. Refuses to run if the distro is not already running.
 STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real_wsl -- --ignored --nocapture
 
-# Store timing: 5,000-component scan insert, load and diff. Prints, never asserts on time.
+# Performance budgets ("Performance budgets" below). Both need --release.
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
+STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 STEWARD_TEST_DATABASE=<a database a check filled> \
+cargo test -p steward-cli --release --test cli -- --ignored --nocapture budgets
 ```
 
 The real-WSL test fails, by design, when `wsl.exe --list --verbose` does not
@@ -86,6 +97,36 @@ run and more than 15 s on another. Wait for the distro to be `Running` or
 `Stopped` and re-run. In that situation `steward scan --wsl NAME` reports the
 `wsl.distros` capability as failed and marks the distro "not scanned: the WSL
 distro list could not be read", never "not found", and never starts it.
+
+## Performance budgets
+
+Set in M8 from measured runs on the owner's PC (Windows 11 Pro, i7-12700K, Ubuntu-26.04
+in WSL2), release build. They are for finding regressions there, not promises for other
+computers. The measurements behind them are in `PROGRESS.md`.
+
+| What | Budget | Checked by |
+|---|---|---|
+| `steward scan --wsl Ubuntu-26.04`: host and distro with every adapter, whole command, median of 5 | 18 s | `budgets` test |
+| Database after 50 scans of each of the two, without online answers | 12 MB | `budgets` test, from the growth of 5 scans |
+| `steward updates` for both, whole command, median of 21 | 250 ms | `budgets` test |
+| Store: save, load two and compare scans of 5,000 components, fastest of 5 | 25 ms each | `timing` test |
+| A day's first `steward check` of both | 5 min | by hand |
+| A later check the same day | 60 s | by hand |
+| Window: process start to window, median of 5 | 1.5 s | `crates/steward-gui/tests/budgets.ps1` |
+| Window idle and untouched for 30 s | 2 % of one core | same script |
+| Window working set, after 35 s | 100 MiB | same script |
+
+- The two tests are opt-in, refuse a debug build and never run in CI. `budgets` scans for
+  real (offline, read-only, into a temporary database) and fails when the distro is not
+  running; it never starts one. `STEWARD_TEST_DATABASE` is optional: without it `updates`
+  judges the new scans, which have no online answers and take a third less time.
+- The time budgets are about twice the median of a quiet run, because other work on the
+  computer slows a scan from 9 s to 15 or 16 s. `updates` is the exception: its budget is
+  far above its median and finds only a large regression. When a budget fails, run it again
+  with nothing else running before looking for a cause.
+- A check's time is mostly waiting: Chocolatey's pace alone is 156 s for 27 packages. No test
+  may use the network, so nothing checks those two budgets by itself.
+- `budgets.ps1` opens the window six times, so run it only when nobody uses the computer.
 
 ## Desktop window (manual, Windows)
 

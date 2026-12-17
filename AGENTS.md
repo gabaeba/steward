@@ -20,8 +20,9 @@ Opt-in tests (run locally, never in CI):
 ```sh
 # Real WSL scan; the distro must already be running (the test refuses to start one).
 STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real_wsl -- --ignored --nocapture
-# Store timing report.
+# Performance budgets (docs/TESTING.md), on the owner's PC and best with nothing else running.
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
+STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-cli --release --test cli -- --ignored --nocapture budgets
 ```
 
 All five gates must pass locally before a commit; run them without pipes
