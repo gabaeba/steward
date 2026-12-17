@@ -19,7 +19,7 @@ Evidence so far (2026-12-16):
 - Ubuntu 26.04.1 LTS on WSL2 (from that host): real scans and the opt-in
   real-WSL test run locally.
 - First CI run, 2026-12-16, run 49931117874 on commit a059eca (the code now
-  on `develop`): fmt, clippy `-D warnings`, 59 tests and build passed on
+  on `development`): fmt, clippy `-D warnings`, 59 tests and build passed on
   GitHub runners `ubuntu-26.04` (x86_64), `macos-26-arm64` and
   `windows-2025-vs2026`. `cargo check --target x86_64-apple-darwin` passed.
   The `aarch64-unknown-linux-gnu` cross build failed: the step installed

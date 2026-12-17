@@ -1,7 +1,7 @@
 name: CI
 
-# CI runs only when develop is promoted to main (Actions minutes are limited).
-# workflow_dispatch allows a manual run on any branch, for example develop
+# CI runs only when development is promoted to main (Actions minutes are limited).
+# workflow_dispatch allows a manual run on any branch, for example development
 # before a promotion.
 on:
   push:

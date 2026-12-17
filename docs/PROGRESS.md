@@ -2,7 +2,7 @@
 
 ## Phase 1 status (2026-12-16)
 
-Done on `develop`, not released. The owner decided on 2026-12-16 not to
+Done on `development`, not released. The owner decided on 2026-12-16 not to
 promote to `main` until they accept a first version (ADR-016).
 
 - Workspace with `steward-core`, `steward-discovery`, `steward-store`,
@@ -47,7 +47,7 @@ checkout and the gates run there.
 `cargo deny check` was not repeated there: it checks the same dependency
 graph for all five targets and passes on Windows.
 
-The first test run inside WSL failed twice, both fixed on `develop`:
+The first test run inside WSL failed twice, both fixed on `development`:
 
 - `steward scan` stores its own distro as `wsl:Ubuntu-26.04` when it runs
   inside WSL, but read commands defaulted to `--env host` and failed with
@@ -97,7 +97,7 @@ Also done before Phase 2 code:
 
 ## Phase 2, M1: versions and package identity (2026-12-16)
 
-Done on `develop`. `cargo update` at the start of the milestone only added a
+Done on `development`. `cargo update` at the start of the milestone only added a
 second `windows-sys` (0.101.0) next to 0.61.2; the crates that wanted it also
 accept 0.61.2, so it was pinned back and `Cargo.lock` did not change.
 
@@ -136,7 +136,7 @@ components) was copied and opened with the M1 release build.
 
 ## Phase 2, M2: language package adapters (2026-12-16)
 
-Done on `develop`; pipx was added after M3 (below). Listings of npm and pnpm globals,
+Done on `development`; pipx was added after M3 (below). Listings of npm and pnpm globals,
 `cargo install`, pip user installs, uv tools, Go binaries and rustup
 toolchains, one `packages.*` capability each, on every platform and inside
 WSL.
@@ -200,7 +200,7 @@ Results:
 
 ## Phase 2, M3: OS package adapters and expanded WSL (2026-12-16, partial)
 
-Done on `develop` for what this PC can prove; the rest waits for the owner
+Done on `development` for what this PC can prove; the rest waits for the owner
 (below).
 
 - Chocolatey listing (`packages.choco`, `choco list --limit-output`).

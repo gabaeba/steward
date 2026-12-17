@@ -10,7 +10,7 @@ facts, vendor claims, community reports, inferences and hypotheses.
 Full requirements per phase: [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md), section 20
 for the phase list and sections 5 to 19 for what each feature must do.
 
-## Phase 1: Foundation (done on `develop`, not released)
+## Phase 1: Foundation (done on `development`, not released)
 
 | Milestone | Status |
 |---|---|
@@ -43,7 +43,7 @@ installed or updated in Phase 2; that is Phase 3.
 
 Every milestone ends with the five gates passing, real runs on this PC (host
 and Ubuntu-26.04 in WSL), `README.md`, `docs/` and `CHANGELOG.md` updated, and
-commits on `develop`. Measured numbers go to `PROGRESS.md`. macOS and Linux
+commits on `development`. Measured numbers go to `PROGRESS.md`. macOS and Linux
 host runs are the owner's; until then those platforms stay at the levels
 `PLATFORM_SUPPORT.md` can prove.
 

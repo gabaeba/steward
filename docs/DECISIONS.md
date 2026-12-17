@@ -167,23 +167,27 @@ only on Linux, cross-target steps folded into existing jobs (`x86_64-apple-darwi
 is `cargo check` only, `aarch64-unknown-linux-gnu` is a full cross build),
 advisories in a separate small Linux job.
 
-## ADR-015: develop and main, CI on main only
+## ADR-015: development and main, CI on main only
 
-Decided by the owner on 2026-12-16 to save Actions minutes. `develop` is the
+Decided by the owner on 2026-12-16 to save Actions minutes. `development` is the
 perpetual integration branch and the GitHub default branch; all work targets
-it. `main` changes only when `develop` is promoted, and every promotion bumps
+it. `main` changes only when `development` is promoted, and every promotion bumps
 the workspace version. CI runs only on pushes to `main` (plus manual
-`workflow_dispatch`), never on `develop`, feature branches or pull requests.
+`workflow_dispatch`), never on `development`, feature branches or pull requests.
 Release builds come from `main` after CI passes.
 
 Tradeoff: a cross-platform break (macOS or Linux only) is found after the
-promotion rather than before it. It is fixed on `develop` and promoted again;
-a manual CI run on `develop` before promoting avoids that at the cost of one
+promotion rather than before it. It is fixed on `development` and promoted again;
+a manual CI run on `development` before promoting avoids that at the cost of one
 extra run.
+
+The integration branch was named `develop` until 2026-12-17, when the owner
+renamed it `development` (on GitHub with its history, and as the default
+branch). `main` keeps its name.
 
 ## ADR-016: No release until the owner accepts a first version
 
-Decided by the owner on 2026-12-16, when asked whether to promote `develop`
+Decided by the owner on 2026-12-16, when asked whether to promote `development`
 to `main` as v0.1.0: "let's not promote until I'm satisfied with a v1".
 `main` stays at the bootstrap commit, so CI does not run and the aarch64
 Linux cross-build fix from ADR-014 stays unverified until the first
@@ -203,11 +207,11 @@ confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
 - `CHANGELOG.md` follows Keep a Changelog 2.0.0. Every user-visible change
   adds a line under `Unreleased` in the same commit. A release renames
   `Unreleased` to `[X.Y.Z] - YYYY-MM-DD` and starts a new empty one.
-- A version is released when its tag exists. After `develop` is promoted
+- A version is released when its tag exists. After `development` is promoted
   and CI passes on `main`, tag that commit with an annotated tag,
   `git tag -a vX.Y.Z -m "steward X.Y.Z"`, and push the tag. Release builds
   come from the tag. If CI fails, the version is never tagged: fix on
-  `develop` and promote again with the next patch version.
+  `development` and promote again with the next patch version.
 - Tags are not signed yet; signing arrives with signed distributions
   (brief section 23).
 

@@ -101,26 +101,26 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Branches, CI and releases
 
-- `develop` is the perpetual integration branch and the repository default.
-  All work targets `develop`: commit there directly for small changes, or use
-  a short-lived feature branch merged into `develop` for larger ones.
-- `main` holds released versions only. It changes only by promoting `develop`
+- `development` is the perpetual integration branch and the repository default.
+  All work targets `development`: commit there directly for small changes, or use
+  a short-lived feature branch merged into `development` for larger ones.
+- `main` holds released versions only. It changes only by promoting `development`
   to `main`, and a promotion always bumps the version.
 - Promote only when the owner asks for a release (ADR-016).
-- To release: on `develop`, bump `version` under `[workspace.package]` in the
+- To release: on `development`, bump `version` under `[workspace.package]` in the
   root `Cargo.toml`, rename `Unreleased` in `CHANGELOG.md` to the version and
   date, update `docs/PROGRESS.md`, check `rust-version` (ADR-018), run the
-  five gates locally, then promote `develop` to `main` (fast-forward when
+  five gates locally, then promote `development` to `main` (fast-forward when
   possible). After CI passes on `main`, tag that commit with an annotated
   `vX.Y.Z` tag and push the tag (ADR-017). A version whose CI failed is never
-  tagged; fix on `develop` and promote the next patch version.
+  tagged; fix on `development` and promote the next patch version.
 - CI (`.github/workflows/ci.yml`) runs only on pushes to `main`, because
-  GitHub Actions minutes are limited. It does not run on `develop`, feature
-  branches or pull requests. To check `develop` before promoting, start the
-  workflow manually (`gh workflow run CI --ref develop`); this costs minutes.
+  GitHub Actions minutes are limited. It does not run on `development`, feature
+  branches or pull requests. To check `development` before promoting, start the
+  workflow manually (`gh workflow run CI --ref development`); this costs minutes.
 - Release builds are made from `main` only, after CI passes on the promoted
-  commit. Never build or publish a release from `develop`.
-- Never commit directly to `main`, never force-push `main` or `develop`.
+  commit. Never build or publish a release from `development`.
+- Never commit directly to `main`, never force-push `main` or `development`.
 
 ## Git
 
