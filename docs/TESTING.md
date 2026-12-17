@@ -66,5 +66,12 @@ check before a promotion unless the workflow is started by hand
 `.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
 ubuntu-latest, windows-latest and macos-latest; `cargo check` (not build) for
 `x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build on Linux with
-`gcc-aarch64-linux-gnu`; `cargo deny check advisories`. The CLI smoke test
+`gcc-aarch64-linux-gnu`; `cargo deny check` (advisories, licenses, bans, sources). The CLI smoke test
 runs a real read-only scan on each runner.
+
+## Supply chain
+
+`cargo deny check` is the fifth local gate (ADR-018). It reads `deny.toml`
+and fails on RustSec advisories, licenses outside the allow list, banned
+crates (OpenSSL) and sources other than crates.io. Install it with
+`cargo install --locked cargo-deny`.

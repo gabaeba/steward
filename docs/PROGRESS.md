@@ -2,7 +2,8 @@
 
 ## Phase 1 status (2026-12-16)
 
-Done on `develop`, not yet promoted to `main` (no release yet):
+Done on `develop`, not released. The owner decided on 2026-12-16 not to
+promote to `main` until they accept a first version (ADR-016).
 
 - Workspace with `steward-core`, `steward-discovery`, `steward-store`,
   `steward-cli`; `Cargo.lock` committed.
@@ -20,10 +21,9 @@ Done on `develop`, not yet promoted to `main` (no release yet):
 
 Pending:
 
-- Confirm the aarch64 Linux cross build on the next CI run (first promotion
-  of `develop` to `main`, or a manual run).
-- Release 0.1.0: bump the workspace version on `develop` and promote to
-  `main` when the owner decides.
+- Confirm the aarch64 Linux cross build on the next CI run (the first
+  promotion, or a manual run the owner approves).
+- First release: version and timing are the owner's call (ADR-016, ADR-017).
 - Branch protection: unavailable for this private repository on GitHub Free
   (API returns HTTP 403 "Upgrade to GitHub Pro or make this repository
   public"). Not retried.
@@ -59,6 +59,7 @@ Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
 | `cargo fmt --all --check` | pass |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
 | `cargo test --workspace --locked` | pass: 59 passed, 2 ignored |
+| `cargo deny check` (cargo-deny 0.22.3, added 2026-12-16) | pass: advisories, bans, licenses, sources |
 | `cargo clippy --workspace --all-targets --target x86_64-unknown-linux-gnu -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo clippy --workspace --all-targets --target aarch64-apple-darwin -- -D warnings` (SQLite unbundled) | pass (type-check only) |
 | `cargo check --target x86_64-unknown-linux-gnu` with bundled SQLite | not possible here: no `x86_64-linux-gnu-gcc` |

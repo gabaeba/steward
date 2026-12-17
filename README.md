@@ -12,7 +12,8 @@ local SQLite file, sends nothing anywhere and needs no account or LLM.
 Phase 1 (foundation) is on `develop`, not yet released to `main`: a
 **read-only** discovery CLI with local history and scan-to-scan change
 detection. It never installs, updates or removes anything. See
-[docs/ROADMAP.md](docs/ROADMAP.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
+[docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
+[CHANGELOG.md](CHANGELOG.md).
 
 What a scan collects today:
 
@@ -32,7 +33,7 @@ says exactly what has been tested where.
 
 ## Quickstart
 
-Requires a stable Rust toolchain (edition 2024).
+Requires Rust 1.100 or newer (`rust-version` in `Cargo.toml`).
 
 ```sh
 cargo build --release
@@ -78,7 +79,8 @@ Machine identity is stored only as a salted hash.
 
 ## Documentation
 
-- [AGENTS.md](AGENTS.md): build, test and contribution rules
+- [AGENTS.md](AGENTS.md): build, test, release and contribution rules
+- [CHANGELOG.md](CHANGELOG.md)
 - [docs/PRODUCT_BRIEF.md](docs/PRODUCT_BRIEF.md) (the owner's requirements)
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 - [docs/SECURITY.md](docs/SECURITY.md)
@@ -88,7 +90,8 @@ Machine identity is stored only as a salted hash.
 ## Repository notes
 
 Work happens on `develop`, the default branch. `main` holds released versions
-and changes only when `develop` is promoted with a version bump. CI runs only
+and changes only when `develop` is promoted with a version bump; nothing has
+been released yet. Releases are tagged `vX.Y.Z` (ADR-017). CI runs only
 on pushes to `main`, on Linux, Windows and macOS, because private-repo
 minutes are limited and billed with multipliers (Windows x2, macOS x10).
 Release builds come from `main`. Details in `AGENTS.md`.

@@ -65,11 +65,11 @@ jobs:
           cargo build --workspace --locked --target aarch64-unknown-linux-gnu
 
   advisories:
-    name: dependency advisories
+    name: supply chain (cargo deny)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check advisories
+          command: check

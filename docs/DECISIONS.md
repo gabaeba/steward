@@ -146,3 +146,63 @@ promotion rather than before it. It is fixed on `develop` and promoted again;
 a manual CI run on `develop` before promoting avoids that at the cost of one
 extra run.
 
+## ADR-016: No release until the owner accepts a first version
+
+Decided by the owner on 2026-12-16, when asked whether to promote `develop`
+to `main` as v0.1.0: "let's not promote until I'm satisfied with a v1".
+`main` stays at the bootstrap commit, so CI does not run and the aarch64
+Linux cross-build fix from ADR-014 stays unverified until the first
+promotion. The owner names the first release's version when the time comes
+(see ADR-017). Until then the local gates are the only check, plus manual CI
+runs the owner approves one at a time.
+
+## ADR-017: Versioning, changelog and tags
+
+- Semantic Versioning 2.0.0. steward's public interface is its CLI (commands,
+  flags, exit codes), its `--json` output and its database file: a newer
+  steward migrates an older database, an older steward refuses a newer one.
+- While the version is 0.y.z, a breaking change to that interface bumps y
+  and anything else bumps z. 1.0.0 is the owner's call (ADR-016).
+- `CHANGELOG.md` follows Keep a Changelog 2.0.0. Every user-visible change
+  adds a line under `Unreleased` in the same commit. A release renames
+  `Unreleased` to `[X.Y.Z] - YYYY-MM-DD` and starts a new empty one.
+- A version is released when its tag exists. After `develop` is promoted
+  and CI passes on `main`, tag that commit with an annotated tag,
+  `git tag -a vX.Y.Z -m "steward X.Y.Z"`, and push the tag. Release builds
+  come from the tag. If CI fails, the version is never tagged: fix on
+  `develop` and promote again with the next patch version.
+- Tags are not signed yet; signing arrives with signed distributions
+  (brief section 23).
+
+## ADR-018: Supply chain, MSRV and dependency updates
+
+- `cargo deny check` runs locally as the fifth gate and in CI (all checks,
+  not only advisories). `deny.toml` (cargo-deny 0.22) sets:
+  - advisories: RustSec vulnerabilities, unsound and unmaintained crates
+    fail; an ignore needs an id, a reason and a revisit date;
+  - licenses: a permissive allow list; any other license needs the owner's
+    approval and a per-crate exception (today: `option-ext`, MPL-2.0,
+    through `directories`);
+  - bans: wildcard versions denied; `openssl-sys` and `native-tls` denied so
+    TLS uses rustls and needs no system OpenSSL; duplicate versions warn;
+  - sources: crates.io only; a git dependency needs an ADR, a pinned `rev`
+    and an `allow-git` entry.
+- MSRV: `rust-version` in `[workspace.package]` is the stable toolchain the
+  gates last passed on (1.100 today). Cargo's resolver 3 then prefers
+  dependency versions that build with it. Raising it is a `Changed` line in
+  the changelog. Before a release, if the local toolchain is newer, run
+  `cargo +<rust-version> check --workspace --all-targets --locked`. GPUI
+  tracks the latest stable, so once the GUI lands `rust-version` follows
+  stable closely.
+- Updates: `Cargo.lock` is committed and every gate uses `--locked`. Run
+  `cargo update` at the start of each milestone and before each release, as
+  its own commit, after reading which crates changed. Semver-incompatible
+  upgrades go one crate per commit. A new dependency needs a reason in the
+  commit message, an allowed license, signs of maintenance and a look at
+  how many crates it adds (`cargo tree`). Pre-1.0 crates with frequent
+  breaking releases (GPUI) are pinned with `=`.
+- No Dependabot or Renovate pull requests: CI does not run on pull requests
+  (ADR-015).
+- Spikes live in `spikes/<name>/` with their own `[workspace]` and lockfile,
+  outside the gates and CI. Check one with
+  `cargo deny --config ../../deny.toml check` from its folder.

@@ -1,0 +1,63 @@
+# Supply-chain rules (docs/DECISIONS.md, ADR-018). Run `cargo deny check`.
+# Written for cargo-deny 0.22; regenerate the full template with `cargo deny init`.
+
+[graph]
+# Every target steward is built or checked for (AGENTS.md, docs/PLATFORM_SUPPORT.md).
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+]
+
+[advisories]
+# Vulnerabilities, unsound and unmaintained crates fail; yanked crates warn.
+# An ignore entry needs an id, a reason and a date to revisit.
+ignore = []
+
+[licenses]
+# The list also covers crates expected with the GUI (ADR-012); unused entries are fine.
+unused-allowed-license = "allow"
+# Permissive licenses only. Anything else needs the owner's approval and an
+# exception below, scoped to one crate.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [
+    # MPL-2.0 is file-level copyleft: fine unmodified, but each crate is listed on purpose.
+    # option-ext: via directories (data dir lookup).
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+]
+
+[licenses.private]
+# Workspace crates are `publish = false` and have no license yet (ADR-013).
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    # TLS goes through rustls: no system OpenSSL to install or patch (ADR-018).
+    { crate = "openssl-sys", reason = "use rustls" },
+    { crate = "native-tls", reason = "use rustls" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

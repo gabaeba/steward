@@ -9,7 +9,11 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --locked
+cargo deny check
 ```
+
+`cargo deny` is a separate tool: `cargo install --locked cargo-deny`. Its
+advisory check downloads the RustSec database.
 
 Opt-in tests (run locally, never in CI):
 
@@ -20,10 +24,12 @@ STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
 ```
 
-All four gates must pass locally before a commit. CI runs them only on pushes
-to `main` (see "Branches, CI and releases"), on Linux, Windows and macOS, plus
-`cargo check` for `x86_64-apple-darwin`, a cross build for
-`aarch64-unknown-linux-gnu`, and a RustSec advisory check.
+All five gates must pass locally before a commit; run them without pipes
+that hide the exit status. CI runs them only on pushes to `main` (see
+"Branches, CI and releases"), on Linux, Windows and macOS, plus `cargo check`
+for `x86_64-apple-darwin` and a cross build for `aarch64-unknown-linux-gnu`.
+If you move the checkout, run `cargo clean` once: test binaries keep the old
+path to the `steward` binary.
 
 ## Layout
 
@@ -39,7 +45,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Edition 2024, `cargo fmt` defaults. `clippy::unwrap_used` is on outside tests
   and CI denies warnings; never `unwrap()` data that came from outside the
   process.
-- Add dependencies with `cargo add` and commit `Cargo.lock`.
+- Add dependencies with `cargo add` and commit `Cargo.lock`. Follow the
+  dependency rules in ADR-018: a reason in the commit message, an allowed
+  license (`deny.toml`), `cargo update` as its own commit at the start of a
+  milestone and before a release, `=` pins only for churning pre-1.0 crates.
+- `rust-version` in the root `Cargo.toml` is the toolchain the gates last
+  passed on. Raising it is a changelog entry.
+- Experiments go in `spikes/<name>/` with their own `[workspace]` and
+  lockfile, never in `crates/`.
 - Prefer the standard library and existing helpers. No abstraction without a
   second user.
 - Parsers are pure functions over bytes or strings and get fixture tests under
@@ -64,6 +77,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   not raw machine ids.
 - Strip control characters from external text before storing or printing
   (`ScanReport::sanitize`).
+- Network access lives only in the explicit online check (Phase 2), never in
+  discovery, and follows "Network access" in `docs/SECURITY.md`: HTTPS only,
+  one shared client with caching and per-source rate limits, no user, host,
+  machine or repository identifiers in requests, and every response treated
+  as untrusted text that is never executed or turned into a command.
+- Use only free sources that need no account. Anything paid or needing an
+  account or key needs the owner's approval first.
 
 ## Docs and claims
 
@@ -72,6 +92,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   owner's request. Where a later owner decision in `docs/DECISIONS.md`
   differs (for example ADR-015, CI on `main` only), the decision wins.
 - Keep `README.md` and `docs/` true to the code in the same change.
+- Add a line under `Unreleased` in `CHANGELOG.md` for every user-visible
+  change, in the same commit (ADR-017).
 - Never claim a platform level that was not reached. Update
   `docs/PLATFORM_SUPPORT.md` only with evidence (a passing CI run or a real
   run you performed).
@@ -84,9 +106,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   a short-lived feature branch merged into `develop` for larger ones.
 - `main` holds released versions only. It changes only by promoting `develop`
   to `main`, and a promotion always bumps the version.
+- Promote only when the owner asks for a release (ADR-016).
 - To release: on `develop`, bump `version` under `[workspace.package]` in the
-  root `Cargo.toml` and update `docs/PROGRESS.md`, run the four gates locally,
-  then promote `develop` to `main` (fast-forward when possible).
+  root `Cargo.toml`, rename `Unreleased` in `CHANGELOG.md` to the version and
+  date, update `docs/PROGRESS.md`, check `rust-version` (ADR-018), run the
+  five gates locally, then promote `develop` to `main` (fast-forward when
+  possible). After CI passes on `main`, tag that commit with an annotated
+  `vX.Y.Z` tag and push the tag (ADR-017). A version whose CI failed is never
+  tagged; fix on `develop` and promote the next patch version.
 - CI (`.github/workflows/ci.yml`) runs only on pushes to `main`, because
   GitHub Actions minutes are limited. It does not run on `develop`, feature
   branches or pull requests. To check `develop` before promoting, start the
