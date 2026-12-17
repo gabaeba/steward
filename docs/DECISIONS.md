@@ -473,6 +473,13 @@ Decided while building M6 (2026-12-17):
   but `steward updates` uses that source's stored answer if it is at most 7 days old.
   The owner confirmed this on 2026-12-17, and asked that it also show that the last
   attempt failed (M7).
+- The mark of a later release line (Node.js 26.15.0) says nothing about the installed
+  one, which often got the same fixes that day: it does not count.
+- .NET's versions cannot be compared, but an ended line of it still needs a migration.
+  When a source of the versions failed, the label is "Insufficient information": the
+  line may have a newer release.
+- A candidate apt proposes because an archive is pinned can be older than what is
+  installed. It is no update.
 
 Decided while building M7 (2026-12-17):
 
@@ -488,13 +495,6 @@ Decided while building M7 (2026-12-17):
   answers when they are not used (a list missing, or a release OSV does not cover).
   Without an answer they say that the last attempt failed, or that the check of that
   day did not ask, never "not asked yet". The labels do not change.
-- The mark of a later release line (Node.js 26.15.0) says nothing about the installed
-  one, which often got the same fixes that day: it does not count.
-- .NET's versions cannot be compared, but an ended line of it still needs a migration.
-  When a source of the versions failed, the label is "Insufficient information": the
-  line may have a newer release.
-- A candidate apt proposes because an archive is pinned can be older than what is
-  installed. It is no update.
 
 ## ADR-022: Online sources, budgets and the HTTP client
 
@@ -606,7 +606,7 @@ by default, although its pace sets the time of a day's first check.
 
 ## ADR-023: GUI crates
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4.
+Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4 and M7.
 
 Scan orchestration moves from `steward-cli` into a library crate
 (`steward-app`): open the store, scan, save, diff. `steward-cli` and a new
@@ -625,6 +625,46 @@ Built in M4 part A: `steward-app` holds data locations, the settings file
 (ADR-024), the scan, reads of the store, export and deletion, and never
 prints. `steward-cli` keeps argument parsing, the tokio runtime and all
 output. `steward_discovery::local_selector` stays in discovery.
+
+Owner's answers on 2026-12-17, before M7:
+
+- The Check button follows the environment selector: the selected environment, or
+  with "All environments" every environment whose latest scan an online check can
+  use, in one list and one check (about 4 minutes for a day's first check of the host
+  and Ubuntu, Chocolatey's pace).
+- After a check, at most one grouped system notification, only when something needs
+  attention: security updates recommended, manual migrations required, or installed
+  release lines past their end of support (on that day's data 8 security updates and
+  2 ended lines, counted as `steward updates` groups them). The setting is on or off,
+  on by default. Checks run only on request, so it repeats after each check until the
+  updates are installed.
+- On Windows GPUI writes `HKCU\Software\Classes\AppUserModelId\<app id>` the
+  first time a notification is shown. Allowed; the Settings card names the key and
+  data deletion removes it.
+- No macOS app bundle in M7: GPUI shows no notification on macOS without one, so
+  notifications come on Windows and Linux, and the same text always shows in the
+  window.
+
+Decided while building M7 (2026-12-17):
+
+- The window depends on `steward-online` for the one HTTP client. Check online shows
+  the full list from `check::disclosure_text` of the plan; Send this list moves that
+  plan, with the options it was built with, into the check thread whole, so the yes is
+  for exactly what runs. With an invalid settings file the window refuses to check,
+  as the CLI does.
+- Stop check, decided here because a day's first check takes minutes: the check
+  stops before its next request, a request already sent finishes, and what the stop
+  kept from being asked is not stored as a failure of its source.
+- The app id is `steward.gui`. The registration is removed only when the default
+  database is deleted, and only when its `DisplayName` is `steward`, so tests and
+  copies never touch the registry. GPUI registers the id once per process, so after
+  Delete all steward data, notifications may not show until steward restarts.
+- The banner in the window is worked out from the current data for the environments
+  of the last check; the notification is computed once, when the check ends.
+- Not built in M7, from the mockup: Remind me in 7 days, Ignore this version, a
+  "Notify about" choice, "When to check", "How advisories are checked", a separate
+  preview, Clear cached responses, Show beta and nightly, and a way to ask again
+  before answers expire (the CLI's `--refresh`).
 
 ## ADR-024: Settings file
 

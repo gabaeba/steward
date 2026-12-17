@@ -567,6 +567,85 @@ withdrawn, at the end of its line or at the newest of a supported line, so "Skip
 release", "Manual migration required" and the 30 days were seen only in tests;
 performance, compatibility, features and migration effort have no source.
 
+## Phase 2, M7: the window's updates, evidence and online check (2026-12-17, runs that show windows pending)
+
+The desktop window gets the Updates page and evidence panel on real data, Check
+online with the list of what is sent first, Stop, settings for the sources, names
+left out and both waiting periods, and one grouped notification per check. Failed
+attempts of sources are stored (schema v8) and shown. `cargo update` at the start
+offered only second versions of `read-fonts` and `skrifa`, which stay out, so
+`Cargo.lock` changed only by `steward-gui` using `steward-online` and `steward-app`
+using `winreg` (already there for discovery).
+
+The owner answered six questions first (ADR-021, ADR-023): all the recommended
+options. On that day's data the rule for notifications covers 8 security updates and
+2 ended release lines (16 components, counted as `steward updates` groups them).
+
+Found on the way and fixed:
+
+- "not asked yet" was said of questions a check had asked and failed; it now says
+  that the last attempt failed, or that the check of that day did not ask.
+- Fresh-context reviews: of the migration (no defect; four wordings claimed more than
+  the facts, all fixed, and the fixes checked again), and of the window's check
+  (nothing could be sent that the list lacks, and nothing without Send this list; 11
+  defects, among them a second Send that could drop a running check's Stop, a check
+  with default settings when the settings file was invalid, two updates sharing one
+  accessible name, and a stop that dropped real failures from before it). All fixed;
+  the fixes were checked again, which left two small limits (below).
+- Two tests touched the owner's registry; the registration is now removed only with
+  the default database, and no test calls it.
+- The UI Automation script pulled the focus from the owner's work: it opened Export's
+  and Delete's native dialogs, which Windows brings to the front. It now presses them
+  only with `-Dialogs` and stops as soon as steward takes the focus. The owner asked
+  that no run show a window, dialog or notification while they work.
+- Rules broken on purpose, one at a time: 9 for failed attempts, 5 for their review
+  fixes, 5 for Stop, 8 in the window's model, 2 for its review fixes. Each made a test
+  fail, except one of Stop's: the loops that stop asking after a stop change nothing
+  visible, because the transport refuses to send anyway.
+
+Tested:
+
+- Gates: Windows 226 tests passed, 2 ignored, `cargo deny` clean; Ubuntu-26.04 226
+  passed, 1 ignored; the aarch64 cross build passes. macOS: not built.
+- A copy of the real v7 database (`judged.db` of M6) opens as v8 in 30 to 38 ms with
+  `steward updates` (3 runs; the very first run of the new executable took 767 ms),
+  `updates` and `explain node` print the same bytes as before, and the M6 build then
+  refuses it ("database schema version 8 is newer than this steward supports (7)").
+- The CLI's output did not change when its text moved to `steward-app`: 750 commands
+  (`check --dry-run`, `updates`, `explain` for each of 748 keys) gave the same bytes
+  with the M6 build and the new one, on copies of that database.
+- The UI Automation script, once, with a copy of that database and the window as
+  first built (before the review fixes): 83 checks passed, 114 controls, the evidence
+  panel followed all 46 update groups, 8 release-notes links listed and not opened,
+  Check online listed what it sends and Cancel left the database unchanged with no TCP
+  connection. Screenshots were read for the Updates page, a low-confidence label, the
+  list and Settings.
+- The notification text the code gives on that database: "8 security updates
+  recommended, 2 release lines past their end of support: Windows host, WSL ·
+  Ubuntu-26.04".
+- A fresh real scan for the real check (host 4.9 s, Ubuntu-26.04 5.2 s) and its dry
+  run, read for private names: 10 hosts, public packages only (one new since M6,
+  `@anthropic-ai/claude-code`).
+
+Not run yet, waiting for a time the owner chooses (they show a window, a dialog or a
+notification): the UI Automation script on the fixed window, a real check with Send
+this list and Stop from the window, the notification and its count (a counter of
+the notification center is ready), the removal of the registration, start and idle
+times, and the window under WSLg.
+
+| Executable | M6 | M7 |
+|---|---|---|
+| `steward` | 9.4 MiB | 10.0 MiB |
+| `steward-gui` | 18.5 MiB (M5b) | 21.5 MiB |
+
+Known limits: two updates of one source package at the same installed version with
+different labels would share an accessible name; the banner follows settings changed
+while a check runs, the notification does not; "components no source is asked
+about" counts every environment; after Delete all steward data, notifications may not
+show until steward restarts; GPUI's test support, which can record notifications, was
+not added (it brings proptest and others), so "at most one per check" rests on the
+single call site and the pure functions' tests until the real run counts it.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

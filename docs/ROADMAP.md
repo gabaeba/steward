@@ -86,7 +86,7 @@ pacman and flatpak wait for a machine that has them.
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
-| M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
+| M7 | GUI updates and evidence (built 2026-12-17; window runs waiting for the owner) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
 
 ### What Phase 2 can know, per ecosystem
@@ -302,7 +302,7 @@ Acceptance:
   safe") does not change any result.
 - Real runs on this PC and in WSL, with the label counts recorded.
 
-#### M7. GUI updates and evidence
+#### M7. GUI updates and evidence (built 2026-12-17; the runs that show windows wait for a time the owner chooses)
 
 Scope: the mockup's updates screen and evidence panel on real data; a Check
 button that shows the dry-run disclosure first; after a check, at most one
@@ -311,6 +311,16 @@ grouped system notification, and only when something needs attention
 
 Acceptance: as M4, plus one notification per check at most, and the owner's
 macOS and Linux confirmation.
+
+Owner's answers before M7 (2026-12-17) are in ADR-021 (a failed source with a
+recent answer keeps its label and the failure is shown; a vendor's mark counts
+while OSV does not answer) and ADR-023 (what the Check button covers, what a
+notification is about, the Windows registry key, no macOS bundle in M7).
+
+The owner asked on 2026-12-17 that no test take the focus from their work: runs
+that show a window, a dialog or a notification wait for a time they choose, and
+the UI Automation script presses no native dialog unless told to and stops when
+steward takes the focus.
 
 #### M8. Phase 2 validation
 
