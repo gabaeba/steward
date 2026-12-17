@@ -95,12 +95,24 @@ with `--env` (default: the one steward runs in). It runs no discovery.
 expired answer its source did not confirm does not count; `stored_reports` gives it a
 time window instead.
 
+`run` also stores in `failed_attempts` every question that failed and needed an answer
+(its stored answer was not fresh, or `--refresh`), with the error text
+and whether the request was sent (`Session::requests` before and after: a source given
+up on earlier in the check, or GitHub past its share, is not asked). An answer to the
+question deletes the row.
+
 ## Updates (`steward_app::updates`)
 
 `steward updates` and `steward explain` contact nothing and write nothing:
 
 1. `stored_reports` builds the same items and `ItemReport`s as a check from the latest
-   scans and the stored answers of the last 7 days. An older one reads as missing.
+   scans and the stored answers of the last 7 days. An older one reads as missing. A
+   question without a usable answer whose last attempt failed says so, with the day.
+   An answer that counts although a later attempt to renew it failed stays in use, and
+   `ItemReport::failed` names the source, once per component, with the failure and the
+   answer's day, preferring a failure whose request was sent. Release notes and advisory
+   records decide nothing and are left out, and so are OSV's answers when the report does
+   not use them (`advisories` is `None`).
 2. `Signals::of` reduces a report to flags and ages. The type has no text field, so
    nothing a source wrote in words reaches the rules.
 3. `label` applies ADR-021's rules in order, first match wins. A component without a
@@ -183,7 +195,7 @@ expected findings apart, and `scan` counts only the others.
 `schema_version`, `exported_at`, the machines (hostname and hardware
 summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
-findings, plus every evidence row. `steward data export` prints it or writes it to `--output`
+findings, plus every evidence row and every failed attempt. `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
 
 ## Desktop window (`steward-gui`)
@@ -497,7 +509,7 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`), `expected_findings` and `evidence`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings`, `evidence` and `failed_attempts`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -511,6 +523,7 @@ only.
 | 5 | New table `evidence`: one row per question (`url`, `ecosystem`, `package`, `version`, unique together) with `source`, `kind`, `facts` (JSON), `text`, `http_status`, `content_sha256`, `etag`, `last_modified`, `retrieved_at` and `expires_at`. Not tied to an environment: it says nothing about where a package is installed. `scans` gains `origins_known`: 0 for scans made before private packages lost their public ecosystem, which `steward check` refuses. |
 | 6 | Empties `evidence`: registry answers now also hold the project's repository, and a 304 would have kept stored ones without it. |
 | 7 | Deletes the `evidence` rows of endoflife.date, which now also say when a release line started. The facts of the other sources did not change, so their answers stay. |
+| 8 | New table `failed_attempts`: one row per question of a check that got no answer (`url`, `ecosystem`, `package`, `version`, the primary key) with `source`, `why` (cleaned, at most 500 bytes), `failed_at` and `asked` (whether the request was sent). A later failure replaces the row, an answer to the question deletes it, and it is deleted 90 days after it failed. |
 
 ## Environments
 

@@ -258,7 +258,7 @@ pub fn delete_data(db: &Path) -> Result<Vec<PathBuf>> {
 
 /// Everything the store holds as one JSON document: machines, for every environment its
 /// summary, its retained scans (newest first, with components and findings) and its
-/// expected findings, and the stored answers of online sources.
+/// expected findings, and the stored answers of online sources and their failed attempts.
 pub fn export(store: &Store) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
@@ -314,6 +314,20 @@ pub fn export(store: &Store) -> Result<Value> {
             Ok(v)
         })
         .collect::<Result<_>>()?;
+    let failed: Vec<Value> = store
+        .all_failed_attempts()?
+        .into_iter()
+        .map(|f| {
+            json!({
+                "source": f.source,
+                "url": f.url,
+                "subject": f.subject,
+                "why": f.why,
+                "failed_at": format_utc(f.failed_at_ms),
+                "asked": f.asked,
+            })
+        })
+        .collect();
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
@@ -321,6 +335,7 @@ pub fn export(store: &Store) -> Result<Value> {
         "machines": machines,
         "environments": environments,
         "evidence": evidence,
+        "failed_attempts": failed,
     }))
 }
 
@@ -419,12 +434,33 @@ mod tests {
     #[test]
     fn export_holds_every_scan_and_mark() {
         let dir = tempfile::tempdir().unwrap();
-        let (store, env) = store_with_scans(&dir);
+        let (mut store, env) = store_with_scans(&dir);
         store
             .mark_expected(&env, &finding("path.missing_entries", &["x"]))
             .unwrap();
+        store
+            .save_failed_attempts(&[steward_store::FailedAttempt {
+                source: "npm".into(),
+                url: "https://registry.npmjs.org/lodash".into(),
+                subject: steward_core::evidence::Subject::new("npm", "lodash", ""),
+                why: "HTTP 500".into(),
+                failed_at_ms: 0,
+                asked: false,
+            }])
+            .unwrap();
         let doc = export(&store).unwrap();
-        assert_eq!(doc["schema_version"], 7);
+        assert_eq!(doc["schema_version"], 8);
+        assert_eq!(
+            doc["failed_attempts"],
+            json!([{
+                "source": "npm",
+                "url": "https://registry.npmjs.org/lodash",
+                "subject": { "ecosystem": "npm", "package": "lodash", "version": "" },
+                "why": "HTTP 500",
+                "failed_at": "1970-01-01T00:00:00Z",
+                "asked": false,
+            }])
+        );
         assert_eq!(doc["machines"][0]["hostname"], "box");
         let host = &doc["environments"][0];
         assert_eq!(host["selector"], "host");

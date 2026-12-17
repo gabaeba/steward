@@ -12,16 +12,16 @@ use steward_app::check::{
     CheckOptions, CheckReport, ItemReport, Plan, Topic, plan, run, stored_reports,
 };
 use steward_app::settings::UpdateSettings;
-use steward_app::updates::{Confidence, Judged, Label, Security, Updates, updates};
-use steward_core::evidence::{EvidenceKind, Facts};
-use steward_core::text::parse_utc;
+use steward_app::updates::{Confidence, Judged, Label, Security, Updates, judge, updates};
+use steward_core::evidence::{EvidenceKind, Facts, Subject};
+use steward_core::text::{format_day, parse_utc};
 use steward_core::version::Scheme;
 use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, Environment,
     Hardware, Machine, OsInfo, ScanReport,
 };
 use steward_online::{Request, Response, Source, Transport, TransportError};
-use steward_store::Store;
+use steward_store::{FailedAttempt, Store};
 
 const HOUR: i64 = 3_600_000;
 
@@ -694,6 +694,92 @@ fn long_advisory_lists_are_read_page_by_page_or_not_at_all() {
     assert_eq!(dpkg.advisories, None, "a partial list is not an answer");
     assert_eq!(missing(dpkg), [(Topic::Advisories, "HTTP 400")]);
     assert!(of(&r, "lodash").missing.is_empty(), "the others are fine");
+
+    // More pages than steward reads: the last one is never sent, but the question was.
+    let endless = |r: &Request| {
+        if !r.url.ends_with("querybatch") {
+            return recorded(r);
+        }
+        let body: Value = serde_json::from_str(r.body.as_deref().unwrap()).unwrap();
+        let results: Vec<Value> = body["queries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|q| match q["package"]["name"].as_str() {
+                Some("dpkg") if q["version"] == "1.23.7ubuntu1" => json!({
+                    "vulns": [{ "id": "CVE-1", "modified": "m" }],
+                    "next_page_token": "next",
+                }),
+                _ => json!({}),
+            })
+            .collect();
+        ok(json!({ "results": results }).to_string())
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = store(&dir);
+    let net = Net::new(endless);
+    check(&mut db, &options(), &net);
+    let u = updates_at(&db, net.now_ms());
+    let dpkg = judged(&u, "dpkg", "1.23.7ubuntu1");
+    let why = format!(
+        "the last attempt on {} failed: more advisories than steward reads for one version",
+        format_day(net.now_ms())
+    );
+    assert!(
+        missing(&dpkg.report).contains(&(Topic::Advisories, why.as_str())),
+        "{:?}",
+        dpkg.report.missing
+    );
+}
+
+/// A batch never sent because OSV refused an earlier one is stored as not asked.
+#[test]
+fn osv_questions_after_a_refusal_are_not_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut scan = latest_host(&store);
+    // Without a newer version each is one question: 100 in the first batch, 1 in the second.
+    scan.components = (100..201)
+        .map(|n| component(Some("npm"), Scheme::Semver, &format!("p{n}"), "1.0.0"))
+        .collect();
+    store.save_scan(&scan).unwrap();
+    let net = Net::new(|r: &Request| match r.source {
+        Source::Npm => status(404),
+        Source::Osv => status(429),
+        _ => recorded(r),
+    });
+    let p = plan_for(&store, &["host".to_string()], net.now_ms());
+    run(&mut store, &p, &options(), &net).unwrap();
+    let sent = net.take();
+    assert_eq!(sent.iter().filter(|r| r.source == Source::Osv).count(), 1);
+
+    let u = updates(
+        &store,
+        &["host".to_string()],
+        &options(),
+        &UpdateSettings::default(),
+        net.now_ms(),
+    )
+    .unwrap();
+    let day = format_day(net.now_ms());
+    let advisories = |name: &str| {
+        let i = judged(&u, name, "1.0.0");
+        let about = i
+            .report
+            .missing
+            .iter()
+            .find(|m| m.about == Topic::Advisories);
+        about.unwrap().why.clone()
+    };
+    let refused = "api.osv.dev did not answer: refused (HTTP 429)";
+    assert_eq!(
+        advisories("p100"),
+        format!("the last attempt on {day} failed: {refused}")
+    );
+    assert_eq!(
+        advisories("p200"),
+        format!("the check on {day} did not ask it: {refused}")
+    );
 }
 
 #[test]
@@ -824,6 +910,53 @@ fn a_release_osv_does_not_cover_is_not_free_of_advisories() {
         Some(vec![]),
         "a language package can have none"
     );
+
+    // OSV fails later. Its answers about the distro are not used, so its failure is not named.
+    net.take();
+    let down = Net::new(|r: &Request| match r.source {
+        Source::Osv => Err(TransportError::Network("down".into())),
+        _ => recorded(r),
+    });
+    down.clock.store(net.now_ms() + 2 * HOUR, Ordering::SeqCst);
+    check(&mut store, &options(), &down);
+    let u = updates_at(&store, down.now_ms());
+    let osv = |name: &str, version: &str| {
+        let failed = &judged(&u, name, version).report.failed;
+        failed.iter().any(|f| f.source == "OSV.dev")
+    };
+    assert!(osv("@openai/codex", "0.175.0"));
+    assert!(!osv("dpkg", "1.23.7ubuntu1"));
+}
+
+/// A component with an OSV question that failed and a later one that was not sent: the one
+/// sent is its last attempt.
+#[test]
+fn a_question_sent_and_failed_outweighs_a_later_one_not_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, net, _) = checked(&dir, recorded);
+    let now = net.now_ms();
+    let failed = |version: &str, asked: bool, failed_at_ms: i64| FailedAttempt {
+        source: "osv".into(),
+        url: "https://api.osv.dev/v1/querybatch".into(),
+        subject: Subject::new("npm", "lodash", version),
+        why: "api.osv.dev did not answer: refused (HTTP 429)".into(),
+        failed_at_ms,
+        asked,
+    };
+    store
+        .save_failed_attempts(&[
+            failed("4.17.15", true, now + HOUR),
+            failed("4.17.21", false, now + 2 * HOUR),
+        ])
+        .unwrap();
+    let u = updates_at(&store, now + 3 * HOUR);
+    let lodash = &judged(&u, "lodash", "4.17.15").report.failed;
+    let osv: Vec<(bool, i64)> = lodash
+        .iter()
+        .filter(|f| f.source == "OSV.dev")
+        .map(|f| (f.asked, f.failed_at_ms))
+        .collect();
+    assert_eq!(osv, [(true, now + HOUR)]);
 }
 
 #[test]
@@ -1228,6 +1361,17 @@ fn answers_still_fresh_survive_a_failed_request_for_another_product() {
     assert!(of(&r, "Ubuntu 26.04.1 LTS").support.is_some());
     assert!(of(&r, "python3").support.is_none());
     assert!(of(&r, "python3").missing[0].why.contains("did not answer"));
+
+    // Only the question that needed an answer failed.
+    let u = updates_at(&store, down.now_ms());
+    assert!(
+        judged(&u, "Ubuntu 26.04.1 LTS", "26.04")
+            .report
+            .failed
+            .is_empty()
+    );
+    let python = &judged(&u, "python3", "3.13.15").report;
+    assert!(python.missing[0].why.starts_with("the last attempt on "));
 }
 
 #[test]
@@ -1446,8 +1590,30 @@ fn a_failed_source_gives_insufficient_information_or_changes_nothing() {
         let lost = |name: &str, version: &str| {
             judged(&u, name, version).verdict.label == Some(Label::InsufficientInformation)
         };
+        // The check asked, so nothing reads as if it had not.
+        let missing = u.items.iter().flat_map(|i| &i.report.missing);
+        let said: Vec<&str> = missing.map(|m| m.why.as_str()).collect();
+        assert!(
+            !said.iter().any(|why| why.contains("not asked yet")),
+            "{down:?} down: {said:?}"
+        );
         match down {
-            Source::Npm => assert!(lost("lodash", "4.17.15")),
+            Source::Npm => {
+                assert!(lost("lodash", "4.17.15"));
+                // Asked first, and given up on after three tries.
+                let why = |name: &str, version: &str| {
+                    let i = judged(&u, name, version);
+                    i.report.missing[0].why.clone()
+                };
+                assert_eq!(
+                    why("@openai/codex", "0.175.0"),
+                    "the last attempt on 2026-12-17 failed: registry.npmjs.org did not answer: down"
+                );
+                assert_eq!(
+                    why("lodash", "4.17.15"),
+                    "the check on 2026-12-17 did not ask it: registry.npmjs.org did not answer: down"
+                );
+            }
             Source::PyPi => assert!(lost("requests", "2.31.0")),
             Source::NodeJs => assert!(lost("node", "24.19.0")),
             Source::Osv => assert!(lost("lodash", "4.17.15") && lost("go", "1.25.3")),
@@ -1459,6 +1625,109 @@ fn a_failed_source_gives_insufficient_information_or_changes_nothing() {
     let mut fresh = self::store(&dir);
     add_runtimes(&mut fresh);
     only_the_scan_speaks(&updates_at(&fresh, net.now_ms()));
+}
+
+/// After a failed check `steward updates` keeps using answers of the last 7 days, so the labels
+/// stay, and says which sources failed and when. The check itself does not use them.
+#[test]
+fn a_recent_answer_counts_and_says_that_the_last_attempt_failed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, net, _) = checked(&dir, recorded);
+    let later = parse_utc("2026-12-20T12:00:00Z").unwrap();
+    let judged_at = later + DAY / 2;
+    let unchanged = updates_at(&store, judged_at);
+
+    let down = Net::new(|r: &Request| match r.source {
+        // Refused on the first package, so the second is not asked.
+        Source::Npm => status(429),
+        Source::GitHub => Err(TransportError::Network("down".into())),
+        // Every advisory changed since its record was read, and no record can be read.
+        Source::Osv if r.url.contains("/vulns/") => status(400),
+        Source::Osv => {
+            let mut answer = recorded(r)?;
+            let body = String::from_utf8(answer.body).unwrap();
+            let changed = body.replace("2026-10-17T02:55:38.085813Z", "2026-12-19T00:00:00Z");
+            answer.body = changed.into_bytes();
+            Ok(answer)
+        }
+        _ => recorded(r),
+    });
+    down.clock.store(later, Ordering::SeqCst);
+    let (_, report) = check(&mut store, &options(), &down);
+    let refused = "registry.npmjs.org did not answer: refused (HTTP 429)";
+    let lodash = of(&report, "lodash");
+    assert!(missing(lodash).contains(&(Topic::Versions, refused)));
+    let checked = judge(lodash, &UpdateSettings::default(), judged_at);
+    assert_eq!(checked.label, Some(Label::InsufficientInformation));
+
+    let u = updates_at(&store, judged_at);
+    assert_eq!(labels(&u), labels(&unchanged));
+    let failed = |name: &str, version: &str| judged(&u, name, version).report.failed.clone();
+    let shown = |name: &str, version: &str| -> Vec<(String, String, String, bool, String)> {
+        let all = failed(name, version).into_iter();
+        all.map(|f| {
+            let (failed, answered) = (
+                format_day(f.failed_at_ms),
+                format_day(f.answer_retrieved_ms),
+            );
+            (f.source, failed, f.why, f.asked, answered)
+        })
+        .collect()
+    };
+    let npm = |asked| {
+        let (source, why) = ("npm registry".into(), refused.into());
+        vec![(source, "2026-12-20".into(), why, asked, "2026-12-17".into())]
+    };
+    assert_eq!(shown("@openai/codex", "0.175.0"), npm(true));
+    assert_eq!(
+        shown("lodash", "4.17.15"),
+        npm(false),
+        "advisory records decide nothing"
+    );
+    for (name, version) in [("node", "24.19.0"), ("dpkg", "1.23.7ubuntu1")] {
+        let none = failed(name, version).is_empty();
+        assert!(none, "{name}: notes and records decide nothing");
+    }
+    let json = serde_json::to_value(judged(&u, "lodash", "4.17.15")).unwrap();
+    assert_eq!(json["failed"][0]["asked"], false, "--json has it");
+
+    // Once the answer is too old it does not count, and the failure is said along.
+    let gone = updates_at(&store, parse_utc("2026-12-24T13:00:00Z").unwrap());
+    let lodash = judged(&gone, "lodash", "4.17.15");
+    assert_eq!(
+        lodash.report.missing[0].why,
+        format!(
+            "the last answer of npm registry is from 2026-12-17, too long ago: run `steward check`; \
+             the check on 2026-12-20 did not ask it: {refused}"
+        )
+    );
+    assert!(lodash.report.failed.is_empty());
+
+    // A check that gets the answer clears the failure.
+    net.take();
+    net.clock.store(later + HOUR, Ordering::SeqCst);
+    check(&mut store, &options(), &net);
+    let failures = store.all_failed_attempts().unwrap();
+    assert!(failures.iter().all(|f| f.source != "npm"), "{failures:?}");
+    let u = updates_at(&store, judged_at);
+    assert!(judged(&u, "lodash", "4.17.15").report.failed.is_empty());
+
+    // A failure stored while the clock was behind is older than the answer and says nothing.
+    let question = Subject::new("npm", "lodash", "");
+    let url = "https://registry.npmjs.org/lodash";
+    let answer = store.evidence(url, &question).unwrap().unwrap();
+    store
+        .save_failed_attempts(&[FailedAttempt {
+            source: "npm".into(),
+            url: url.into(),
+            subject: question,
+            why: "down".into(),
+            failed_at_ms: answer.retrieved_at_ms - 1,
+            asked: true,
+        }])
+        .unwrap();
+    let u = updates_at(&store, judged_at);
+    assert!(judged(&u, "lodash", "4.17.15").report.failed.is_empty());
 }
 
 /// Without a usable answer only what the scan recorded counts: an update in the distribution's

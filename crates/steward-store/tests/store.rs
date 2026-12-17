@@ -9,7 +9,7 @@ use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
     Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
 };
-use steward_store::{RETENTION, Store, StoreError, is_expected};
+use steward_store::{FailedAttempt, RETENTION, Store, StoreError, is_expected};
 
 fn machine() -> Machine {
     Machine {
@@ -95,7 +95,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -110,7 +110,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -127,17 +127,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 7,
+            supported: 8,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v7 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v8 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v7() {
+fn v1_database_migrates_to_v8() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -150,7 +150,7 @@ fn v1_database_migrates_to_v7() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 7);
+    assert_eq!(store.schema_version().unwrap(), 8);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -159,6 +159,7 @@ fn v1_database_migrates_to_v7() {
     assert_eq!((host_scans.len(), wsl_scans.len()), (2, 1));
     assert!(store.expected(&host).unwrap().is_empty());
     assert!(store.all_evidence().unwrap().is_empty());
+    assert!(store.all_failed_attempts().unwrap().is_empty());
     assert!(host_scans.iter().all(|s| !s.origins_known));
     assert_eq!(host_scans[1].report.findings.len(), 1);
     assert_eq!(
@@ -259,7 +260,7 @@ fn v1_database_migrates_to_v7() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 7);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 8);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -284,7 +285,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 7);
+        assert_eq!(t.join().unwrap().unwrap(), 8);
     }
 }
 
@@ -595,13 +596,14 @@ fn answers_that_lack_newer_facts_are_asked_again() {
                 .save_evidence(&[answer("npm"), answer("endoflife")])
                 .unwrap();
         }
-        // Neither v6 nor v7 changed a table, so this is the file an older steward leaves.
-        rusqlite::Connection::open(&path)
-            .unwrap()
-            .pragma_update(None, "user_version", version)
-            .unwrap();
+        // Neither v6 nor v7 changed a table, so without v8's table this is the file an older
+        // steward leaves.
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("DROP TABLE failed_attempts").unwrap();
+        conn.pragma_update(None, "user_version", version).unwrap();
+        drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 7);
+        assert_eq!(store.schema_version().unwrap(), 8);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -660,4 +662,69 @@ fn evidence_is_replaced_per_question_and_keeps_its_id() {
 
     assert_eq!(store.delete_evidence_expired_before(30).unwrap(), 1);
     assert!(get(&store, &new).is_none() && get(&store, &old).is_some());
+}
+
+#[test]
+fn a_failed_attempt_is_kept_until_an_answer_or_expiry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    let url = "https://registry.npmjs.org/lodash";
+    let attempt = |package: &str, why: &str, failed_at_ms: i64, asked: bool| FailedAttempt {
+        source: "npm".into(),
+        url: url.into(),
+        subject: Subject::new("npm", package, ""),
+        why: why.into(),
+        failed_at_ms,
+        asked,
+    };
+    let lodash = Subject::new("npm", "lodash", "");
+    let first = attempt("lodash", "HTTP 500", 10, true);
+    let other = attempt("left-pad", "HTTP 500", 10, true);
+    store
+        .save_failed_attempts(&[first.clone(), other.clone()])
+        .unwrap();
+    assert_eq!(
+        store.failed_attempt(url, &lodash).unwrap(),
+        Some(first),
+        "exact roundtrip"
+    );
+
+    // A later failure replaces the earlier one; its reason is cut like other short texts.
+    let long = "é".repeat(400);
+    store
+        .save_failed_attempts(&[attempt("lodash", &long, 20, false)])
+        .unwrap();
+    let replaced = store.failed_attempt(url, &lodash).unwrap().unwrap();
+    assert_eq!((replaced.failed_at_ms, replaced.asked), (20, false));
+    assert_eq!(replaced.why, "é".repeat(250));
+    assert_eq!(store.all_failed_attempts().unwrap().len(), 2);
+
+    // An answer to the question deletes its failed attempt, and only that one.
+    let answer = Evidence {
+        id: 0,
+        source: "npm".into(),
+        kind: EvidenceKind::ObservedFact,
+        url: url.into(),
+        subject: lodash.clone(),
+        facts: Facts::NotFound,
+        text: None,
+        http_status: 404,
+        content_sha256: String::new(),
+        etag: None,
+        last_modified: None,
+        retrieved_at_ms: 30,
+        expires_at_ms: 1_000,
+    };
+    store.save_evidence(&[answer]).unwrap();
+    assert_eq!(store.failed_attempt(url, &lodash).unwrap(), None);
+    assert_eq!(store.all_failed_attempts().unwrap(), [other]);
+
+    // Pruned with the expired answers, by the time it failed.
+    store
+        .save_failed_attempts(&[attempt("lodash", "HTTP 500", 50, true)])
+        .unwrap();
+    store.delete_evidence_expired_before(11).unwrap();
+    let left = store.all_failed_attempts().unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].subject, lodash, "the one from 10 is gone");
 }

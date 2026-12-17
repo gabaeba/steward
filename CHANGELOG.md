@@ -102,6 +102,12 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   information), and `steward explain <name or key>` says why, citing each stored
   answer. Both work offline from the latest scan and the answers of `steward
   check`, for 7 days.
+- When a source fails during `steward check`, `steward updates` and `steward
+  explain` keep labelling from its answer of the last 7 days. `updates` names the
+  source and the day; `explain` and `--json` (`"failed"`) also give the reason and
+  whether the request was sent. A component without an answer says that the last
+  attempt failed, or that the check did not ask, instead of "not asked yet".
+  `steward data export` lists the failed attempts under `"failed_attempts"`.
 - Settings `updates.wait_days` (7) and `updates.new_runtime_line_wait_days` (30):
   how long a release has to be out before it is called safe. Security updates do
   not wait.
@@ -134,6 +140,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   endoflife.date; the next check asks for them again. steward upgrades an older
   database automatically the first time it opens it; a steward built before this
   change refuses the upgraded file.
+- The database moves to schema version 8 (failed attempts of online sources).
+  steward upgrades an older database automatically the first time it opens it; a
+  steward built before this change refuses the upgraded file.
 - `steward check --json`: entries of `missing` and `evidence` say what they are about
   (`versions`, `comparison`, `release_date`, `advisories`, `support`, `release_notes`), and
   `newest_line` is an object with the version and its dates. Newer Rust releases are

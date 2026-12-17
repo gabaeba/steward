@@ -131,7 +131,25 @@ ALTER TABLE scans ADD COLUMN origins_known INTEGER NOT NULL DEFAULT 0;
     // v7 (Phase 2, M6): endoflife.date's answers also say when a release line started. The
     // other sources' facts did not change.
     "DELETE FROM evidence WHERE source = 'endoflife';",
+    // v8 (Phase 2, M7): questions of an online check that got no answer, one row per question as
+    // in `evidence`, replaced by a later failure and deleted by an answer.
+    r#"
+CREATE TABLE failed_attempts (
+    source TEXT NOT NULL,
+    url TEXT NOT NULL,
+    ecosystem TEXT NOT NULL,
+    package TEXT NOT NULL,
+    version TEXT NOT NULL,
+    why TEXT NOT NULL,
+    failed_at INTEGER NOT NULL,
+    asked INTEGER NOT NULL,
+    PRIMARY KEY (url, ecosystem, package, version)
+);
+"#,
 ];
+
+/// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
+const MAX_WHY: usize = 500;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -157,6 +175,20 @@ pub struct StoredScan {
     /// False for a scan made before steward told private packages from public ones (v5).
     pub origins_known: bool,
     pub report: ScanReport,
+}
+
+/// A question of an online check that got no answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FailedAttempt {
+    pub source: String,
+    pub url: String,
+    pub subject: Subject,
+    /// The source's error text or steward's own, already cleaned. Stored cut to 500 bytes.
+    pub why: String,
+    pub failed_at_ms: i64,
+    /// The request was sent. False when the check had already given up on the source or used
+    /// its share of requests.
+    pub asked: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -467,11 +499,16 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
-    /// Stores answers in one transaction, each replacing an earlier one to the same question.
-    /// A row keeps its id when it is replaced; the ids in `answers` are ignored.
+    /// Stores answers in one transaction, each replacing an earlier one to the same question and
+    /// deleting its failed attempt. A row keeps its id when it is replaced; the ids in `answers`
+    /// are ignored.
     pub fn save_evidence(&mut self, answers: &[Evidence]) -> Result<()> {
         let tx = self.conn.transaction()?;
         {
+            let mut answered = tx.prepare_cached(
+                "DELETE FROM failed_attempts
+                 WHERE url = ?1 AND ecosystem = ?2 AND package = ?3 AND version = ?4",
+            )?;
             let mut stmt = tx.prepare_cached(
                 "INSERT INTO evidence (source, kind, url, ecosystem, package, version, facts, text,
                     http_status, content_sha256, etag, last_modified, retrieved_at, expires_at)
@@ -482,6 +519,8 @@ impl Store {
                     expires_at = ?14",
             )?;
             for e in answers {
+                let s = &e.subject;
+                answered.execute(params![e.url, s.ecosystem, s.package, s.version])?;
                 stmt.execute(params![
                     e.source,
                     e.kind.as_str(),
@@ -504,11 +543,69 @@ impl Store {
         Ok(())
     }
 
-    /// Deletes answers that stopped being fresh before `ms`. Returns how many.
+    /// Deletes answers that stopped being fresh before `ms`, and attempts that failed before it.
+    /// Returns how many answers.
     pub fn delete_evidence_expired_before(&self, ms: i64) -> Result<usize> {
+        self.conn.execute(
+            "DELETE FROM failed_attempts WHERE failed_at < ?1",
+            params![ms],
+        )?;
         Ok(self
             .conn
             .execute("DELETE FROM evidence WHERE expires_at < ?1", params![ms])?)
+    }
+
+    /// Stores failed attempts in one transaction, each replacing an earlier one to the same
+    /// question.
+    pub fn save_failed_attempts(&mut self, attempts: &[FailedAttempt]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO failed_attempts (source, url, ecosystem, package, version, why,
+                    failed_at, asked)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(url, ecosystem, package, version) DO UPDATE SET
+                    source = ?1, why = ?6, failed_at = ?7, asked = ?8",
+            )?;
+            for a in attempts {
+                let why = &a.why[..a.why.floor_char_boundary(MAX_WHY)];
+                stmt.execute(params![
+                    a.source,
+                    a.url,
+                    a.subject.ecosystem,
+                    a.subject.package,
+                    a.subject.version,
+                    why,
+                    a.failed_at_ms,
+                    a.asked,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The last failed attempt to ask one question, if no answer came since.
+    pub fn failed_attempt(&self, url: &str, subject: &Subject) -> Result<Option<FailedAttempt>> {
+        Ok(self
+            .conn
+            .prepare_cached(&format!(
+                "{SELECT_FAILED} WHERE url = ?1 AND ecosystem = ?2 AND package = ?3 AND version = ?4"
+            ))?
+            .query_row(
+                params![url, subject.ecosystem, subject.package, subject.version],
+                failed_row,
+            )
+            .optional()?)
+    }
+
+    /// Every stored failed attempt, oldest first.
+    pub fn all_failed_attempts(&self) -> Result<Vec<FailedAttempt>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{SELECT_FAILED} ORDER BY failed_at, url, ecosystem, package, version"
+        ))?;
+        let rows = stmt.query_map([], failed_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
@@ -561,6 +658,24 @@ impl Store {
 
 const SELECT_EVIDENCE: &str = "SELECT id, source, kind, url, ecosystem, package, version, facts,
     text, http_status, content_sha256, etag, last_modified, retrieved_at, expires_at FROM evidence";
+
+const SELECT_FAILED: &str = "SELECT source, url, ecosystem, package, version, why, failed_at, asked
+    FROM failed_attempts";
+
+fn failed_row(r: &rusqlite::Row) -> rusqlite::Result<FailedAttempt> {
+    Ok(FailedAttempt {
+        source: r.get(0)?,
+        url: r.get(1)?,
+        subject: Subject {
+            ecosystem: r.get(2)?,
+            package: r.get(3)?,
+            version: r.get(4)?,
+        },
+        why: r.get(5)?,
+        failed_at_ms: r.get(6)?,
+        asked: r.get(7)?,
+    })
+}
 
 /// The inner error is a stored value this steward cannot read.
 fn evidence_row(r: &rusqlite::Row) -> rusqlite::Result<Result<Evidence>> {
@@ -697,10 +812,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 7,
+                    found: 8,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 7 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 8 > {supported}, got {other:?}"),
             }
         }
     }

@@ -468,12 +468,26 @@ Decided while building M6 (2026-12-17):
 - An advisory counts as fixed only when it does not cover the newer version under an
   alias either. Aliases are known only for records steward has read.
 - A vendor's mark counts also while OSV does not answer. The explanation then says
-  that the advisories are not known. The owner was asked about updates for which OSV
-  lists nothing, not about this case; it still needs their answer.
+  that the advisories are not known. The owner confirmed this on 2026-12-17.
 - When a source fails during a check, `steward check` says "insufficient information",
   but `steward updates` uses that source's stored answer if it is at most 7 days old.
-  It shows the age and not that the last attempt failed. The owner was asked about old
-  answers, not about failed attempts; this too needs their answer.
+  The owner confirmed this on 2026-12-17, and asked that it also show that the last
+  attempt failed (M7).
+
+Decided while building M7 (2026-12-17):
+
+- Failed attempts are stored (schema v8): one row per question, like the evidence,
+  with the source's error text, the time, and whether the request was sent at all. A
+  question is not sent when the check already gave up on its source (403, 429,
+  unreachable) or used GitHub's share of requests. An answer to the question deletes
+  the row; otherwise it goes after 90 days, like expired answers.
+- `steward updates` and `steward explain` name each source whose last attempt is newer
+  than the answer still used, once per component: a failure whose request was sent
+  before one that was not, then the latest, with the oldest answer still used. Release
+  notes and advisory records decide no label and are not named, and neither are OSV's
+  answers when they are not used (a list missing, or a release OSV does not cover).
+  Without an answer they say that the last attempt failed, or that the check of that
+  day did not ask, never "not asked yet". The labels do not change.
 - The mark of a later release line (Node.js 26.15.0) says nothing about the installed
   one, which often got the same fixes that day: it does not count.
 - .NET's versions cannot be compared, but an ended line of it still needs a migration.

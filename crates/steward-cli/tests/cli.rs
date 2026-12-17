@@ -135,6 +135,7 @@ fn scan_twice_then_read_everything_as_json() {
     let (ok, text, _) = steward(&db, &["updates"]);
     assert!(ok && text.contains("run `steward check` first"), "{text}");
     if let Some(i) = updates["items"].as_array().unwrap().first() {
+        assert_eq!(i["failed"], Value::Array(Vec::new()), "{i}");
         let key = i["key"].as_str().unwrap();
         let why = json(&db, &["explain", key, "--json"]);
         assert_eq!(why["items"][0]["key"], key);
@@ -147,8 +148,9 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 7);
+    assert_eq!(export["schema_version"], 8);
     assert_eq!(export["evidence"], Value::Array(Vec::new()));
+    assert_eq!(export["failed_attempts"], Value::Array(Vec::new()));
     let own_export = export["environments"]
         .as_array()
         .unwrap()

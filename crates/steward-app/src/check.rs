@@ -12,7 +12,7 @@ use serde::Serialize;
 use steward_core::evidence::{
     Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Subject,
 };
-use steward_core::text::{format_day, parse_utc};
+use steward_core::text::{clean, format_day, parse_utc};
 use steward_core::version::{Scheme, compare, is_major, is_prerelease};
 use steward_core::{CapabilityStatus, Component, OsInfo, ScanReport, ecosystem};
 use steward_discovery::langpkg::pep503;
@@ -23,7 +23,7 @@ use steward_discovery::windows::CHOCO_ORIGINS;
 use steward_online::fetch::Session;
 use steward_online::parse::{self, OsvQuery};
 use steward_online::{Source, Transport, github, lines};
-use steward_store::Store;
+use steward_store::{FailedAttempt, Store};
 
 use crate::latest;
 use crate::products::{self, Product};
@@ -278,6 +278,24 @@ pub struct ItemReport {
     pub notes_missing: Option<String>,
     pub missing: Vec<Missing>,
     pub evidence: Vec<Cited>,
+    /// Sources whose last attempt failed while an earlier answer of theirs is still used. Only
+    /// from stored answers ([`stored_reports`]); a check reports its failures in `missing`.
+    pub failed: Vec<Failed>,
+}
+
+/// The last attempt to ask a source failed, and its earlier answer is still used. One per
+/// source: a failure whose request was sent before one not sent, then the latest, with the
+/// oldest answer still used.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Failed {
+    /// The source's title.
+    pub source: String,
+    pub failed_at_ms: i64,
+    pub why: String,
+    /// The request was sent. False when the check had already given up on the source or used
+    /// its share of requests.
+    pub asked: bool,
+    pub answer_retrieved_ms: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -798,24 +816,51 @@ pub fn stored_reports(
 
 impl Reader<'_> {
     /// The stored answer to a question, or why there is none that counts: asking for it failed,
-    /// or it is too old.
+    /// or it is too old. Outside a check a stored answer counts even when the last attempt to
+    /// renew it failed; [`Reader::reports`] says so.
     fn answer(&self, q: &Question) -> Result<Answer<Evidence>> {
         if let Some(why) = self.failures.get(q) {
             return Ok(Err(why.clone()));
         }
-        let Some(e) = self.store.evidence(&q.0, &q.1)? else {
-            return Ok(Err("not asked yet: run `steward check`".into()));
+        let stored = self.store.evidence(&q.0, &q.1)?;
+        let Some(e) = stored else {
+            let attempt = self.last_attempt(q, None)?;
+            return Ok(Err(
+                attempt.unwrap_or_else(|| "not asked yet: run `steward check`".into())
+            ));
         };
         if let Some(w) = &self.window
             && !w.contains(&e.retrieved_at_ms)
         {
             let title = Source::parse(&e.source).map_or("its source", Source::title);
             let day = format_day(e.retrieved_at_ms);
-            return Ok(Err(format!(
+            let mut why = format!(
                 "the last answer of {title} is from {day}, too long ago: run `steward check`"
-            )));
+            );
+            if let Some(attempt) = self.last_attempt(q, Some(e.retrieved_at_ms))? {
+                why.push_str(&format!("; {attempt}"));
+            }
+            return Ok(Err(why));
         }
         Ok(Ok(e))
+    }
+
+    /// Outside a check, the stored failed attempt to ask a question in words, when it is newer
+    /// than the answer retrieved at `answered_ms`. A check has its own failures.
+    fn last_attempt(&self, q: &Question, answered_ms: Option<i64>) -> Result<Option<String>> {
+        if self.window.is_none() {
+            return Ok(None);
+        }
+        let failed = self.store.failed_attempt(&q.0, &q.1)?;
+        let newer = failed.filter(|f| answered_ms.is_none_or(|ms| f.failed_at_ms > ms));
+        Ok(newer.map(|f| {
+            let day = format_day(f.failed_at_ms);
+            if f.asked {
+                format!("the last attempt on {day} failed: {}", f.why)
+            } else {
+                format!("the check on {day} did not ask it: {}", f.why)
+            }
+        }))
     }
 
     fn product_lines(&self, i: &Item) -> Result<LineAnswers> {
@@ -1007,7 +1052,61 @@ impl Reader<'_> {
             Some(ecosystem.as_str())
         });
         mark_uncovered_releases(&mut reports, distributions.collect());
+        if self.window.is_some() {
+            self.add_failed(&mut reports)?;
+        }
         Ok(reports)
+    }
+
+    /// Adds the sources whose last attempt failed to the reports that still use an earlier
+    /// answer of theirs. Release notes and advisory records decide no label and are left out,
+    /// as in [`crate::updates::updates`].
+    fn add_failed(&self, reports: &mut [ItemReport]) -> Result<()> {
+        // Evidence row id → the failed attempt to renew it and when it was retrieved.
+        let mut renewing: HashMap<i64, (FailedAttempt, i64)> = HashMap::new();
+        for f in self.store.all_failed_attempts()? {
+            let Some(e) = self.store.evidence(&f.url, &f.subject)? else {
+                continue;
+            };
+            let decides = !matches!(e.facts, Facts::ReleaseNotes(_) | Facts::Advisory(_));
+            if decides && f.failed_at_ms > e.retrieved_at_ms {
+                renewing.insert(e.id, (f, e.retrieved_at_ms));
+            }
+        }
+        for r in reports {
+            for cited in &r.evidence {
+                let Some((f, answered)) = renewing.get(&cited.id) else {
+                    continue;
+                };
+                // OSV's lists are dropped when one of them is missing or the release is not
+                // covered, but they stay cited.
+                if cited.about == Topic::Advisories && r.advisories.is_none() {
+                    continue;
+                }
+                let source =
+                    Source::parse(&f.source).map_or(f.source.clone(), |s| s.title().into());
+                let entry = Failed {
+                    source: source.clone(),
+                    failed_at_ms: f.failed_at_ms,
+                    why: f.why.clone(),
+                    asked: f.asked,
+                    answer_retrieved_ms: *answered,
+                };
+                match r.failed.iter_mut().find(|x| x.source == source) {
+                    None => r.failed.push(entry),
+                    Some(x) => {
+                        let oldest = x.answer_retrieved_ms.min(*answered);
+                        // A request that was sent and failed is the last attempt; one not sent
+                        // later adds nothing.
+                        if (entry.asked, entry.failed_at_ms) > (x.asked, x.failed_at_ms) {
+                            *x = entry;
+                        }
+                        x.answer_retrieved_ms = oldest;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// `newer` as in [`Reader::with_newer`].
@@ -1145,9 +1244,11 @@ impl Reader<'_> {
             return Ok(Err(why.clone()));
         }
         Ok(match self.store.evidence(&q.0, &q.1)? {
-            None => Err(format!(
-                "github.com/{repository} was not known when the list was made; the next check can ask"
-            )),
+            None => Err(self.last_attempt(&q, None)?.unwrap_or_else(|| {
+                format!(
+                    "github.com/{repository} was not known when the list was made; the next check can ask"
+                )
+            })),
             Some(e) => match e.facts {
                 // Several packages of one repository can reach the same version, months apart.
                 Facts::ReleaseNotes(n)
@@ -1301,6 +1402,19 @@ fn read(source: Source, subjects: &Subjects, body: &[u8]) -> Answer<Vec<(Facts, 
     subjects.iter().map(one).collect()
 }
 
+/// [`get`], and whether a request was sent: a source given up on earlier in the check, or whose
+/// share of requests is used, is not asked.
+fn ask<T: Transport>(
+    session: &mut Session<T>,
+    source: Source,
+    url: &str,
+    subjects: Subjects,
+) -> (Answer<Vec<Evidence>>, bool) {
+    let before = session.requests;
+    let r = get(session, source, url, subjects);
+    (r, session.requests > before)
+}
+
 /// Fetches an address, or confirms the stored answers with the source: one answer per subject.
 fn get<T: Transport>(
     session: &mut Session<T>,
@@ -1368,20 +1482,39 @@ impl<T: Transport> Run<'_, T> {
         }
     }
 
-    fn keep(&mut self, url: &str, about: Vec<Subject>, r: Answer<Vec<Evidence>>) -> Result<()> {
+    /// Stores the answers, or remembers the failure for each question that needed one. `asked`:
+    /// the request was sent.
+    fn keep(
+        &mut self,
+        source: Source,
+        url: &str,
+        about: Vec<Subject>,
+        (r, asked): (Answer<Vec<Evidence>>, bool),
+    ) -> Result<()> {
         let why = match r {
             Ok(answers) => return Ok(self.store.save_evidence(&answers)?),
             Err(why) => why,
         };
         let now = self.transport.now_ms();
+        let mut attempts = Vec::new();
         for s in about {
             // A document is asked again for one product while its answers about others still hold.
             let stored = self.store.evidence(url, &s)?;
             if self.opts.refresh || stored.is_none_or(|e| !e.is_fresh(now)) {
-                self.failures.insert((url.to_string(), s), why.clone());
+                self.failures
+                    .insert((url.to_string(), s.clone()), why.clone());
+                // Also for `steward updates`, which keeps using a recent answer.
+                attempts.push(FailedAttempt {
+                    source: source.id().to_string(),
+                    url: url.to_string(),
+                    subject: s,
+                    why: clean(&why),
+                    failed_at_ms: now,
+                    asked,
+                });
             }
         }
-        Ok(())
+        Ok(self.store.save_failed_attempts(&attempts)?)
     }
 
     fn with_stored(&self, url: &str, about: Vec<Subject>) -> Result<Subjects> {
@@ -1432,9 +1565,9 @@ impl<T: Transport> Run<'_, T> {
                     let mut session = Session::new(transport, source).after(last);
                     for (url, subjects) in questions {
                         let about = subjects.iter().map(|(s, _)| s.clone()).collect();
-                        let r = get(&mut session, source, &url, subjects);
+                        let r = ask(&mut session, source, &url, subjects);
                         // The receiver is gone when storing an answer failed.
-                        if tx.send((url, about, r)).is_err() {
+                        if tx.send((source, url, about, r)).is_err() {
                             break;
                         }
                     }
@@ -1442,8 +1575,8 @@ impl<T: Transport> Run<'_, T> {
                 }));
             }
             drop(tx);
-            for (url, about, r) in rx {
-                self.keep(&url, about, r)?;
+            for (source, url, about, r) in rx {
+                self.keep(source, &url, about, r)?;
             }
             self.usage
                 .extend(threads.into_iter().filter_map(|t| t.join().ok()));
@@ -1504,6 +1637,7 @@ impl<T: Transport> Run<'_, T> {
                     page_token: token.clone(),
                 })
                 .collect();
+            let before = session.requests;
             let answer = if page == OSV_PAGES {
                 Err("more advisories than steward reads for one version".to_string())
             } else {
@@ -1515,15 +1649,14 @@ impl<T: Transport> Run<'_, T> {
                         s => Err(format!("HTTP {s}")),
                     })
             };
+            // Their first page was sent earlier.
+            let asked = page > 0 || session.requests > before;
             page += 1;
             let (results, response) = match answer {
                 Ok(x) => x,
                 Err(why) => {
-                    for (n, _) in open {
-                        let q = (parse::OSV_BATCH.to_string(), batch[n].clone());
-                        self.failures.insert(q, why.clone());
-                    }
-                    return Ok(());
+                    let about = open.into_iter().map(|(n, _)| batch[n].clone()).collect();
+                    return self.keep(Source::Osv, parse::OSV_BATCH, about, (Err(why), asked));
                 }
             };
             let hash = response.body_sha256();
@@ -1568,9 +1701,9 @@ impl<T: Transport> Run<'_, T> {
         let wanted = self.reader().wanted_advisories(items)?;
         let mut left = wanted.len();
         for ((url, subject), stored) in wanted.into_iter().take(MAX_ADVISORIES) {
-            let r = get(session, Source::Osv, &url, vec![(subject.clone(), stored)]);
-            left -= usize::from(r.is_ok());
-            self.keep(&url, vec![subject], r)?;
+            let r = ask(session, Source::Osv, &url, vec![(subject.clone(), stored)]);
+            left -= usize::from(r.0.is_ok());
+            self.keep(Source::Osv, &url, vec![subject], r)?;
         }
         Ok(left)
     }
@@ -1617,8 +1750,8 @@ impl<T: Transport> Run<'_, T> {
             subjects.iter().map(answered).min().flatten()
         });
         for (url, about, subjects) in queue {
-            let r = get(session, Source::GitHub, &url, subjects);
-            self.keep(&url, about, r)?;
+            let r = ask(session, Source::GitHub, &url, subjects);
+            self.keep(Source::GitHub, &url, about, r)?;
         }
         Ok(())
     }

@@ -972,6 +972,30 @@ fn updates_text(items: &[&Judged]) -> String {
         out.push_str(&line);
         out.push('\n');
     }
+    // Source → the latest day the components name for it.
+    let mut failed: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut components = 0;
+    for i in items.iter().filter(|i| !i.report.failed.is_empty()) {
+        components += 1;
+        for f in &i.report.failed {
+            let latest = failed.entry(&f.source).or_insert(f.failed_at_ms);
+            *latest = f.failed_at_ms.max(*latest);
+        }
+    }
+    if !failed.is_empty() {
+        let sources: Vec<String> = failed
+            .iter()
+            .map(|(source, ms)| format!("{source} ({})", day(*ms)))
+            .collect();
+        let judged = match components {
+            1 => "1 component is".to_string(),
+            n => format!("{n} components are"),
+        };
+        out.push_str(&format!(
+            "  {judged} judged from earlier answers that could not be renewed: {}\n",
+            sources.join(", ")
+        ));
+    }
     out
 }
 
@@ -1096,6 +1120,19 @@ fn explain_text(
             "  not judged, no source: performance, compatibility, features, migration effort\n",
         );
     }
+    for f in &r.failed {
+        let on = day(f.failed_at_ms);
+        let what = if f.asked {
+            format!("the last attempt to ask {} on {on} failed", f.source)
+        } else {
+            format!("the check on {on} did not ask {}", f.source)
+        };
+        out.push_str(&format!(
+            "  {what} ({}); this uses its answer of {}\n",
+            f.why,
+            day(f.answer_retrieved_ms)
+        ));
+    }
     if let Some(s) = r.support.as_ref().filter(|s| !s.ended) {
         out.push_str(&format!(
             "  support, according to endoflife.date: {} {}\n",
@@ -1215,7 +1252,7 @@ pub fn print_config_path(path: &Path, json: bool) {
 
 #[cfg(test)]
 mod tests {
-    use steward_app::check::{Cited, LaterLine, Missing, Topic};
+    use steward_app::check::{Cited, Failed, LaterLine, Missing, Topic};
     use steward_app::updates::{Reason, Verdict, judge};
     use steward_core::evidence::{Advisory, Subject};
 
@@ -1320,6 +1357,24 @@ mod tests {
              \x20   deb perl 1.0 → 2.0\n\
              \x20 no newer version known: 1 (advisories not known for 1 of them)\n"
         );
+        let failed = |source: &str, day: i64| Failed {
+            source: source.into(),
+            failed_at_ms: day * 86_400_000,
+            why: "HTTP 500".into(),
+            asked: true,
+            answer_retrieved_ms: 0,
+        };
+        let mut stale = items.clone();
+        stale[0].report.failed = vec![failed("npm registry", 1), failed("OSV.dev", 1)];
+        stale[5].report.failed = vec![failed("npm registry", 2)];
+        let text = updates_text(&stale.iter().collect::<Vec<_>>());
+        assert!(
+            text.ends_with(
+                "  2 components are judged from earlier answers that could not be renewed: \
+                 OSV.dev (1970-01-02), npm registry (1970-01-03)\n"
+            ),
+            "{text}"
+        );
         let mut elsewhere = items[1].clone();
         elsewhere.report.environment = "wsl:U".into();
         let groups = same_update(&[&items[1], &elsewhere]);
@@ -1397,6 +1452,26 @@ mod tests {
              \x20 sources:\n\
              \x20   [scan] steward scan of 1970-01-01T00:00:00Z\n\
              \x20   [1] OSV.dev about x 1.0.0 (vendor claim, 2 hours old): https://osv.example\n"
+        );
+
+        let mut stale = i.clone();
+        stale.report.failed = [true, false]
+            .map(|asked| Failed {
+                source: "OSV.dev".into(),
+                failed_at_ms: 3 * 86_400_000,
+                why: "api.osv.dev did not answer: refused (HTTP 429)".into(),
+                asked,
+                answer_retrieved_ms: 0,
+            })
+            .into();
+        let text = explain_text(&stale, 2, &evidence, 0, 2 * 3_600_000);
+        let lines: Vec<&str> = text.lines().filter(|l| l.contains("1970-01-04")).collect();
+        assert_eq!(
+            lines,
+            [
+                "  the last attempt to ask OSV.dev on 1970-01-04 failed (api.osv.dev did not answer: refused (HTTP 429)); this uses its answer of 1970-01-01",
+                "  the check on 1970-01-04 did not ask OSV.dev (api.osv.dev did not answer: refused (HTTP 429)); this uses its answer of 1970-01-01",
+            ]
         );
     }
 

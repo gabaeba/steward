@@ -161,8 +161,10 @@ Every update gets one of seven labels, by fixed rules
 `steward explain` lists the reasons, each with the stored answers it rests on, their
 age, and whether they are a fact, a vendor's claim or a community report. Release notes
 are linked for you to read; their text never decides anything. Answers older than 7
-days are not used. "Safe to update" means that nothing listed speaks against it. It
-is not proof that nothing will.
+days are not used. When a check could not renew an answer of the last 7 days, the
+label still uses it. `steward updates` names the source and the day; `steward explain`
+and `--json` also say why, and whether the request was sent at all. "Safe to update"
+means that nothing listed speaks against it. It is not proof that nothing will.
 
 What it cannot judge: Chocolatey packages, Python, Java, Rust and .NET have no
 advisory source, so their updates stay "Insufficient information". A Python, Java
@@ -301,7 +303,8 @@ steward data delete --yes
 
 The export holds every environment with its retained scans (components,
 findings, paths) and expected findings, the machine's hostname and hardware
-summary, and the stored answers of online checks. It refuses to overwrite a file unless you pass `--force`.
+summary, and the stored answers of online checks with their failed attempts. It
+refuses to overwrite a file unless you pass `--force`.
 `data delete` leaves the settings file in place. In the window, Settings >
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the

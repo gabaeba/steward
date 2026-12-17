@@ -79,7 +79,8 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
 - With no network, or a source down, the check reports that source as
   unavailable and its items as "insufficient information".
 - `steward updates` and `steward explain` contact nothing. They use stored answers
-  for 7 days (owner, 2026-12-17) and show how old they are. Without an answer an
+  for 7 days (owner, 2026-12-17) and show how old they are, and when the last attempt
+  to renew one failed. Without an answer an
   update is "Insufficient information", never "Safe to update". Only an update in the
   distribution's security archive, which the scan knows, is recommended without one.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
@@ -171,14 +172,18 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   that still fails after 2 retries with growing pauses. The exception is
   GitHub: a 403 while its own header says requests are left, and one question
   that ends in a server error, concern that repository only; two server errors
-  in a row stop it. A refusal is not remembered for the next check.
+  in a row stop it. A refusal does not keep the next check from asking.
 - The pace also holds between two checks, counted from the last stored answer.
-  Requests that failed leave no trace, so checks repeated by hand while a source
-  is down can exceed it.
+  Requests that failed do not count for it, so checks repeated by hand while a
+  source is down can exceed it.
 - A check reads at most 40 advisory records; the next one reads the rest.
 - Answers not asked for again within 90 days after they expired are deleted.
-  `steward data delete --yes` removes them with everything else, and
-  `steward data export` includes them.
+- A question that got no answer is stored as a failed attempt: the source, the
+  question, the error text (the source's or steward's own, cleaned and cut to 500
+  bytes), the time and whether the request was sent. Nothing else of the response
+  is kept. An answer to the question deletes it, and so does the same 90-day rule.
+- `steward data delete --yes` removes answers and failed attempts with everything
+  else, and `steward data export` includes them.
 
 ### Untrusted text
 
