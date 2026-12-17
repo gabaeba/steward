@@ -94,7 +94,7 @@ pub static TOOLS: &[ToolSpec] = &[
 ];
 
 /// Executables located but not reported as tools: package listing back-ends.
-pub const HELPERS: &[&str] = &["dpkg-query", "rpm"];
+pub const HELPERS: &[&str] = &["dpkg-query", "rpm", "apt-get"];
 
 pub fn spec_for_name(name: &str) -> Option<&'static ToolSpec> {
     TOOLS.iter().find(|t| t.id == name)
@@ -192,6 +192,7 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
                     package_version: None,
                     // Suffixed outputs (`1.8.0_501`, `2.47.1.windows.2`) stay incomparable.
                     scheme: Some(Scheme::Dotted),
+                    candidate: None,
                 });
             }
             Ok(o) => out.failures.push(format!("{} ({})", c.path, o.failure())),

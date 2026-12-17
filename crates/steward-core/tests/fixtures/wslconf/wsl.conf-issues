@@ -1,0 +1,9 @@
+# Synthesized: invalid values, an unknown key and a .wslconfig section.
+[boot]
+systemd=on
+[automount]
+cgroups=v3
+[network]
+generateHost=false
+[wsl2]
+memory=4GB

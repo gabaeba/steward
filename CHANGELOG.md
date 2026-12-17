@@ -36,12 +36,28 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - Components carry `ecosystem`, `package_id`, `package_version` and `scheme`
   in `--json` output. Debian and Ubuntu packages record their source package
   and source version, which security advisories use.
+- Scans list Chocolatey packages on Windows (`packages.choco`). winget is
+  reported as not run (`packages.winget`): `winget list` refreshes its index
+  over the network.
+- Scans of Linux hosts and WSL distros record, for each dpkg package, the
+  version apt would upgrade it to from the package lists already on disk,
+  with its origin and the date of the list (`candidates.apt`). apt-get runs
+  only as a simulation. `steward inventory` shows it after the installed
+  version; `--json` output carries it as `candidate`.
+- `.wslconfig` on the Windows host and `/etc/wsl.conf` in each scanned distro
+  are checked against Microsoft's documented WSL settings; unknown sections
+  or keys and invalid values are reported as a `wsl.config` notice.
+- `steward environments` shows, for scanned WSL distros, the size of the
+  virtual disk file and the space `df` reports as used inside it.
 
 ### Changed
 
 - The database moves to schema version 2. steward upgrades an older database
   automatically the first time it opens it; a steward built before this
   change refuses the upgraded file.
+- The database moves to schema version 3 (update candidates). steward
+  upgrades an older database automatically the first time it opens it; a
+  steward built before this change refuses the upgraded file.
 - rpm package versions include the epoch when the package has one. On rpm
   systems the first scan after this change reports a version change, marked
   as an upgrade, for those packages, although nothing was installed.

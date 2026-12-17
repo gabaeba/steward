@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 use steward_core::diff::{Changes, Direction};
 use steward_core::text::format_utc;
 use steward_core::{
-    CapabilityStatus, Component, ComponentKind, Environment, OsInfo, ScanReport, Severity,
+    CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, OsInfo, ScanReport,
+    Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
 use steward_store::{EnvironmentSummary, StoredScan};
@@ -191,11 +192,19 @@ fn env_flag(env: &Environment) -> String {
     }
 }
 
-pub fn print_environments(rows: &[(EnvironmentSummary, Option<OsInfo>)], json: bool) {
+/// One row of `steward environments`: the latest scan's OS and, for WSL distros, the virtual
+/// disk file size and the space df reports as used on the root filesystem.
+pub type EnvironmentRow = (EnvironmentSummary, Option<OsInfo>, Option<(u64, u64)>);
+
+fn gib(bytes: u64) -> String {
+    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+}
+
+pub fn print_environments(rows: &[EnvironmentRow], json: bool) {
     if json {
         let v: Vec<Value> = rows
             .iter()
-            .map(|(s, os)| {
+            .map(|(s, os, disk)| {
                 json!({
                     "selector": s.environment.selector(),
                     "environment": s.environment,
@@ -203,13 +212,14 @@ pub fn print_environments(rows: &[(EnvironmentSummary, Option<OsInfo>)], json: b
                     "scan_count": s.scan_count,
                     "last_scan": s.last_scan_ms.map(format_utc),
                     "os": os,
+                    "disk": disk.map(|(vhdx, used)| json!({"vhdx_bytes": vhdx, "used_bytes": used})),
                 })
             })
             .collect();
         print_json(&json!({ "environments": v }));
         return;
     }
-    for (s, os) in rows {
+    for (s, os, disk) in rows {
         let a = &s.environment.attributes;
         let mut notes = Vec::new();
         if let Some(st) = a.get("state") {
@@ -224,6 +234,13 @@ pub fn print_environments(rows: &[(EnvironmentSummary, Option<OsInfo>)], json: b
         if a.get("docker_desktop").is_some_and(|d| d == "true") {
             notes.push("Docker Desktop".into());
         }
+        if let Some((vhdx, used)) = disk {
+            notes.push(format!(
+                "disk file {}, {} used inside",
+                gib(*vhdx),
+                gib(*used)
+            ));
+        }
         let scans = match s.last_scan_ms {
             Some(t) => format!("last scan {} ({} kept)", format_utc(t), s.scan_count),
             None => "never scanned".into(),
@@ -236,6 +253,23 @@ pub fn print_environments(rows: &[(EnvironmentSummary, Option<OsInfo>)], json: b
             notes.join(", "),
             scans
         );
+    }
+}
+
+/// `→ <version> (<origin>, index <date>)`, leaving out what is unknown.
+fn candidate_text(c: &CandidateVersion) -> String {
+    let mut about: Vec<String> = c.origin.iter().cloned().collect();
+    if let Some(ms) = c.as_of_ms {
+        let date = format_utc(ms);
+        about.push(format!(
+            "index {}",
+            date.split('T').next().unwrap_or_default()
+        ));
+    }
+    if about.is_empty() {
+        format!("→ {}", c.version)
+    } else {
+        format!("→ {} ({})", c.version, about.join(", "))
     }
 }
 
@@ -271,6 +305,9 @@ pub fn print_inventory(env: &Environment, scan: &StoredScan, items: &[&Component
             }
             if let Some(h) = &c.install_hint {
                 extra.push(format!("via {h} (inferred)"));
+            }
+            if let Some(cand) = &c.candidate {
+                extra.push(candidate_text(cand));
             }
             println!("  {:<28} {:<18} {}", c.name, version, extra.join("  "));
         }
@@ -433,5 +470,31 @@ pub fn print_data_path(db: &Path, json: bool) {
         print_json(&json!({ "database": db, "exists": db.exists() }));
     } else {
         println!("{}", db.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn candidate_text_leaves_out_what_is_unknown() {
+        let mut c = CandidateVersion {
+            version: "1.23.7ubuntu1.1".into(),
+            origin: Some("Ubuntu:26.04/resolute-security".into()),
+            as_of_ms: Some(1_797_426_584_000),
+        };
+        assert_eq!(
+            candidate_text(&c),
+            "→ 1.23.7ubuntu1.1 (Ubuntu:26.04/resolute-security, index 2026-12-16)"
+        );
+        c.as_of_ms = None;
+        assert_eq!(
+            candidate_text(&c),
+            "→ 1.23.7ubuntu1.1 (Ubuntu:26.04/resolute-security)"
+        );
+        c.origin = None;
+        assert_eq!(candidate_text(&c), "→ 1.23.7ubuntu1.1");
+        assert_eq!(gib(3 << 29), "1.5 GiB");
     }
 }

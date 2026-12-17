@@ -10,7 +10,7 @@ steward-cli ──► steward-discovery ──► steward-core
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme) | do IO or depend on an OS |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries | know about platforms |
 | `steward-cli` | argument parsing, runtime, orchestration of a scan, text/JSON output | contain discovery logic |
@@ -69,7 +69,11 @@ only as positional arguments.
 | `apps.bundles` | – | `/Applications` (+1 level), `~/Applications` | – | – |
 | `packages.dpkg`, `.rpm`, `.pacman`, `.flatpak`, `.snap` | – | – | dpkg, rpm, pacman, flatpak, snap | same |
 | `packages.npm`, `.pnpm`, `.cargo`, `.pip`, `.uv`, `.go`, `.rustup` | manager run directly | manager run with its own dir first on PATH | same as macOS | same as macOS |
+| `packages.choco` | first probed `choco`: `choco list --limit-output` | – | – | – |
+| `packages.winget` | never run; `unavailable` with the reason (or "winget not found") | – | – | – |
+| `candidates.apt` | – | – | `apt-get -s` simulation + list file dates, when dpkg listed packages | same |
 | `wsl.distros` | `wsl.exe --list --verbose` + Lxss registry | unsupported | unsupported | – |
+| `wsl.config` | `%USERPROFILE%\.wslconfig` read in Rust | – | – | `/etc/wsl.conf` |
 
 ### Tools
 
@@ -130,6 +134,56 @@ after another.
 - pipx has no adapter yet: no pipx was available to show its listing works
   offline.
 
+### Windows package managers
+
+- `packages.choco` runs the first probed `choco` with `list --limit-output`
+  (Chocolatey 2.x lists local packages only) and parses `name|version`
+  lines. Empty output is zero packages; a line without exactly one `|`, or a
+  non-zero exit, fails the source. Each run appends to Chocolatey's own log
+  (see `SECURITY.md`).
+- `packages.winget` never runs winget. Measured on 2026-12-16, `winget list`
+  refreshes its source index over the network when the index is older than
+  15 minutes, so the capability is `unavailable` with that reason until the
+  owner decides (Phase 2 decision 5).
+
+### Update candidates (`candidates.apt`)
+
+A candidate is a newer version the environment's package manager already
+knows from metadata on disk (ADR-019). It is stored on the installed
+component as `candidate { version, origin, as_of_ms }` and is never
+compared by `diff`. Only apt has an adapter so far.
+
+- Runs when `packages.dpkg` listed packages and the locate step found
+  `apt-get`, as `sh -c 'LC_ALL=C; export LC_ALL; exec "$1" -s -q -o
+  Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade'`: a
+  simulation that installs nothing and, with both caches set empty, does not
+  write apt's binary caches even as root. It reads only the lists already
+  downloaded; nothing refreshes them.
+- Each `Inst <pkg>[:<arch>] [<old>] (<new> <origins> [<arch>])` line becomes
+  the candidate of `dpkg:<pkg>:<arch>`. Lines without `[<old>]` are new
+  dependencies, counted in the detail but attached to nothing. Output
+  without the `<n> upgraded, <n> newly installed` summary fails the source.
+- `as_of_ms` is the newest modification time of `/var/lib/apt/lists/*Release`
+  files whose name contains `_dists_<suite>_` for one of the candidate's
+  suites (the part of each origin after the last `/`), read with
+  `stat -c '%Y %n'`. The detail names the newest list date overall.
+- The capability has no item count, so it is not a diff source. Missing
+  `apt-get`: `unavailable`; no dpkg packages: `skipped`; not on macOS.
+
+### WSL configuration (`core::wslconf`)
+
+`.wslconfig` (host, read with `std::fs`) and `/etc/wsl.conf` (each scanned
+distro, `[ -e /etc/wsl.conf ] || exit 3; exec cat /etc/wsl.conf`) are
+parsed as INI: `[section]`, `key = value`, `#` and `;` comment lines, blank
+lines. Inline comments are not stripped. Sections, keys and enum values
+match case-insensitively; a value in double quotes is checked without them.
+The tables follow Microsoft's page
+<https://learn.microsoft.com/windows/wsl/wsl-config> as updated 2026-10-16,
+with value types boolean, size (digits with B, KB, MB, GB or TB), whole
+number, enum, string and path. A missing file is `available` ("WSL defaults
+apply" on the host, "no /etc/wsl.conf" in a distro); an unreadable one is
+`failed`.
+
 ### Component keys
 
 Keys identify an install across scans of one environment:
@@ -142,6 +196,7 @@ Keys identify an install across scans of one environment:
 - packages: `dpkg:<name>:<arch>`, `rpm:<name>:<arch>`, `pacman:<name>`,
   `flatpak:<app>//<branch>`, `snap:<name>`
 - language packages: see the table in "Language packages"
+- Chocolatey packages: `choco:<name>`
 
 ### Package identity and version schemes (ADR-020)
 
@@ -160,6 +215,7 @@ Besides its key, each component carries:
 | `packages.pip`, `.uv` | `pypi` | PEP 503 normalized name | – | `pep440` |
 | `packages.go` | `go` | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
 | `packages.rustup` | `rustup` | toolchain name | – | `semver` |
+| `packages.choco` | `chocolatey` | package name | – | `dotted` |
 
 `core::version::compare(scheme, a, b)` orders two versions of one scheme
 (`semver`, `pep440`, `debian`, `rpm`, `go`, `dotted`) and returns `None` when
@@ -176,7 +232,8 @@ looks like everything was uninstalled. Reports added, removed, version
 changes and OS display-string changes. Each version change has a direction:
 `upgrade`, `downgrade`, `equivalent` (same version, different spelling) or
 `unknown` (no shared scheme, or a version that does not parse). Identity
-fields (`ecosystem`, `package_id`, ...) are not compared.
+fields (`ecosystem`, `package_id`, ...) and update candidates are not
+compared.
 
 ## Diagnostics (`core::findings`)
 
@@ -193,6 +250,12 @@ At most one finding per check:
   PATH" when it came from a known version-manager dir. Known-dir installs
   never claim precedence: which one a shell runs depends on rc files steward
   does not read.
+- `wsl.config` (notice, one per environment): lines of `.wslconfig` (host)
+  or `/etc/wsl.conf` (distro) that are not in Microsoft's documented
+  settings or have an invalid value: unknown section, unknown key, invalid
+  value, unrecognized line, setting before any section. The last item links
+  the documentation. It does not say what WSL does with such lines, because
+  Microsoft does not document that.
 
 ## Storage (`steward-store`)
 
@@ -207,6 +270,7 @@ only.
 |---|---|
 | 1 | Phase 1 tables. |
 | 2 | `components` gains `ecosystem`, `package_id`, `package_version` and `scheme`. Existing rows are filled from their source; Debian source packages and macOS bundle ids were not recorded in v1 and stay empty until the next scan. A stored scheme this steward does not know reads as none. |
+| 3 | `components` gains `candidate_version`, `candidate_origin` and `candidate_as_of`. No backfill; a component has a candidate only when `candidate_version` is set. |
 
 ## Environments
 

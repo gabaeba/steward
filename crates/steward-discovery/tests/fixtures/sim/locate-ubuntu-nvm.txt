@@ -15,6 +15,7 @@ C	python3	/usr/bin/python3	/usr/bin/python3.14
 C	git	/usr/bin/git	/usr/bin/git
 C	node	/usr/bin/node	/usr/bin/node
 C	dpkg-query	/usr/bin/dpkg-query	/usr/bin/dpkg-query
+C	apt-get	/usr/bin/apt-get	/usr/bin/apt-get
 C	python3	/bin/python3	/usr/bin/python3.14
 C	cargo	/home/user/.cargo/bin/cargo	/home/user/.cargo/bin/cargo
 C	rustup	/home/user/.cargo/bin/rustup	/home/user/.cargo/bin/rustup

@@ -1,0 +1,4 @@
+1797398917 /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-backports_InRelease
+1797398887 /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute-updates_InRelease
+1776964050 /var/lib/apt/lists/archive.ubuntu.com_ubuntu_dists_resolute_InRelease
+1797426584 /var/lib/apt/lists/security.ubuntu.com_ubuntu_dists_resolute-security_InRelease

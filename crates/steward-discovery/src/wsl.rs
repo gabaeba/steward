@@ -1,6 +1,13 @@
 //! WSL distro enumeration (from the Windows host only) and scan selection.
 
+use std::path::Path;
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
+use steward_core::wslconf::{self, File};
+use steward_core::{Capability, CapabilityStatus, Finding, findings};
+
+use crate::exec::{Exec, sh};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WslDistro {
@@ -172,9 +179,95 @@ pub fn plan(
     out
 }
 
+/// Capability for the WSL configuration file of an environment: `.wslconfig` on the
+/// Windows host, `/etc/wsl.conf` in a distro.
+pub const CONFIG_CAPABILITY: &str = "wsl.config";
+/// Prints `/etc/wsl.conf`; exits 3 when the file does not exist.
+pub const WSL_CONF_SCRIPT: &str = "[ -e /etc/wsl.conf ] || exit 3; exec cat /etc/wsl.conf";
+
+fn config_outcome(file: File, text: &str) -> (Capability, Option<Finding>) {
+    let checked = wslconf::check(file, text);
+    (
+        Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Available).detail(format!(
+            "{}: {} setting(s)",
+            file.label(),
+            checked.settings
+        )),
+        findings::wsl_config(file, &checked),
+    )
+}
+
+/// Reads and checks the host's `.wslconfig`. A missing file is normal: WSL uses defaults.
+pub fn check_wslconfig(path: &Path) -> (Capability, Option<Finding>) {
+    let t = Instant::now();
+    let (cap, finding) = match std::fs::read_to_string(path) {
+        Ok(text) => config_outcome(File::WslConfig, &text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Available)
+                .detail("no .wslconfig (WSL defaults apply)"),
+            None,
+        ),
+        Err(e) => (
+            Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Failed)
+                .detail(format!("{}: {e}", path.display())),
+            None,
+        ),
+    };
+    (cap.took(t), finding)
+}
+
+/// Reads and checks a distro's `/etc/wsl.conf` through `exec`.
+pub async fn check_wsl_conf<E: Exec>(exec: &E) -> (Capability, Option<Finding>) {
+    let t = Instant::now();
+    let (cap, finding) = match sh(exec, WSL_CONF_SCRIPT, &[]).await {
+        Ok(o) if o.success() => config_outcome(File::WslConf, &o.stdout_text()),
+        Ok(o) if o.code == Some(3) => (
+            Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Available)
+                .detail("no /etc/wsl.conf"),
+            None,
+        ),
+        Ok(o) => (
+            Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Failed).detail(o.failure()),
+            None,
+        ),
+        Err(e) => (
+            Capability::new(CONFIG_CAPABILITY, CapabilityStatus::Failed).detail(e.to_string()),
+            None,
+        ),
+    };
+    (cap.took(t), finding)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checks_the_host_wslconfig_file() {
+        let dir = std::env::temp_dir().join(format!("steward-wslconfig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(".wslconfig");
+        let (cap, finding) = check_wslconfig(&path);
+        assert_eq!(cap.status, CapabilityStatus::Available);
+        assert_eq!(
+            cap.detail.as_deref(),
+            Some("no .wslconfig (WSL defaults apply)")
+        );
+        assert!(finding.is_none());
+
+        std::fs::write(&path, "[wsl2]\nmemory=8GB\nmemry=4GB\n").unwrap();
+        let (cap, finding) = check_wslconfig(&path);
+        assert_eq!(cap.detail.as_deref(), Some(".wslconfig: 2 setting(s)"));
+        let finding = finding.unwrap();
+        assert_eq!(finding.id, "wsl.config");
+        assert_eq!(finding.items[0], "[wsl2] memry=4GB: unknown key");
+
+        // A directory cannot be read as a file.
+        let (cap, finding) = check_wslconfig(&dir);
+        assert_eq!(cap.status, CapabilityStatus::Failed);
+        assert!(finding.is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(

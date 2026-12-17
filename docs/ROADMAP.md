@@ -158,7 +158,7 @@ Acceptance:
 - Real scans list the packages per manager and environment; the extra scan
   time is measured and becomes the budget.
 
-#### M3. OS package adapters and expanded WSL inventory
+#### M3. OS package adapters and expanded WSL inventory (partial, 2026-12-16: Chocolatey, apt candidates, WSL config and disk; winget, Scoop, Homebrew, dnf, pacman and flatpak wait for the owner)
 
 Scope:
 

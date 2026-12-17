@@ -286,12 +286,18 @@ fn environments(db: &Path, json: bool) -> Result<()> {
     let store = open_existing(db)?;
     let mut rows = Vec::new();
     for s in store.environments()? {
-        let os = store
-            .recent_scans(&s.environment, 1)?
-            .into_iter()
-            .next()
-            .and_then(|x| x.report.os);
-        rows.push((s, os));
+        let latest = store.recent_scans(&s.environment, 1)?.into_iter().next();
+        let Some(r) = latest.map(|x| x.report) else {
+            rows.push((s, None, None));
+            continue;
+        };
+        // WSL distros: the virtual disk file on the host, and the space df reports as used
+        // inside (scans before M3 did not record it).
+        let disk = r.resources.wsl_vhdx_bytes.and_then(|vhdx| {
+            let root = r.resources.disks.iter().find(|d| d.mount == "/")?;
+            Some((vhdx, root.used_bytes?))
+        });
+        rows.push((s, r.os, disk));
     }
     output::print_environments(&rows, json);
     Ok(())

@@ -8,6 +8,7 @@ pub mod diff;
 pub mod findings;
 pub mod text;
 pub mod version;
+pub mod wslconf;
 
 use text::{clean, clean_opt};
 
@@ -217,6 +218,19 @@ pub mod ecosystem {
     pub const GO: &str = "go";
     /// rustup toolchains. The package id is the toolchain name.
     pub const RUSTUP: &str = "rustup";
+    /// Chocolatey packages. The package id is the package name.
+    pub const CHOCOLATEY: &str = "chocolatey";
+}
+
+/// A newer version the environment's package manager already knows about, read from its
+/// metadata on disk during a scan (ADR-019). Never fetched from the network.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CandidateVersion {
+    pub version: String,
+    /// Where the manager would install it from, such as `Ubuntu:26.04/resolute-updates`.
+    pub origin: Option<String>,
+    /// When the metadata that names this version was last refreshed.
+    pub as_of_ms: Option<i64>,
 }
 
 /// One installed thing. `key` identifies the install across scans of the same environment.
@@ -243,6 +257,8 @@ pub struct Component {
     pub package_version: Option<String>,
     /// How versions compare; `None` means they are never compared.
     pub scheme: Option<version::Scheme>,
+    /// Update candidate known offline; [`diff`] never compares it.
+    pub candidate: Option<CandidateVersion>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -278,6 +294,10 @@ pub struct DiskInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub removable: bool,
+    /// Space in use as `df` reports it (WSL distros). Not total minus available, which also
+    /// counts blocks reserved for root. `None` where not measured (host disks, older scans).
+    #[serde(default)]
+    pub used_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -351,6 +371,10 @@ impl ScanReport {
                 &mut c.package_version,
             ] {
                 *f = clean_opt(f.take());
+            }
+            if let Some(cand) = &mut c.candidate {
+                cand.version = clean(&cand.version);
+                cand.origin = clean_opt(cand.origin.take());
             }
         }
         for f in &mut self.findings {

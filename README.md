@@ -24,12 +24,21 @@ What a scan collects today:
 - Installed apps: Windows uninstall registry keys, macOS `.app` bundles.
 - Linux packages: dpkg (with each package's source package, which security
   advisories use), rpm, pacman, flatpak, snap.
+- Update candidates for dpkg packages, offline: what apt would upgrade to
+  from the package lists already on disk (a simulation, nothing installed),
+  each with the date of the list it comes from.
+- Chocolatey packages on Windows (`choco list --limit-output`). winget is not
+  run: `winget list` refreshes its index over the network, so the scan
+  reports it as not run.
 - Language packages, on every platform and inside WSL, listed offline by
   their own manager: npm and pnpm globals (per node install), `cargo
   install` crates, pip user installs, uv tools, Go binaries in `GOBIN` or
   `GOPATH/bin`, and rustup toolchains.
 - WSL (from Windows): distro list with state and disk size, and, only when
   you ask, the tools and packages inside a running distro.
+- WSL configuration: `%USERPROFILE%\.wslconfig` on the host and each scanned
+  distro's `/etc/wsl.conf`, checked against the settings Microsoft documents.
+  Unknown sections or keys and invalid values become a notice.
 - Basic diagnostics: low disk space, missing PATH entries, tools installed
   more than once.
 

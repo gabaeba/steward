@@ -28,7 +28,7 @@ generated in the documented format, because no such system was available.
 | `unix/pacman-Q.txt` | synthesized: `pacman -Q` format |
 | `unix/flatpak-list.txt` | synthesized: `flatpak list --app --columns=...` format |
 | `unix/snap-list.txt` | synthesized: `snap list` format |
-| `sim/locate-ubuntu-nvm.txt` | synthesized: locate output for a simulated Ubuntu with system node, two nvm nodes (npm in each, pnpm in one), cargo and rustup in `~/.cargo/bin`, Go in `/usr/local/go/bin` |
+| `sim/locate-ubuntu-nvm.txt` | synthesized: locate output for a simulated Ubuntu with system node, two nvm nodes (npm in each, pnpm in one), cargo and rustup in `~/.cargo/bin`, Go in `/usr/local/go/bin`, dpkg-query and apt-get |
 | `macos/sw_vers.txt` | synthesized: `sw_vers` format |
 | `macos/ioreg-platform.txt` | synthesized: `ioreg -rd1 -c IOPlatformExpertDevice` excerpt, fake UUID and serial |
 | `macos/Info-xml.plist`, `macos/Info-binary.plist` | synthesized: generated with Python `plistlib` (XML and binary) |
@@ -48,3 +48,7 @@ generated in the documented format, because no such system was available.
 | `lang/rustup-toolchain-list-windows.txt` | recorded: `rustup toolchain list -v`, rustup 1.29.3, Windows 11 |
 | `lang/rustup-toolchain-list-wsl.txt` | recorded: same command, Ubuntu 26.04 on WSL2 |
 | `lang/rustc-version.txt` | recorded: `<toolchain>\bin\rustc.exe --version` of the stable toolchain, Rust 1.100.1, Windows 11 |
+| `unix/apt-get-s-dist-upgrade.txt` | recorded: `apt-get -s -q -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade` with `LC_ALL=C`, apt 3.2, Ubuntu 26.04 on WSL2: 55 upgrades, 2 new dependencies |
+| `unix/apt-lists-stat.txt` | recorded: the `stat -c '%Y %n'` loop over `/var/lib/apt/lists/*Release`, same distro and time |
+| `unix/dpkg-query-upgradable.txt` | recorded: `dpkg-query -W -f ...` (M1 format) for the 55 packages the simulation upgrades, same distro and time |
+| `windows/choco-list.txt` | recorded: `choco list --limit-output`, Chocolatey 2.4.3, Windows 11 (CRLF line ends) |

@@ -67,13 +67,14 @@ fn scan_twice_then_read_everything_as_json() {
     assert!(changes["previous_scan"]["id"].as_i64() < changes["current_scan"]["id"].as_i64());
 
     let envs = json(&db, &["environments", "--json"]);
-    assert!(
-        envs["environments"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["selector"] == local.as_str())
-    );
+    let own = envs["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["selector"] == local.as_str())
+        .unwrap();
+    // Only a distro scanned from the Windows host has a virtual disk size.
+    assert!(own["disk"].is_null(), "{own}");
     let inv = json(&db, &["inventory", "--json", "--kind", "tool"]);
     assert!(
         inv["components"]

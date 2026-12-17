@@ -10,8 +10,10 @@ use steward_core::version::Scheme;
 use steward_core::{CapabilityStatus, Component, ComponentKind, EnvKind, Environment, ScanReport};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::langpkg::{self, DIR_EXISTS_SCRIPT};
-use steward_discovery::scan_wsl_distro;
 use steward_discovery::tools::OWN_DIR_FIRST_SCRIPT;
+use steward_discovery::unix::{APT_LISTS_SCRIPT, APT_SIMULATE_SCRIPT};
+use steward_discovery::wsl::WSL_CONF_SCRIPT;
+use steward_discovery::{scan_wsl_distro, windows};
 
 type Handler = dyn Fn(&str, &[&str]) -> Result<CommandOutput, ExecError> + Sync;
 
@@ -94,6 +96,12 @@ fn ubuntu(program: &str, args: &[&str]) -> Result<CommandOutput, ExecError> {
             ok(fixture("unix/uname-wsl.txt"))
         } else if script.contains("df -kP") {
             ok(fixture("unix/df-root-wsl.txt"))
+        } else if script == APT_SIMULATE_SCRIPT && args[3..] == ["/usr/bin/apt-get"] {
+            ok(fixture("unix/apt-get-s-dist-upgrade.txt"))
+        } else if script == APT_LISTS_SCRIPT {
+            ok(fixture("unix/apt-lists-stat.txt"))
+        } else if script == WSL_CONF_SCRIPT {
+            ok("[boot]\nsystemd=true\n\n[user]\ndefault=user\n")
         } else if script == DIR_EXISTS_SCRIPT {
             exit(1, "") // No `go install` has created GOPATH/bin yet.
         } else {
@@ -435,6 +443,7 @@ fn tool(name: &str, path: &str) -> Component {
         package_id: None,
         package_version: None,
         scheme: None,
+        candidate: None,
     }
 }
 
@@ -669,4 +678,186 @@ async fn control_characters_in_tool_output_are_stripped() {
             assert!(!s.chars().any(char::is_control), "{s:?}");
         }
     }
+}
+
+#[tokio::test]
+async fn apt_candidates_attach_to_dpkg_packages() {
+    let exec = FixtureExec::new(|program, args| match program {
+        "/usr/bin/dpkg-query" => ok(fixture("unix/dpkg-query-upgradable.txt")),
+        _ => ubuntu(program, args),
+    });
+    let r = scan(&exec).await;
+    let cap = r.capability("candidates.apt").unwrap();
+    assert_eq!(cap.status, CapabilityStatus::Available);
+    assert_eq!(cap.item_count, None, "not a diff source");
+    assert_eq!(
+        cap.detail.as_deref(),
+        Some(
+            "55 candidates from package lists on disk, newest index dated 2026-12-16; \
+             2 new dependencies not counted"
+        )
+    );
+    let dpkg: Vec<_> = r
+        .components
+        .iter()
+        .filter(|c| c.source == "packages.dpkg")
+        .collect();
+    assert_eq!(dpkg.len(), 55);
+    assert!(dpkg.iter().all(|c| c.candidate.is_some()));
+    assert!(
+        r.components
+            .iter()
+            .filter(|c| c.source != "packages.dpkg")
+            .all(|c| c.candidate.is_none())
+    );
+    let wget = by_key(&r, "dpkg:wget:amd64").candidate.as_ref().unwrap();
+    assert_eq!(
+        (wget.version.as_str(), wget.origin.as_deref()),
+        ("1.25.0-2ubuntu4.5", Some("Ubuntu:26.04/resolute-security"))
+    );
+
+    // The simulated distro lists 13 base packages: three have candidates, the rest are counted.
+    let r = scan(&FixtureExec::new(ubuntu)).await;
+    assert!(
+        detail(&r, "candidates.apt").ends_with("; 52 not among the installed packages"),
+        "{}",
+        detail(&r, "candidates.apt")
+    );
+}
+
+#[tokio::test]
+async fn apt_candidates_report_why_they_are_missing() {
+    // apt-get fails: the dpkg packages stay, without candidates.
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == APT_SIMULATE_SCRIPT {
+            return exit(100, "E: Unable to lock directory /var/lib/apt/lists/");
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "candidates.apt"), CapabilityStatus::Failed);
+    assert_eq!(
+        detail(&r, "candidates.apt"),
+        "/usr/bin/apt-get: exit 100: E: Unable to lock directory /var/lib/apt/lists/"
+    );
+    assert_eq!(status(&r, "packages.dpkg"), CapabilityStatus::Available);
+    assert!(r.components.iter().all(|c| c.candidate.is_none()));
+
+    // Output that is not an apt simulation.
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == APT_SIMULATE_SCRIPT {
+            return ok("<html>proxy</html>\n");
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "candidates.apt"), CapabilityStatus::Failed);
+    assert!(detail(&r, "candidates.apt").contains("unrecognized output"));
+
+    // dpkg failed: nothing to attach to, apt-get is not run.
+    let exec = FixtureExec::new(|program, args| match program {
+        "/usr/bin/dpkg-query" => exit(2, "dpkg-query: error"),
+        _ => ubuntu(program, args),
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "candidates.apt"), CapabilityStatus::Skipped);
+    assert_eq!(detail(&r, "candidates.apt"), "no dpkg packages");
+    assert!(
+        !exec
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.get(2).is_some_and(|s| s == APT_SIMULATE_SCRIPT))
+    );
+
+    // No apt-get on the search path.
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1].starts_with("# steward-locate") {
+            let text = String::from_utf8(fixture("sim/locate-ubuntu-nvm.txt")).unwrap();
+            return ok(text.replace("C\tapt-get\t/usr/bin/apt-get\t/usr/bin/apt-get\n", ""));
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "candidates.apt"), CapabilityStatus::Unavailable);
+    assert_eq!(detail(&r, "candidates.apt"), "apt-get not found");
+}
+
+#[tokio::test]
+async fn wsl_conf_is_checked_inside_the_distro() {
+    let r = scan(&FixtureExec::new(ubuntu)).await;
+    assert_eq!(status(&r, "wsl.config"), CapabilityStatus::Available);
+    assert_eq!(detail(&r, "wsl.config"), "/etc/wsl.conf: 2 setting(s)");
+    assert!(r.findings.iter().all(|f| f.id != "wsl.config"));
+
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == WSL_CONF_SCRIPT {
+            return ok("[boot]\nsystemd=yes\n[wsl2]\nmemory=8GB\n");
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    let f = r.findings.iter().find(|f| f.id == "wsl.config").unwrap();
+    assert_eq!(
+        f.items[..2],
+        [
+            "[boot] systemd=yes: expected true or false",
+            "[wsl2]: unknown section"
+        ]
+    );
+    assert!(f.summary.starts_with("2 /etc/wsl.conf entr(ies)"));
+
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == WSL_CONF_SCRIPT {
+            return exit(3, "");
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "wsl.config"), CapabilityStatus::Available);
+    assert_eq!(detail(&r, "wsl.config"), "no /etc/wsl.conf");
+
+    let exec = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == WSL_CONF_SCRIPT {
+            return exit(1, "cat: /etc/wsl.conf: Permission denied");
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "wsl.config"), CapabilityStatus::Failed);
+    assert_eq!(
+        detail(&r, "wsl.config"),
+        "exit 1: cat: /etc/wsl.conf: Permission denied"
+    );
+}
+
+#[tokio::test]
+async fn choco_lists_packages_through_the_probed_choco() {
+    const CHOCO: &str = r"C:\ProgramData\chocolatey\bin\choco.exe";
+    let tools = [tool("choco", CHOCO)];
+    let exec = FixtureExec::new(|program, args| match (program, args) {
+        (CHOCO, ["list", "--limit-output"]) => ok(fixture("windows/choco-list.txt")),
+        _ => Err(ExecError::NotFound),
+    });
+    let (cap, comps) = windows::list_choco(&exec, &tools).await;
+    assert_eq!(
+        (cap.id.as_str(), cap.status, cap.item_count),
+        ("packages.choco", CapabilityStatus::Available, Some(27))
+    );
+    assert_eq!(comps.len(), 27);
+    assert!(comps.iter().all(|c| c.location.as_deref() == Some(CHOCO)));
+    let vscode = comps.iter().find(|c| c.key == "choco:vscode").unwrap();
+    assert_eq!(vscode.version.as_deref(), Some("1.101.2"));
+
+    let failing = FixtureExec::new(|_, _| exit(1, "Chocolatey is not installed correctly"));
+    let (cap, comps) = windows::list_choco(&failing, &tools).await;
+    assert_eq!(cap.status, CapabilityStatus::Failed);
+    assert!(comps.is_empty());
+
+    let (cap, _) = windows::list_choco(&exec, &[]).await;
+    assert_eq!(
+        (cap.status, cap.detail.as_deref()),
+        (CapabilityStatus::Unavailable, Some("choco not found"))
+    );
 }

@@ -1,12 +1,14 @@
 //! Discovery shared by the Linux host, WSL distros and macOS tool probing. Everything runs
 //! through [`Exec`], so the same code serves a local host and `wsl.exe`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
+use steward_core::text::format_utc;
 use steward_core::version::Scheme;
 use steward_core::{
-    Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, OsInfo, PathEntry, ecosystem,
+    CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, OsInfo,
+    PathEntry, ecosystem,
 };
 
 use crate::exec::{Exec, sh};
@@ -192,6 +194,7 @@ pub fn parse_df(text: &str) -> Option<DiskInfo> {
         fs: t[0].to_string(),
         total_bytes: kib(t[1])?,
         available_bytes: kib(t[3])?,
+        used_bytes: kib(t[2]),
         removable: false,
     })
 }
@@ -220,6 +223,7 @@ fn package(
         package_id: Some(name.to_string()),
         package_version: None,
         scheme,
+        candidate: None,
     }
 }
 
@@ -374,6 +378,208 @@ pub fn parse_snap(text: &str) -> Result<Vec<Component>, String> {
     })
 }
 
+const DPKG_SOURCE: &str = "packages.dpkg";
+/// Update candidates of dpkg packages from apt's package lists on disk. Not a diff source:
+/// candidates are attached to `packages.dpkg` components.
+pub const APT_CANDIDATES: &str = "candidates.apt";
+/// Simulates a full upgrade from the package lists already on disk. `-s` changes nothing; the
+/// two empty cache options stop apt from writing its binary caches, even when run as root.
+pub const APT_SIMULATE_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL; exec "$1" -s -q -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade"#;
+/// `<unix seconds> <path>` per downloaded `Release` or `InRelease` file.
+pub const APT_LISTS_SCRIPT: &str =
+    r#"for f in /var/lib/apt/lists/*Release; do [ -e "$f" ] && stat -c '%Y %n' "$f"; done; exit 0"#;
+
+/// One upgrade apt would make.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AptCandidate {
+    pub package: String,
+    pub arch: String,
+    pub version: String,
+    /// Such as `Ubuntu:26.04/resolute-updates`; the suite follows the last `/`.
+    pub origins: Vec<String>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AptSimulation {
+    pub upgrades: Vec<AptCandidate>,
+    /// Packages the upgrade would newly install (new dependencies).
+    pub new_packages: usize,
+}
+
+/// `<n> upgraded, <n> newly installed, ...`
+fn apt_summary(line: &str) -> bool {
+    let mut parts = line.split(", ");
+    let count = |part: Option<&str>, suffix: &str| {
+        part.and_then(|p| p.strip_suffix(suffix))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    count(parts.next(), " upgraded") && count(parts.next(), " newly installed")
+}
+
+/// `apt-get -s dist-upgrade`: per package
+/// `Inst <pkg>[:<arch>] [<old>] (<new> <origin>[, <origin>...] [<arch>])[ <trailing>]`.
+/// Lines without `[<old>]` install new dependencies and are only counted.
+pub fn parse_apt_simulation(text: &str) -> Result<AptSimulation, String> {
+    if !text.lines().any(apt_summary) {
+        return Err("unrecognized output: no upgrade summary".into());
+    }
+    let mut out = AptSimulation::default();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("Inst ") else {
+            continue;
+        };
+        let row = rest.split_once(' ').and_then(|(pkg, rest)| {
+            let (upgrade, rest) = match rest.strip_prefix('[') {
+                Some(r) => (true, r.split_once("] ")?.1),
+                None => (false, rest),
+            };
+            let inner = rest.strip_prefix('(')?.split_once(')')?.0;
+            let (version, rest) = inner.split_once(' ')?;
+            let (origins, arch) = match rest.strip_suffix(']').and_then(|r| r.rsplit_once('[')) {
+                Some((o, a)) => (o.trim_end(), Some(a)),
+                None => (rest, None),
+            };
+            let (package, arch) = match pkg.split_once(':') {
+                Some((p, a)) => (p, a),
+                None => (pkg, arch?),
+            };
+            let origins = origins
+                .split(", ")
+                .map(str::trim)
+                .filter(|o| !o.is_empty())
+                .map(str::to_string)
+                .collect();
+            (!package.is_empty() && !arch.is_empty() && !version.is_empty()).then(|| {
+                upgrade.then(|| AptCandidate {
+                    package: package.to_string(),
+                    arch: arch.to_string(),
+                    version: version.to_string(),
+                    origins,
+                })
+            })
+        });
+        match row {
+            Some(Some(c)) => out.upgrades.push(c),
+            Some(None) => out.new_packages += 1,
+            None => return Err(langpkg::unrecognized(line)),
+        }
+    }
+    Ok(out)
+}
+
+/// [`APT_LISTS_SCRIPT`] output → (modification time in unix seconds, path) per list file.
+pub fn parse_apt_lists(text: &str) -> Result<Vec<(i64, String)>, String> {
+    text.lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| {
+            l.split_once(' ')
+                .and_then(|(secs, path)| Some((secs.parse::<i64>().ok()?, path.to_string())))
+                .filter(|(_, path)| !path.is_empty())
+                .ok_or_else(|| langpkg::unrecognized(l))
+        })
+        .collect()
+}
+
+/// Attaches each apt candidate to its dpkg component, dated by the newest list file of its
+/// suites (a file name containing `_dists_<suite>_`). Returns the capability detail.
+pub fn attach_apt_candidates(
+    sim: &AptSimulation,
+    lists: &[(i64, String)],
+    components: &mut [Component],
+) -> String {
+    let dated = |suite: &str| {
+        let needle = format!("_dists_{suite}_");
+        lists
+            .iter()
+            .filter(|(_, p)| p.rsplit('/').next().unwrap_or(p).contains(&needle))
+            .map(|(secs, _)| *secs)
+            .max()
+    };
+    let mut by_key: HashMap<String, &AptCandidate> = sim
+        .upgrades
+        .iter()
+        .map(|c| (format!("dpkg:{}:{}", c.package, c.arch), c))
+        .collect();
+    for c in components.iter_mut().filter(|c| c.source == DPKG_SOURCE) {
+        let Some(a) = by_key.remove(&c.key) else {
+            continue;
+        };
+        let as_of = a
+            .origins
+            .iter()
+            .filter_map(|o| dated(o.rsplit('/').next().unwrap_or(o)))
+            .max();
+        c.candidate = Some(CandidateVersion {
+            version: a.version.clone(),
+            origin: (!a.origins.is_empty()).then(|| a.origins.join(", ")),
+            as_of_ms: as_of.map(|s| s.saturating_mul(1000)),
+        });
+    }
+    let mut detail = format!(
+        "{} candidates from package lists on disk",
+        sim.upgrades.len()
+    );
+    match lists.iter().map(|(secs, _)| *secs).max() {
+        Some(secs) => {
+            let date = format_utc(secs.saturating_mul(1000));
+            let day = date.split('T').next().unwrap_or_default();
+            detail.push_str(&format!(", newest index dated {day}"));
+        }
+        None => detail.push_str(", no package list dates found"),
+    }
+    if sim.new_packages > 0 {
+        detail.push_str(&format!(
+            "; {} new dependencies not counted",
+            sim.new_packages
+        ));
+    }
+    if !by_key.is_empty() {
+        detail.push_str(&format!(
+            "; {} not among the installed packages",
+            by_key.len()
+        ));
+    }
+    detail
+}
+
+/// Stdout of a constant script that must exit 0.
+async fn sh_stdout<E: Exec>(exec: &E, script: &str, args: &[&str]) -> Result<String, String> {
+    match sh(exec, script, args).await {
+        Ok(o) if o.success() => Ok(o.stdout_text()),
+        Ok(o) => Err(o.failure()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn apt_candidates<E: Exec>(
+    exec: &E,
+    apt_get: Option<&str>,
+    components: &mut [Component],
+) -> Capability {
+    let cap = |status| Capability::new(APT_CANDIDATES, status);
+    let Some(apt_get) = apt_get else {
+        return cap(CapabilityStatus::Unavailable).detail("apt-get not found");
+    };
+    if !components.iter().any(|c| c.source == DPKG_SOURCE) {
+        return cap(CapabilityStatus::Skipped).detail("no dpkg packages");
+    }
+    let sim = match sh_stdout(exec, APT_SIMULATE_SCRIPT, &[apt_get])
+        .await
+        .and_then(|s| parse_apt_simulation(&s))
+    {
+        Ok(s) => s,
+        Err(e) => return cap(CapabilityStatus::Failed).detail(format!("{apt_get}: {e}")),
+    };
+    let lists = match sh_stdout(exec, APT_LISTS_SCRIPT, &[])
+        .await
+        .and_then(|s| parse_apt_lists(&s))
+    {
+        Ok(l) => l,
+        Err(e) => return cap(CapabilityStatus::Failed).detail(format!("list dates: {e}")),
+    };
+    cap(CapabilityStatus::Available).detail(attach_apt_candidates(&sim, &lists, components))
+}
+
 type Parser = fn(&str) -> Result<Vec<Component>, String>;
 
 /// (capability id, helper executable, args, parser).
@@ -468,6 +674,7 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
             for id in os_packages
                 .iter()
                 .map(|(id, ..)| *id)
+                .chain((!opts.macos).then_some(APT_CANDIDATES))
                 .chain(langpkg::CAPABILITIES)
             {
                 out.capabilities.push(
@@ -528,6 +735,14 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
             };
             out.capabilities.push(cap.took(t));
         }
+        let t = Instant::now();
+        let apt_get = located
+            .candidates
+            .iter()
+            .find(|c| c.name == "apt-get")
+            .map(|c| c.path.as_str());
+        let cap = apt_candidates(exec, apt_get, &mut out.components).await;
+        out.capabilities.push(cap.took(t));
     }
     out.capabilities.extend(lang_caps);
     out.components.extend(lang_comps);
@@ -705,6 +920,11 @@ mod tests {
         let d = parse_df(&fixture("unix/df-root-wsl.txt")).unwrap();
         assert_eq!(d.mount, "/");
         assert!(d.total_bytes > d.available_bytes && d.available_bytes > 0);
+        let used = d.used_bytes.unwrap();
+        assert!(
+            used > 0 && used <= d.total_bytes - d.available_bytes,
+            "df Used excludes reserved blocks"
+        );
         assert!(parse_df("Filesystem 1024-blocks\nx y\n").is_none());
     }
 
@@ -749,6 +969,115 @@ mod tests {
         assert!(parse_dpkg("a\t1.0\tamd64\tii \n").is_err());
         assert!(parse_dpkg("<html>not dpkg</html>\n").is_err());
         assert_eq!(parse_dpkg("").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn attaches_recorded_apt_candidates_to_dpkg_packages() {
+        let sim = parse_apt_simulation(&fixture("unix/apt-get-s-dist-upgrade.txt")).unwrap();
+        assert_eq!((sim.upgrades.len(), sim.new_packages), (55, 2));
+        let lists = parse_apt_lists(&fixture("unix/apt-lists-stat.txt")).unwrap();
+        assert_eq!(lists.len(), 4);
+        let mut dpkg = parse_dpkg(&fixture("unix/dpkg-query-upgradable.txt")).unwrap();
+        assert_eq!(dpkg.len(), 55);
+        let detail = attach_apt_candidates(&sim, &lists, &mut dpkg);
+        assert_eq!(
+            detail,
+            "55 candidates from package lists on disk, newest index dated 2026-12-16; \
+             2 new dependencies not counted"
+        );
+        assert!(
+            dpkg.iter().all(|c| c.candidate.is_some()),
+            "every key matched"
+        );
+
+        let cand = |key: &str| {
+            dpkg.iter()
+                .find(|c| c.key == key)
+                .unwrap()
+                .candidate
+                .clone()
+                .unwrap()
+        };
+        let dpkg_pkg = cand("dpkg:dpkg:amd64");
+        assert_eq!(dpkg_pkg.version, "1.23.7ubuntu1.1");
+        assert_eq!(
+            dpkg_pkg.origin.as_deref(),
+            Some("Ubuntu:26.04/resolute-security")
+        );
+        assert_eq!(dpkg_pkg.as_of_ms, Some(1_797_426_584_000));
+        // Arch `all` comes from the brackets; trailing ` [perl:amd64 ]` is ignored.
+        let motd = cand("dpkg:motd-news-config:all");
+        assert_eq!(
+            (motd.version.as_str(), motd.as_of_ms),
+            ("14ubuntu6.3", Some(1_797_398_887_000))
+        );
+        assert_eq!(cand("dpkg:libperl5.40:amd64").version, "5.40.1-7ubuntu0.6");
+        assert_eq!(cand("dpkg:vim:amd64").version, "2:9.1.2141-1ubuntu4.10");
+
+        // A candidate without its dpkg package is counted, not attached.
+        let mut few = parse_dpkg(&fixture("unix/dpkg-query.txt")).unwrap();
+        let detail = attach_apt_candidates(&sim, &[], &mut few);
+        assert_eq!(
+            detail,
+            "55 candidates from package lists on disk, no package list dates found; \
+             2 new dependencies not counted; 52 not among the installed packages"
+        );
+        let base = few
+            .iter()
+            .find(|c| c.key == "dpkg:base-files:amd64")
+            .unwrap();
+        assert_eq!(base.candidate.as_ref().unwrap().as_of_ms, None);
+    }
+
+    #[test]
+    fn parses_apt_simulation_forms() {
+        let text = "Reading package lists...\n\
+            1 upgraded, 1 newly installed, 0 to remove and 0 not upgraded.\n\
+            Inst libllvm22 (1:22.1.2-1ubuntu1 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [amd64]) []\n\
+            Inst libc6:i386 [2.42-0ubuntu1] (2.42-0ubuntu2 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [i386])\n\
+            Conf libc6:i386 (2.42-0ubuntu2 Ubuntu:26.04/resolute [i386])\n";
+        let sim = parse_apt_simulation(text).unwrap();
+        assert_eq!(sim.new_packages, 1);
+        assert_eq!(
+            sim.upgrades,
+            [AptCandidate {
+                package: "libc6".into(),
+                arch: "i386".into(),
+                version: "2.42-0ubuntu2".into(),
+                origins: vec![
+                    "Ubuntu:26.04/resolute".into(),
+                    "Ubuntu:26.04/resolute-updates".into()
+                ],
+            }]
+        );
+        // The newest list of any of its suites dates a multi-origin candidate.
+        let lists = parse_apt_lists(&fixture("unix/apt-lists-stat.txt")).unwrap();
+        let mut comps = parse_dpkg("libc6\t2.42-0ubuntu1\ti386\tii \tglibc\t\n").unwrap();
+        attach_apt_candidates(&sim, &lists, &mut comps);
+        let c = comps[0].candidate.as_ref().unwrap();
+        assert_eq!(
+            c.origin.as_deref(),
+            Some("Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates")
+        );
+        assert_eq!(c.as_of_ms, Some(1_797_398_887_000));
+
+        let nothing = parse_apt_simulation(
+            "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n",
+        );
+        assert_eq!(nothing.unwrap(), AptSimulation::default());
+        for bad in [
+            "",
+            "garbage\n",
+            "E: Could not open lock file\n",
+            "1 upgraded, 0 newly installed\nInst broken\n",
+            "1 upgraded, 0 newly installed\nInst p [1.0] 2.0\n",
+            "1 upgraded, 0 newly installed\nInst p [1.0] (2.0 o/s)\n",
+        ] {
+            assert!(parse_apt_simulation(bad).is_err(), "{bad:?}");
+        }
+        assert!(parse_apt_lists("garbage\n").is_err());
+        assert!(parse_apt_lists("123 \n").is_err());
+        assert_eq!(parse_apt_lists("").unwrap(), vec![]);
     }
 
     #[test]

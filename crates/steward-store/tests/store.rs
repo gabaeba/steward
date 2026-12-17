@@ -5,8 +5,8 @@ use std::time::Instant;
 use steward_core::diff::{Direction, diff};
 use steward_core::version::Scheme;
 use steward_core::{
-    Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, Environment, Finding,
-    Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
+    CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
+    Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
 };
 use steward_store::{RETENTION, Store, StoreError};
 
@@ -39,6 +39,7 @@ fn component(i: usize, version: &str) -> Component {
         package_id: Some(format!("src{i}")),
         package_version: Some("0.9".into()),
         scheme: Some(Scheme::Debian),
+        candidate: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn report(env: &Environment, n: usize, version: &str, started_at_ms: i64) -> Sca
                 total_bytes: 100,
                 available_bytes: 50,
                 removable: false,
+                used_bytes: Some(40),
             }],
             ..Default::default()
         },
@@ -92,7 +94,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -107,7 +109,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -124,17 +126,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 2,
+            supported: 3,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v2 with every scan intact, and each
-/// component gets what its v1 source implies.
+/// A v1 database (tests/fixtures/v1.sql) opens as v3 with every scan intact, each
+/// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v2() {
+fn v1_database_migrates_to_v3() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -147,7 +149,7 @@ fn v1_database_migrates_to_v2() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 2);
+    assert_eq!(store.schema_version().unwrap(), 3);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -159,6 +161,12 @@ fn v1_database_migrates_to_v2() {
         wsl_scans[0].report.resources.wsl_vhdx_bytes,
         Some(76603719680)
     );
+    let all = host_scans
+        .iter()
+        .chain(&wsl_scans)
+        .flat_map(|s| &s.report.components);
+    assert!(all.clone().count() > 0);
+    assert!(all.into_iter().all(|c| c.candidate.is_none()));
 
     let by_key = |key: &str| {
         wsl_scans[0]
@@ -247,7 +255,7 @@ fn v1_database_migrates_to_v2() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 2);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 3);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -272,7 +280,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 2);
+        assert_eq!(t.join().unwrap().unwrap(), 3);
     }
 }
 
@@ -298,7 +306,17 @@ fn scan_roundtrips_exactly() {
     let mut store = open(&dir);
     store.save_machine(&machine()).unwrap();
     let env = Environment::wsl("m1", "Ubuntu-26.04");
-    let original = report(&env, 5, "2.0", 42);
+    let mut original = report(&env, 5, "2.0", 42);
+    original.components[1].candidate = Some(CandidateVersion {
+        version: "2.1".into(),
+        origin: Some("Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates".into()),
+        as_of_ms: Some(1_797_426_584_000),
+    });
+    original.components[2].candidate = Some(CandidateVersion {
+        version: "2.2".into(),
+        origin: None,
+        as_of_ms: None,
+    });
     let id = store.save_scan(&original).unwrap();
     let back = store.recent_scans(&original.environment, 1).unwrap();
     assert_eq!(back.len(), 1);

@@ -3,9 +3,66 @@
 
 use serde::Deserialize;
 use steward_core::version::Scheme;
-use steward_core::{Component, ComponentKind, ecosystem};
+use steward_core::{Capability, CapabilityStatus, Component, ComponentKind, ecosystem};
+
+use crate::exec::Exec;
+use crate::langpkg;
 
 pub const APPS_SOURCE: &str = "apps.registry";
+pub const CHOCO_SOURCE: &str = "packages.choco";
+pub const WINGET_SOURCE: &str = "packages.winget";
+/// Chocolatey 2.x lists local packages only.
+pub const CHOCO_ARGS: &[&str] = &["list", "--limit-output"];
+/// Why steward does not run `winget list` (ROADMAP M3, Phase 2 owner decision 5).
+pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16); owner decision pending";
+
+/// `choco list --limit-output`: one `name|version` line per package.
+pub fn parse_choco(text: &str) -> Result<Vec<Component>, String> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some((name, version)) = line
+            .split_once('|')
+            .filter(|(n, v)| !n.is_empty() && !v.contains('|'))
+        else {
+            return Err(langpkg::unrecognized(line));
+        };
+        out.push(Component {
+            key: format!("choco:{name}"),
+            ..langpkg::package(
+                CHOCO_SOURCE,
+                Some(ecosystem::CHOCOLATEY),
+                Scheme::Dotted,
+                name,
+                Some(version),
+            )
+        });
+    }
+    Ok(out)
+}
+
+/// Lists Chocolatey packages with the first probed `choco` in `tools`.
+pub async fn list_choco<E: Exec>(exec: &E, tools: &[Component]) -> (Capability, Vec<Component>) {
+    let t = std::time::Instant::now();
+    let Some(choco) = langpkg::installs(tools, "choco").first().copied() else {
+        return langpkg::unavailable(CHOCO_SOURCE, "choco");
+    };
+    let mut l = langpkg::Listing::default();
+    let r = langpkg::stdout(exec, false, choco, CHOCO_ARGS)
+        .await
+        .and_then(|s| parse_choco(&s));
+    l.add(choco, r);
+    l.finish(CHOCO_SOURCE, t)
+}
+
+/// winget is never run to list packages; the capability says why, or that it is missing.
+pub fn winget_capability(tools: &[Component]) -> Capability {
+    let detail = if langpkg::installs(tools, "winget").is_empty() {
+        "winget not found"
+    } else {
+        WINGET_NOT_RUN
+    };
+    Capability::new(WINGET_SOURCE, CapabilityStatus::Unavailable).detail(detail)
+}
 
 /// Values of one `...\CurrentVersion\Uninstall\<key>` registry key.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -53,6 +110,7 @@ pub fn app_component(e: UninstallEntry) -> Component {
         package_id: Some(e.key),
         package_version: None,
         scheme: Some(Scheme::Dotted),
+        candidate: None,
     }
 }
 
@@ -358,6 +416,8 @@ mod imp {
         );
         let (lang_caps, lang_comps) =
             crate::langpkg::discover(exec, &probed.components, false).await;
+        let (choco_cap, choco_comps) = list_choco(exec, &probed.components).await;
+        let winget_cap = winget_capability(&probed.components);
         p.components = probed.components;
         p.path_entries = entries;
 
@@ -390,10 +450,24 @@ mod imp {
         p.components.extend(apps);
         p.capabilities.extend(lang_caps);
         p.components.extend(lang_comps);
+        p.capabilities.push(choco_cap);
+        p.components.extend(choco_comps);
+        p.capabilities.push(winget_cap);
 
         let (cap, distros) = enumerate_wsl(exec).await;
         p.capabilities.push(cap);
         p.wsl = distros;
+
+        let (cap, finding) = match std::env::var_os("USERPROFILE") {
+            Some(home) => crate::wsl::check_wslconfig(&Path::new(&home).join(".wslconfig")),
+            None => (
+                Capability::new(crate::wsl::CONFIG_CAPABILITY, CapabilityStatus::Failed)
+                    .detail("USERPROFILE is not set"),
+                None,
+            ),
+        };
+        p.capabilities.push(cap);
+        p.findings.extend(finding);
         p
     }
 }
@@ -424,6 +498,58 @@ mod tests {
             Some("The Git Development Community")
         );
         assert_eq!(kept[2].key, "reg:HKCU:ExampleUserApp");
+    }
+
+    #[test]
+    fn parses_choco_limit_output() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/windows/choco-list.txt");
+        let comps = parse_choco(&String::from_utf8(std::fs::read(path).unwrap()).unwrap()).unwrap();
+        assert_eq!(comps.len(), 27);
+        let kb = comps.iter().find(|c| c.name == "KB2919355").unwrap();
+        assert_eq!(kb.key, "choco:KB2919355");
+        assert_eq!(kb.version.as_deref(), Some("1.0.20160915"));
+        assert!(comps.iter().all(|c| c.kind == ComponentKind::Package
+            && c.source == CHOCO_SOURCE
+            && c.ecosystem.as_deref() == Some("chocolatey")
+            && c.package_id.as_deref() == Some(c.name.as_str())
+            && c.scheme == Some(Scheme::Dotted)));
+        assert_eq!(parse_choco("").unwrap(), vec![]);
+        assert_eq!(parse_choco("\r\n").unwrap(), vec![]);
+        for bad in [
+            "Chocolatey v2.4.3\n",
+            "a|1.0|extra\n",
+            "|1.0\n",
+            "git|2.0\nwarning: something\n",
+        ] {
+            assert!(parse_choco(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn winget_is_never_run() {
+        let winget = Component {
+            key: "tool:winget:C:\\w\\winget.exe".into(),
+            kind: ComponentKind::PackageManager,
+            name: "winget".into(),
+            source: crate::tools::SOURCE.into(),
+            location: Some("C:\\w\\winget.exe".into()),
+            ..langpkg::package("tools", None, Scheme::Dotted, "winget", Some("1.10.390"))
+        };
+        let cap = winget_capability(&[winget]);
+        assert_eq!(
+            (cap.id.as_str(), cap.status, cap.detail.as_deref()),
+            (
+                WINGET_SOURCE,
+                CapabilityStatus::Unavailable,
+                Some(WINGET_NOT_RUN)
+            )
+        );
+        assert_eq!(cap.item_count, None, "not a diff source");
+        assert_eq!(
+            winget_capability(&[]).detail.as_deref(),
+            Some("winget not found")
+        );
     }
 
     #[test]

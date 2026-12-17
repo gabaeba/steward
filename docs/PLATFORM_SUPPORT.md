@@ -60,6 +60,11 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `packages.go`, `.pip`, `.uv` | 4 Real env (4 Go binaries; pip and uv with 0 items) | 4 Real env as "unavailable" only | 3 Fixtures | 3 Fixtures (type-checked only) |
 | `packages.pnpm` | 4 Real env as "unavailable" only | 4 Real env (empty global dir) | 3 Fixtures | 3 Fixtures (type-checked only) |
 | pipx | – (no adapter: not proven offline, M2) | – | – | – |
+| `packages.choco` | 4 Real env (27 packages) | – | – | – |
+| `packages.winget` | reported as not run, by design (owner decision 5) | – | – | – |
+| `candidates.apt` | – | 4 Real env (55 candidates, dated) | 3 Fixtures (recorded in WSL; ran in the CLI smoke test inside WSL, output not checked) | – |
+| `wsl.config` | 4 Real env (`.wslconfig`, 4 settings) | 4 Real env (`/etc/wsl.conf`, 2 settings) | – | – |
+| Scoop, Homebrew, dnf/pacman/flatpak candidates | – (no adapter: not proven offline, M3) | – | – | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
 | Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
 | Version comparison (`core::version`) | 3 Fixtures (pure code, no OS dependency; checked against dpkg, Python `packaging` and npm `semver` on Ubuntu 26.04) | same | same | same |

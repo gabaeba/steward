@@ -10,27 +10,30 @@ cargo test --workspace --locked
 |---|---|---|
 | Version extraction, sanitizing, timestamps | `steward-core/src/text.rs` | unit |
 | Version ordering per scheme (SemVer, PEP 440, Debian, RPM and RPM EVR, Go modules, dotted): at least 20 strictly increasing cases each, checked pairwise, plus equal and rejected versions | `steward-core/src/version.rs`, lists in `steward-core/tests/fixtures/versions/` | fixtures |
-| Diff (added, removed, version with direction, OS, not-compared sources) | `steward-core/src/diff.rs` | unit |
-| Diagnostics (disk thresholds and dedupe, PATH, multiple installs marked on/not on PATH, Windows-style paths case-insensitive) | `steward-core/src/findings.rs` | unit |
-| `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection | `steward-discovery/src/wsl.rs` | fixtures |
-| os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision | `steward-discovery/src/unix.rs` | fixtures |
+| Diff (added, removed, version with direction, OS, not-compared sources, candidates never compared) | `steward-core/src/diff.rs` | unit |
+| Diagnostics (disk thresholds and dedupe, PATH, multiple installs marked on/not on PATH, Windows-style paths case-insensitive, WSL configuration notice) | `steward-core/src/findings.rs` | unit |
+| `.wslconfig` and `/etc/wsl.conf` checks: the owner's recorded `.wslconfig` and a recorded `wsl.conf` give no issues; synthesized files cover unknown sections and keys, invalid booleans, sizes, numbers and enum values, unrecognized lines, settings before any section, case-insensitive matches, quoted values, a BOM and empty files | `steward-core/src/wslconf.rs`, files in `steward-core/tests/fixtures/wslconf/` | fixtures |
+| `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection; `.wslconfig` missing, present with an issue, unreadable | `steward-discovery/src/wsl.rs` | fixtures |
+| os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision; `apt-get -s dist-upgrade` (recorded: 55 candidates attached to a recorded dpkg listing, 2 new dependencies; multi-origin, `pkg:i386`, garbage) and list file dates | `steward-discovery/src/unix.rs` | fixtures |
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
 | Java, Go, Python, Node version outputs; install hints; dedupe; tool names safe for argv | `steward-discovery/src/tools.rs` | fixtures |
 | npm (with problems and a dependency without version), pnpm, `cargo install --list` (registry, path and git sources, several binaries), pip user list, PEP 503 names, uv tool list, `go env` binary directory, `go version -m`, `rustup toolchain list -v`, toolchain `rustc --version`; garbage rejected, empty listings accepted | `steward-discovery/src/langpkg.rs` | fixtures |
-| Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
+| Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk, `choco list --limit-output` (recorded, garbage rejected), winget never run | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
 | `Info.plist` XML and binary, bundle identifier | `steward-discovery/src/macos.rs` | fixtures |
 | ioreg UUID, machine id hashing | `steward-discovery/src/identity.rs` | fixtures |
 | WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
 | Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Language packages in the simulated Ubuntu (npm per nvm node with distinct keys, npm exit 1 with problems, cargo, rustup with its toolchain's rustc, Go with a missing binary dir, pnpm/pip/uv unavailable), garbage from one listing, a timed-out install, skipped when the locate step fails; Windows mode (managers run directly, pip/pip3 per directory, pnpm global dir listed once, a failing toolchain rustc) | `steward-discovery/tests/orchestration.rs` | fixture runner |
-| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v2 with every scan intact and identity backfilled per source, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
-| v1 code refuses a v2 database | `steward-store/src/lib.rs` | temp SQLite |
+| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v3 with every scan intact, identity backfilled per source and no candidates, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
+| v1 and v2 code refuse a v3 database | `steward-store/src/lib.rs` | temp SQLite |
+| Update candidates in the simulated Ubuntu (55 attached to a recorded dpkg listing; base packages with 52 unmatched), apt-get failing or printing garbage, no dpkg packages, no apt-get; `/etc/wsl.conf` present, with issues, missing (exit 3), unreadable; Chocolatey listing through the probed `choco`, failing and missing | `steward-discovery/tests/orchestration.rs` | fixture runner |
+| Candidate text in `steward inventory` | `steward-cli/src/output.rs` | unit |
 | Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 85 tests pass and 2 are ignored (opt-in). On Linux and macOS
-the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty: 85 pass and 1 is ignored (measured in Ubuntu-26.04 on
-WSL2, 2026-12-16).
+On Windows: 102 tests pass and 2 are ignored (opt-in), measured 2026-12-16.
+On Linux and macOS the PATH-walk test is Windows-only, the locate-script test
+is unix-only and the real-WSL file is empty: 102 pass and 1 is ignored
+(Ubuntu-26.04 on WSL2, 2026-12-16).
 
 ## Linux gates from Windows
 

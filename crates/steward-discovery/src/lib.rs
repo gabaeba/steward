@@ -5,8 +5,8 @@ use std::time::Instant;
 
 use steward_core::text::now_ms;
 use steward_core::{
-    Capability, CapabilityStatus, Component, Environment, Machine, OsInfo, PathEntry, Resources,
-    ScanReport, findings,
+    Capability, CapabilityStatus, Component, Environment, Finding, Machine, OsInfo, PathEntry,
+    Resources, ScanReport, findings,
 };
 
 pub mod exec;
@@ -33,6 +33,8 @@ pub(crate) struct Parts {
     pub inside_wsl: Option<String>,
     /// WSL distros seen from a Windows host.
     pub wsl: Option<Vec<WslDistro>>,
+    /// Findings an adapter computed itself (the host `.wslconfig` check).
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Debug)]
@@ -98,6 +100,7 @@ pub async fn scan_host(exec: &HostExec) -> HostScan {
         capabilities,
         parts.components,
         &parts.path_entries,
+        parts.findings,
     );
     HostScan {
         machine,
@@ -121,7 +124,9 @@ pub async fn scan_wsl_distro<E: Exec>(
         macos: false,
         root_disk: true,
     };
-    let u = unix::discover(exec, opts).await;
+    let mut u = unix::discover(exec, opts).await;
+    let (wsl_conf_cap, wsl_conf) = wsl::check_wsl_conf(exec).await;
+    u.capabilities.push(wsl_conf_cap);
     // Memory is shared with the host VM and not reported per distro (avoids double counting).
     let resources = Resources {
         disks: u.root_disk.into_iter().collect(),
@@ -137,6 +142,7 @@ pub async fn scan_wsl_distro<E: Exec>(
         u.capabilities,
         u.components,
         &u.path_entries,
+        wsl_conf.into_iter().collect(),
     )
 }
 
@@ -150,6 +156,7 @@ fn finish(
     capabilities: Vec<Capability>,
     components: Vec<Component>,
     path_entries: &[PathEntry],
+    extra_findings: Vec<Finding>,
 ) -> ScanReport {
     let findings = [
         findings::low_disk_space(&resources.disks),
@@ -158,6 +165,7 @@ fn finish(
     ]
     .into_iter()
     .flatten()
+    .chain(extra_findings)
     .collect();
     let mut report = ScanReport {
         environment,

@@ -94,6 +94,7 @@ mod imp {
                 package_id: info.id,
                 package_version: None,
                 scheme: Some(Scheme::Dotted),
+                candidate: None,
             });
         }
         let mut cap = Capability::new(APPS_SOURCE, CapabilityStatus::Available).items(out.len());

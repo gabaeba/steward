@@ -263,6 +263,25 @@ Decided while building M2 (2026-12-16):
   listed once per install, because each node or Python install has its own
   globals.
 
+Decided while building M3 (2026-12-16):
+
+- winget is not run for listing. Measured: `winget list` downloads and
+  installs a new source index when its copy is older than 15 minutes, and
+  queries the Microsoft Store source; it also writes its databases and logs
+  on every run. `packages.winget` reports this until the owner decides
+  (decision 5).
+- An apt candidate is a package `apt-get -s dist-upgrade` would upgrade from
+  the lists on disk (the same set `apt list --upgradable` shows; plain
+  `upgrade` keeps some back). apt runs with its binary caches disabled so it
+  writes nothing, and its date is the `InRelease` index date of its suite.
+  Candidates are stored on the component (schema v3) and never compared by
+  the diff.
+- `.wslconfig` and `wsl.conf` are checked against Microsoft's documentation
+  page as of 2026-10-16, keys and enum values case-insensitively. An entry
+  outside that page is reported as "not in Microsoft's documented settings",
+  never as ignored or wrong, because the page does not say what WSL does
+  with it.
+
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M1.
 
 A package is identified by environment, ecosystem (npm, crates.io, PyPI, Go,

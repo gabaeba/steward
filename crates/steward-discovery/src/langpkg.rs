@@ -67,10 +67,10 @@ pub async fn discover<E: Exec>(
     (caps, comps)
 }
 
-type Outcome = (Capability, Vec<Component>);
+pub(crate) type Outcome = (Capability, Vec<Component>);
 
 /// Locations of the probed tools named `name`, in search order.
-fn installs<'a>(tools: &'a [Component], name: &str) -> Vec<&'a str> {
+pub(crate) fn installs<'a>(tools: &'a [Component], name: &str) -> Vec<&'a str> {
     tools
         .iter()
         .filter(|c| c.source == tools::SOURCE && c.name == name)
@@ -78,7 +78,7 @@ fn installs<'a>(tools: &'a [Component], name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn unavailable(id: &str, tool: &str) -> Outcome {
+pub(crate) fn unavailable(id: &str, tool: &str) -> Outcome {
     (
         Capability::new(id, CapabilityStatus::Unavailable).detail(format!("{tool} not found")),
         vec![],
@@ -102,7 +102,7 @@ async fn run<E: Exec>(
 }
 
 /// Stdout of a run that must exit 0.
-async fn stdout<E: Exec>(
+pub(crate) async fn stdout<E: Exec>(
     exec: &E,
     unix: bool,
     program: &str,
@@ -118,7 +118,7 @@ async fn stdout<E: Exec>(
 
 /// What one manager's listings produced.
 #[derive(Default)]
-struct Listing {
+pub(crate) struct Listing {
     components: Vec<Component>,
     notes: Vec<String>,
     failures: Vec<String>,
@@ -126,7 +126,7 @@ struct Listing {
 
 impl Listing {
     /// Records one listing by `manager`. Components without a location get the manager's.
-    fn add(&mut self, manager: &str, result: Result<Vec<Component>, String>) {
+    pub(crate) fn add(&mut self, manager: &str, result: Result<Vec<Component>, String>) {
         match result {
             Ok(mut comps) => {
                 for c in &mut comps {
@@ -141,7 +141,7 @@ impl Listing {
     }
 
     /// `failed` when any listing failed; the components of the others are still returned.
-    fn finish(self, id: &str, t: Instant) -> Outcome {
+    pub(crate) fn finish(self, id: &str, t: Instant) -> Outcome {
         let cap = if self.failures.is_empty() {
             Capability::new(id, CapabilityStatus::Available).items(self.components.len())
         } else {
@@ -348,7 +348,7 @@ async fn rustup<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
 }
 
 /// A package whose id is its name; callers set the key and anything that differs.
-fn package(
+pub(crate) fn package(
     source: &str,
     ecosystem: Option<&str>,
     scheme: Scheme,
@@ -369,6 +369,7 @@ fn package(
         package_id: Some(name.to_string()),
         package_version: None,
         scheme: Some(scheme),
+        candidate: None,
     }
 }
 
@@ -376,7 +377,7 @@ fn json<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     serde_json::from_str(text).map_err(|e| format!("unrecognized output: {e}"))
 }
 
-fn unrecognized(line: &str) -> String {
+pub(crate) fn unrecognized(line: &str) -> String {
     format!(
         "unrecognized line: {}",
         line.chars().take(80).collect::<String>()

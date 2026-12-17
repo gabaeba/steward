@@ -56,6 +56,7 @@ pub fn host_resources() -> (Resources, Capability) {
                     total_bytes: d.total_space(),
                     available_bytes: d.available_space(),
                     removable: d.is_removable(),
+                    used_bytes: None,
                 })
                 .collect();
         }

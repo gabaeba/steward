@@ -159,6 +159,9 @@ repository):
   closed local port.
 - pipx is not installed on this PC or in the distro, so its command could
   not be shown to work offline and it has no adapter yet.
+- pip, uv and Go are not installed in Ubuntu-26.04, so their commands were
+  shown to work offline on Windows only. Their adapters also run in Linux,
+  macOS and WSL scans, where that has not been shown yet.
 
 Results:
 
@@ -191,6 +194,59 @@ Results:
   The seven listings run concurrently, so they add about the slowest one to
   a scan: npm. Budget until M8 re-measures: language listings add at most
   2.5 s to a host scan and 1.5 s to a WSL distro scan on this PC.
+
+## Phase 2, M3: OS package adapters and expanded WSL (2026-12-16, partial)
+
+Done on `develop` for what this PC can prove; the rest waits for the owner
+(below).
+
+- Chocolatey listing (`packages.choco`, `choco list --limit-output`).
+- winget: `packages.winget` is reported as not run, with the measured reason.
+- apt update candidates from package lists already on disk
+  (`candidates.apt`), with origin and index date; database schema v3.
+- `.wslconfig` and each scanned distro's `/etc/wsl.conf` checked against
+  Microsoft's documented settings (page updated 2026-10-16); a `wsl.config`
+  notice for unknown or invalid entries.
+- `steward environments` shows each distro's virtual disk file next to the
+  space `df` reports as used inside.
+
+Evidence (kept outside the repository; same methods as M2):
+
+| Command | Result |
+|---|---|
+| `choco list --limit-output` (Chocolatey 2.4.3) | no socket from its process tree in two runs |
+| `choco --version`, `winget --version` (Phase 1 probes) | no socket, even with winget's index stale; each run writes the tool's own log (Chocolatey about 5 KB appended to `chocolatey.log`, winget one diagnostic log file) |
+| `winget list --disable-interactivity` (winget 1.30.320), index 13,034 minutes old | winget opened TCP connections, downloaded `https://cdn.winget.microsoft.com/cache/source2.msix`, installed it as its new source package, and sent a request to the Microsoft Store source (`storeedgefd.dsx.mp.microsoft.com/v9.0/information`), per its own log. This measurement itself refreshed winget's index. |
+| same, run again within 15 minutes | no socket; still opens its databases read-write and writes a log |
+| `apt-get -s -q dist-upgrade` in Ubuntu-26.04 | identical `Inst` lines under `unshare -rn`; with `-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=` identical as user and as root, and the cache files' times unchanged |
+
+apt candidates: `dist-upgrade` listed 57 packages, of which 55 upgrade an
+installed package and 2 are new dependencies; the 55 are exactly the
+packages `apt list --upgradable` shows, while `apt-get -s upgrade` keeps 6 of
+them back for new dependencies. All 55 map to an installed
+`dpkg:<name>:<arch>`. A candidate's date is the modification time of the
+`InRelease` file of its suite (the archive index date apt keeps, not the
+time of `apt update`).
+
+Results:
+
+- Gates: Windows 102 tests passed, 2 ignored; Ubuntu-26.04 102 passed, 1
+  ignored; aarch64 cross build passes; macOS type-check passes.
+- Migration: a v2 database written by the M2 binary from real scans (6
+  scans, 2,436 components) opened with the M3 release build in 274 ms (first
+  open, process included), every count unchanged; the M2 binary refuses the
+  result ("database schema version 3 is newer than this steward supports
+  (2)", exit code 1).
+- Real scan (host plus Ubuntu-26.04): 27 Chocolatey packages (979 ms);
+  `.wslconfig` 4 settings and `/etc/wsl.conf` 2 settings, no findings; 55
+  apt candidates (1,625 ms, newest index dated 2026-12-16), among them a
+  security candidate for `dpkg`; disk file 74.0 GiB with 66.2 GiB used
+  inside. The next scan reports no changes.
+
+Not done in M3, because the command could not be shown to work offline on
+any machine here: Scoop (not installed), Homebrew (macOS), dnf, pacman and
+flatpak candidates (not installed in this distro). winget waits for the
+owner's decision 5.
 
 ## Local validation on the development PC
 

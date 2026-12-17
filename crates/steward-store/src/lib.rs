@@ -7,7 +7,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use steward_core::text::now_ms;
 use steward_core::version::Scheme;
-use steward_core::{Component, ComponentKind, EnvKind, Environment, Machine, ScanReport};
+use steward_core::{
+    CandidateVersion, Component, ComponentKind, EnvKind, Environment, Machine, ScanReport,
+};
 
 /// Scans kept per environment; older ones are deleted with their components.
 pub const RETENTION: usize = 50;
@@ -75,6 +77,13 @@ UPDATE components SET ecosystem = 'windows-registry', scheme = 'dotted',
     WHERE source = 'apps.registry' AND key LIKE 'reg:%:%';
 UPDATE components SET ecosystem = 'macos-bundle', scheme = 'dotted' WHERE source = 'apps.bundles';
 UPDATE components SET scheme = 'dotted' WHERE source = 'tools';
+"#,
+    // v3 (Phase 2, M3): update candidates known offline (ADR-019). No backfill: older scans
+    // did not read them.
+    r#"
+ALTER TABLE components ADD COLUMN candidate_version TEXT;
+ALTER TABLE components ADD COLUMN candidate_origin TEXT;
+ALTER TABLE components ADD COLUMN candidate_as_of INTEGER;
 "#,
 ];
 
@@ -194,10 +203,12 @@ impl Store {
             let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO components
                  (scan_id, key, kind, name, version, source, install_hint, location, canonical,
-                  publisher, ecosystem, package_id, package_version, scheme)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                  publisher, ecosystem, package_id, package_version, scheme,
+                  candidate_version, candidate_origin, candidate_as_of)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             )?;
             for c in &report.components {
+                let cand = c.candidate.as_ref();
                 stmt.execute(params![
                     scan_id,
                     c.key,
@@ -213,6 +224,9 @@ impl Store {
                     c.package_id,
                     c.package_version,
                     c.scheme.map(Scheme::as_str),
+                    cand.map(|x| &x.version),
+                    cand.and_then(|x| x.origin.as_ref()),
+                    cand.and_then(|x| x.as_of_ms),
                 ])?;
             }
         }
@@ -322,7 +336,8 @@ impl Store {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
             "SELECT key, kind, name, version, source, install_hint, location, canonical, publisher,
-                    ecosystem, package_id, package_version, scheme
+                    ecosystem, package_id, package_version, scheme,
+                    candidate_version, candidate_origin, candidate_as_of
              FROM components WHERE scan_id = ?1 ORDER BY rowid",
         )?;
         // Inner `Err` carries an unknown kind, reported as corruption below.
@@ -332,6 +347,16 @@ impl Store {
                 return Ok(Err(kind));
             };
             let scheme: Option<String> = r.get(12)?;
+            let candidate = r
+                .get::<_, Option<String>>(13)?
+                .map(|version| -> rusqlite::Result<CandidateVersion> {
+                    Ok(CandidateVersion {
+                        version,
+                        origin: r.get(14)?,
+                        as_of_ms: r.get(15)?,
+                    })
+                })
+                .transpose()?;
             Ok(Ok(Component {
                 key: r.get(0)?,
                 kind,
@@ -347,6 +372,7 @@ impl Store {
                 package_version: r.get(11)?,
                 // A scheme this steward does not know reads as "never compared".
                 scheme: scheme.as_deref().and_then(Scheme::parse),
+                candidate,
             }))
         })?;
         rows.map(|row| row?.map_err(|kind| StoreError::Corrupt(format!("component kind {kind:?}"))))
@@ -436,17 +462,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v1_code_refuses_a_v2_database() {
+    fn older_code_refuses_a_v3_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("steward.db");
         drop(Store::open(&path).unwrap());
         let mut conn = Connection::open(&path).unwrap();
-        match migrate(&mut conn, &MIGRATIONS[..1]) {
-            Err(StoreError::TooNew {
-                found: 2,
-                supported: 1,
-            }) => {}
-            other => panic!("expected TooNew 2 > 1, got {other:?}"),
+        for supported in [1, 2] {
+            match migrate(&mut conn, &MIGRATIONS[..supported]) {
+                Err(StoreError::TooNew {
+                    found: 3,
+                    supported: s,
+                }) if s == supported as i64 => {}
+                other => panic!("expected TooNew 3 > {supported}, got {other:?}"),
+            }
         }
     }
 }

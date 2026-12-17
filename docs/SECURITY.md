@@ -163,6 +163,15 @@ and cannot change a classification or start an action.
   process may finish on its own.
 - `snap --version` and `snap list` talk to snapd, which may be
   socket-activated.
+- Chocolatey appends to `C:\ProgramData\chocolatey\logs\chocolatey.log` on
+  every run (about 5 KB), and winget writes one diagnostic log file per run.
+  Both happen for the Phase 1 version probes (`choco --version`,
+  `winget --version`) and for the Chocolatey listing alike. steward never
+  runs `winget list`.
+- apt-get runs only as a simulation (`-s`) with its binary caches disabled
+  (`-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`), so it installs
+  nothing and writes no cache, even when the distro's default user is root.
+  It reads the package lists already on disk and never refreshes them.
 
 ## Reporting
 

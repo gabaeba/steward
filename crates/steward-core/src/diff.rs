@@ -178,6 +178,7 @@ mod tests {
             package_id: None,
             package_version: None,
             scheme: Some(version::Scheme::Debian),
+            candidate: None,
         }
     }
 
@@ -305,6 +306,32 @@ mod tests {
             ..deb("2.0")
         };
         assert_eq!(dir(deb("1.0"), none), Direction::Unknown);
+    }
+
+    #[test]
+    fn candidates_are_not_compared() {
+        let prev = scan(
+            &[("packages.dpkg", Available)],
+            vec![
+                comp("packages.dpkg", "a", "1"),
+                comp("packages.dpkg", "b", "1"),
+            ],
+            "1",
+        );
+        let mut cur = prev.clone();
+        cur.components[0].candidate = Some(crate::CandidateVersion {
+            version: "2".into(),
+            origin: Some("Ubuntu:26.04/resolute-updates".into()),
+            as_of_ms: Some(1),
+        });
+        let mut prev = prev;
+        prev.components[1].candidate = Some(crate::CandidateVersion {
+            version: "3".into(),
+            origin: None,
+            as_of_ms: None,
+        });
+        let d = diff(&prev, &cur);
+        assert!(d.is_empty() && d.not_compared.is_empty(), "{d:?}");
     }
 
     #[test]

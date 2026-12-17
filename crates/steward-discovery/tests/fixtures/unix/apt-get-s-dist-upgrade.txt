@@ -1,0 +1,139 @@
+NOTE: This is only a simulation!
+      apt-get needs root privileges for real execution.
+      Keep also in mind that locking is deactivated,
+      so don't depend on the relevance to the real current situation!
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following package was automatically installed and is no longer required:
+  libllvm21
+Use 'apt autoremove' to remove it.
+The following NEW packages will be installed:
+  libllvm22 libz3-4
+The following packages will be upgraded:
+  apt base-files dirmngr distro-info dpkg dpkg-dev gnupg gnupg-l10n
+  gnupg-utils gpg gpg-agent gpg-wks-client gpgconf gpgsm gpgv
+  gtk-update-icon-cache ibus-gtk3 libapt-pkg7.0 libavahi-client3
+  libavahi-common-data libavahi-common3 libdpkg-perl libdrm-amdgpu1
+  libdrm-common libdrm-intel1 libdrm2 libegl-mesa0 libgbm1 libgl1-mesa-dri
+  libglx-mesa0 libibus-1.0-5 libjxl0.11 libldap-common libldap2 libperl5.40
+  mesa-libgallium mesa-vulkan-drivers motd-news-config patch perl perl-base
+  perl-modules-5.40 python3-distro-info python3-pkg-resources
+  python3-setuptools python3-software-properties snapd
+  software-properties-common tmux vim vim-common vim-runtime vim-tiny wget xxd
+55 upgraded, 2 newly installed, 0 to remove and 0 not upgraded.
+Inst motd-news-config [14ubuntu6.2] (14ubuntu6.3 Ubuntu:26.04/resolute-updates [all])
+Inst base-files [14ubuntu6.2] (14ubuntu6.3 Ubuntu:26.04/resolute-updates [amd64])
+Conf base-files (14ubuntu6.3 Ubuntu:26.04/resolute-updates [amd64])
+Inst libapt-pkg7.0 [3.2.1ubuntu0.1] (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libapt-pkg7.0 (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst dpkg [1.23.7ubuntu1] (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [amd64])
+Conf dpkg (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [amd64])
+Inst libperl5.40 [5.40.1-7ubuntu0.5] (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64]) [perl:amd64 ]
+Inst perl [5.40.1-7ubuntu0.5] (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64]) []
+Inst perl-base [5.40.1-7ubuntu0.5] (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64]) []
+Conf perl-base (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64]) []
+Inst perl-modules-5.40 [5.40.1-7ubuntu0.5] (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [all])
+Inst gpgv [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gpgv (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Inst apt [3.2.1ubuntu0.1] (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf apt (3.2.2ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst distro-info [1.15] (1.15ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst vim [2:9.1.2141-1ubuntu4.9] (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst vim-common [2:9.1.2141-1ubuntu4.9] (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [all]) [vim-tiny:amd64 ]
+Inst vim-tiny [2:9.1.2141-1ubuntu4.9] (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst vim-runtime [2:9.1.2141-1ubuntu4.9] (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [all])
+Inst xxd [2:9.1.2141-1ubuntu4.9] (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64])
+Inst libdrm-common [2.4.131-1] (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Inst libdrm2 [2.4.131-1] (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst python3-distro-info [1.15] (1.15ubuntu0.1 Ubuntu:26.04/resolute-updates [all])
+Inst wget [1.25.0-2ubuntu4.4] (1.25.0-2ubuntu4.5 Ubuntu:26.04/resolute-security [amd64])
+Inst gpg-wks-client [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst dirmngr [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) [gnupg:amd64 ]
+Inst gnupg-utils [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) [gnupg:amd64 ]
+Inst gpg-agent [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) [gnupg:amd64 ]
+Inst gpg [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) [gnupg:amd64 ]
+Inst gpgconf [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64]) [gnupg:amd64 gpgsm:amd64 ]
+Inst gnupg [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [all]) [gpgsm:amd64 ]
+Inst gpgsm [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Inst libldap-common [2.6.10+dfsg-1ubuntu5] (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Inst libldap2 [2.6.10+dfsg-1ubuntu5] (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst dpkg-dev [1.23.7ubuntu1] (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [all]) []
+Inst libdpkg-perl [1.23.7ubuntu1] (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [all])
+Inst patch [2.8-2ubuntu0.26.04.1] (2.8-2ubuntu0.26.04.2 Ubuntu:26.04/resolute-security [amd64])
+Inst gnupg-l10n [2.4.8-4ubuntu3.1] (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [all])
+Inst gtk-update-icon-cache [4.22.4+ds-0ubuntu0.1] (4.22.4+ds-0ubuntu0.2 Ubuntu:26.04/resolute-updates [amd64])
+Inst libibus-1.0-5 [1.5.34~rc2-1] (1.5.34~rc2-1ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst ibus-gtk3 [1.5.34~rc2-1] (1.5.34~rc2-1ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst libavahi-client3 [0.8-18ubuntu1.1] (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64]) []
+Inst libavahi-common3 [0.8-18ubuntu1.1] (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64]) []
+Inst libavahi-common-data [0.8-18ubuntu1.1] (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64])
+Inst libdrm-amdgpu1 [2.4.131-1] (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst libdrm-intel1 [2.4.131-1] (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst libgl1-mesa-dri [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst libglx-mesa0 [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst libz3-4 (4.13.3-1build1 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [amd64]) []
+Inst libllvm22 (1:22.1.2-1ubuntu1 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [amd64]) []
+Inst libegl-mesa0 [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst libgbm1 [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64]) []
+Inst mesa-libgallium [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst libjxl0.11 [0.11.1-6ubuntu4.3] (0.11.1-6ubuntu4.4 Ubuntu:26.04/resolute-security [amd64])
+Inst mesa-vulkan-drivers [26.0.8-1ubuntu0.3] (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Inst python3-pkg-resources [78.1.1-0.1build1] (78.1.1-0.1ubuntu0.26.04.1 Ubuntu:26.04/resolute-security [all]) [python3-setuptools:amd64 ]
+Inst python3-setuptools [78.1.1-0.1build1] (78.1.1-0.1ubuntu0.26.04.1 Ubuntu:26.04/resolute-security [all])
+Inst software-properties-common [0.120.1] (0.120.2 Ubuntu:26.04/resolute-updates [all]) []
+Inst python3-software-properties [0.120.1] (0.120.2 Ubuntu:26.04/resolute-updates [all])
+Inst snapd [2.77.1+ubuntu26.04.2] (2.78+ubuntu26.04 Ubuntu:26.04/resolute-updates [amd64])
+Inst tmux [3.6a-2ubuntu0.2] (3.6a-2ubuntu0.3 Ubuntu:26.04/resolute-updates [amd64])
+Conf motd-news-config (14ubuntu6.3 Ubuntu:26.04/resolute-updates [all])
+Conf libperl5.40 (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64])
+Conf perl (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [amd64])
+Conf perl-modules-5.40 (5.40.1-7ubuntu0.6 Ubuntu:26.04/resolute-security [all])
+Conf distro-info (1.15ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf vim (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64])
+Conf vim-common (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [all])
+Conf vim-tiny (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64])
+Conf vim-runtime (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [all])
+Conf xxd (2:9.1.2141-1ubuntu4.10 Ubuntu:26.04/resolute-updates [amd64])
+Conf libdrm-common (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Conf libdrm2 (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf python3-distro-info (1.15ubuntu0.1 Ubuntu:26.04/resolute-updates [all])
+Conf wget (1.25.0-2ubuntu4.5 Ubuntu:26.04/resolute-security [amd64])
+Conf gpg-wks-client (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf dirmngr (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gnupg-utils (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gpg-agent (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gpg (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gpgconf (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf gnupg (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [all])
+Conf gpgsm (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf libldap-common (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [all])
+Conf libldap2 (2.6.13+dfsg-0ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf dpkg-dev (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [all])
+Conf libdpkg-perl (1.23.7ubuntu1.1 Ubuntu:26.04/resolute-security [all])
+Conf patch (2.8-2ubuntu0.26.04.2 Ubuntu:26.04/resolute-security [amd64])
+Conf gnupg-l10n (2.4.8-4ubuntu3.2 Ubuntu:26.04/resolute-updates [all])
+Conf gtk-update-icon-cache (4.22.4+ds-0ubuntu0.2 Ubuntu:26.04/resolute-updates [amd64])
+Conf libibus-1.0-5 (1.5.34~rc2-1ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf ibus-gtk3 (1.5.34~rc2-1ubuntu0.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libavahi-client3 (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64])
+Conf libavahi-common3 (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64])
+Conf libavahi-common-data (0.8-18ubuntu1.1.26.04.1 Ubuntu:26.04/resolute-security [amd64])
+Conf libdrm-amdgpu1 (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libdrm-intel1 (2.4.134-3~ubuntu0.26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libgl1-mesa-dri (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libglx-mesa0 (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libz3-4 (4.13.3-1build1 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [amd64])
+Conf libllvm22 (1:22.1.2-1ubuntu1 Ubuntu:26.04/resolute, Ubuntu:26.04/resolute-updates [amd64])
+Conf libegl-mesa0 (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libgbm1 (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf mesa-libgallium (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf libjxl0.11 (0.11.1-6ubuntu4.4 Ubuntu:26.04/resolute-security [amd64])
+Conf mesa-vulkan-drivers (26.2.4-1ubuntu1~26.04.1 Ubuntu:26.04/resolute-updates [amd64])
+Conf python3-pkg-resources (78.1.1-0.1ubuntu0.26.04.1 Ubuntu:26.04/resolute-security [all])
+Conf python3-setuptools (78.1.1-0.1ubuntu0.26.04.1 Ubuntu:26.04/resolute-security [all])
+Conf software-properties-common (0.120.2 Ubuntu:26.04/resolute-updates [all])
+Conf python3-software-properties (0.120.2 Ubuntu:26.04/resolute-updates [all])
+Conf snapd (2.78+ubuntu26.04 Ubuntu:26.04/resolute-updates [amd64])
+Conf tmux (3.6a-2ubuntu0.3 Ubuntu:26.04/resolute-updates [amd64])

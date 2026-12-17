@@ -1,8 +1,30 @@
 //! Basic diagnostics. Each check yields at most one grouped finding to keep output quiet.
 
-use crate::{Component, ComponentKind, DiskInfo, Finding, PathEntry, Severity};
+use crate::{Component, ComponentKind, DiskInfo, Finding, PathEntry, Severity, wslconf};
 
 const GIB: u64 = 1 << 30;
+
+/// Notice listing the lines of a WSL configuration file that do not match the settings
+/// Microsoft documents. It says only that: Microsoft does not document what WSL does with
+/// such lines.
+pub fn wsl_config(file: wslconf::File, checked: &wslconf::Checked) -> Option<Finding> {
+    if checked.issues.is_empty() {
+        return None;
+    }
+    let mut items = checked.issues.clone();
+    items.push(format!("documented settings: {}", wslconf::DOCS_URL));
+    Some(Finding {
+        id: "wsl.config".into(),
+        severity: Severity::Notice,
+        summary: format!(
+            "{} {} entr(ies) are not in Microsoft's documented WSL settings (as of {}) or have an invalid value",
+            checked.issues.len(),
+            file.label(),
+            wslconf::DOCS_DATE
+        ),
+        items,
+    })
+}
 /// Read-only image filesystems are always full by design.
 const IMAGE_FILESYSTEMS: [&str; 4] = ["squashfs", "iso9660", "udf", "erofs"];
 
@@ -155,6 +177,7 @@ mod tests {
             total_bytes: total_gib * GIB,
             available_bytes: free_gib * GIB,
             removable: false,
+            used_bytes: None,
         }
     }
 
@@ -177,6 +200,32 @@ mod tests {
         assert_eq!(f.items.len(), 2, "{:?}", f.items);
         assert!(f.items[0].starts_with("C:\\: 50.0 GiB free of 1000.0 GiB"));
         assert!(low_disk_space(&disks[1..3]).is_none());
+    }
+
+    #[test]
+    fn wsl_config_finding_lists_issues_and_the_documentation() {
+        use wslconf::{File, check};
+        let checked = check(File::WslConfig, "[wsl2]\nmemry=4GB\nmemory=lots\n");
+        let f = wsl_config(File::WslConfig, &checked).expect("finding");
+        assert_eq!(
+            (f.id.as_str(), f.severity),
+            ("wsl.config", Severity::Notice)
+        );
+        assert_eq!(
+            f.summary,
+            "2 .wslconfig entr(ies) are not in Microsoft's documented WSL settings \
+             (as of 2026-10-16) or have an invalid value"
+        );
+        assert_eq!(
+            f.items,
+            [
+                "[wsl2] memry=4GB: unknown key",
+                "[wsl2] memory=lots: expected a size such as 8GB",
+                "documented settings: https://learn.microsoft.com/windows/wsl/wsl-config",
+            ]
+        );
+        let fine = check(File::WslConf, "[boot]\nsystemd=true\n");
+        assert!(wsl_config(File::WslConf, &fine).is_none());
     }
 
     #[test]
@@ -226,6 +275,7 @@ mod tests {
             package_id: None,
             package_version: None,
             scheme: Some(crate::version::Scheme::Dotted),
+            candidate: None,
         }
     }
 
