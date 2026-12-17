@@ -86,7 +86,7 @@ pacman and flatpak wait for a machine that has them.
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
-| M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner confirms macOS and Linux) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
+| M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner's own tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
 
 ### What Phase 2 can know, per ecosystem
@@ -316,6 +316,10 @@ Owner's answers before M7 (2026-12-17) are in ADR-021 (a failed source with a
 recent answer keeps its label and the failure is shown; a vendor's mark counts
 while OSV does not answer) and ADR-023 (what the Check button covers, what a
 notification is about, the Windows registry key, no macOS bundle in M7).
+
+The owner decided on 2026-12-17 that their own tests come at the end of the work, not per
+milestone ("we are only going to test mac and windows at the end"): M7's confirmation
+by the owner and the owner runs of M8 wait for that.
 
 The owner asked on 2026-12-17 that no test take the focus from their work: runs
 that show a window, a dialog or a notification wait for a time they choose, and
