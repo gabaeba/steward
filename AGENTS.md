@@ -128,7 +128,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - CI (`.github/workflows/ci.yml`) runs only on pushes to `main`, because
   GitHub Actions minutes are limited. It does not run on `development`, feature
   branches or pull requests. To check `development` before promoting, start the
-  workflow manually (`gh workflow run CI --ref development`); this costs minutes.
+  workflow manually (`gh workflow run CI --ref development`); this costs minutes, and works
+  only after the first promotion, because GitHub looks for the workflow on `main`.
 - Release builds are made from `main` only, after CI passes on the promoted
   commit. Never build or publish a release from `development`.
 - Never commit directly to `main`, never force-push `main` or `development`.

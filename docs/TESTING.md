@@ -108,7 +108,7 @@ computers. The measurements behind them are in `PROGRESS.md`.
 |---|---|---|
 | `steward scan --wsl Ubuntu-26.04`: host and distro with every adapter, whole command, median of 5 | 18 s | `budgets` test |
 | Database after 50 scans of each of the two, without online answers | 12 MB | `budgets` test, from the growth of 5 scans |
-| `steward updates` for both, whole command, median of 21 | 250 ms | `budgets` test |
+| `steward updates` for both, whole command, median of 21 | 100 ms | `budgets` test |
 | Store: save, load two and compare scans of 5,000 components, fastest of 5 | 25 ms each | `timing` test |
 | A day's first `steward check` of both | 5 min | by hand |
 | A later check the same day | 60 s | by hand |
@@ -120,10 +120,10 @@ computers. The measurements behind them are in `PROGRESS.md`.
   real (offline, read-only, into a temporary database) and fails when the distro is not
   running; it never starts one. `STEWARD_TEST_DATABASE` is optional: without it `updates`
   judges the new scans, which have no online answers and take a third less time.
-- The time budgets are about twice the median of a quiet run, because other work on the
-  computer slows a scan from 9 s to 15 or 16 s. `updates` is the exception: its budget is
-  far above its median and finds only a large regression. When a budget fails, run it again
-  with nothing else running before looking for a cause.
+- The time budgets leave room for other work on the computer, which slowed a scan from 9 s to
+  15 or 16 s: the scan's is twice its quiet median, the store's and `updates`' about three
+  times, so a smaller slowdown passes. When a budget fails, run it again with nothing else
+  running before looking for a cause.
 - A check's time is mostly waiting: Chocolatey's pace alone is 156 s for 27 packages. No test
   may use the network, so nothing checks those two budgets by itself.
 - `budgets.ps1` opens the window six times, so run it only when nobody uses the computer.
@@ -186,7 +186,8 @@ It exits with 1 on any failure. `-Display` picks another display (default
 focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
 Select) brings it to the front; reading the tree does not (measured 2026-12-17
 with `focus-probe.ps1` outside the repository; GPUI has no activation call on
-that path, so the cause is likely in how Windows handles the call). So after
+that path). The likely cause, not confirmed yet, is UI Automation's own `AutoSetFocus`: on
+by default, it sets the focus before most actions. So after
 every action the script checks the foreground window and stops at once, closing
 steward, when it belongs to steward, unless `-AllowFocus` is given. Run it with
 `-AllowFocus -Dialogs` only when nobody else is using the computer.
@@ -215,8 +216,9 @@ names, hostnames and anything employer-related.
 CI runs only on pushes to `main`, that is, when `development` is promoted for a
 release (see "Branches, CI and releases" in `AGENTS.md`). It does not run on
 `development`, feature branches or pull requests, so the local gates are the only
-check before a promotion unless the workflow is started by hand
-(`gh workflow run CI --ref development`). A breakage found by CI is fixed on
+check before a promotion. Starting the workflow by hand
+(`gh workflow run CI --ref development`) works only once `main` contains the workflow file,
+that is, after the first promotion: GitHub looks for it on the default branch. A breakage found by CI is fixed on
 `development` and promoted again.
 
 `.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on

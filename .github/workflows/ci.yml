@@ -2,7 +2,7 @@ name: CI
 
 # CI runs only when development is promoted to main (Actions minutes are limited).
 # workflow_dispatch allows a manual run on any branch, for example development
-# before a promotion.
+# before a promotion, once main contains this file (GitHub looks for it there).
 on:
   push:
     branches: [main]

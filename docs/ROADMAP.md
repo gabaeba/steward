@@ -87,7 +87,7 @@ pacman and flatpak wait for a machine that has them.
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner's own tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
-| M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
+| M8 | Phase 2 validation (in progress: budgets and their tests done 2026-12-17; the window's re-run, the first macOS build and the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
 
 ### What Phase 2 can know, per ecosystem
 
@@ -226,7 +226,8 @@ Acceptance:
   this PC and recorded; budgets are set from them.
 - A UI Automation script finds and invokes every interactive control by
   name, as the spike's did.
-- The owner confirms it runs on macOS and Linux.
+- The owner confirms it runs on macOS and Linux. (Changed by the owner on 2026-12-17: macOS
+  only, at the end.)
 
 #### M5. Online check and evidence (done 2026-12-17)
 
@@ -310,7 +311,7 @@ grouped system notification, and only when something needs attention
 (configurable).
 
 Acceptance: as M4, plus one notification per check at most, and the owner's
-macOS and Linux confirmation.
+macOS and Linux confirmation (changed by the owner on 2026-12-17: macOS only, at the end).
 
 Owner's answers before M7 (2026-12-17) are in ADR-021 (a failed source with a
 recent answer keeps its label and the failure is shown; a vendor's mark counts
@@ -326,12 +327,26 @@ that show a window, a dialog or a notification wait for a time they choose, and
 the UI Automation script presses no native dialog unless told to and stops when
 steward takes the focus.
 
-#### M8. Phase 2 validation
+#### M8. Phase 2 validation (in progress)
 
 Performance budgets from measured runs (scan with all adapters, check,
 database size, GUI start and idle), `PLATFORM_SUPPORT.md` updated with
-evidence, the owner's macOS and Linux runs recorded, and a release candidate
+evidence, the owner's macOS and Windows runs recorded, and a release candidate
 if the owner wants one (ADR-016).
+
+Changed acceptance criterion: M8 also asked for the owner's run on a native Linux
+installation. The owner dropped it on 2026-12-17 (ADR-025), so the window and its
+notification have not been seen on a native Linux desktop, and the platform matrix says so.
+
+| Part | Status |
+|---|---|
+| Budgets for scan, `updates`, store and database, with opt-in tests that fail above them | done 2026-12-17 |
+| Budgets for a check | done 2026-12-17, numbers only |
+| Budgets for the window (start, idle, memory) | set from M7's runs; the script `budgets.ps1` is written and has not run yet (it opens windows) |
+| Cause of the window script taking the focus | likely cause found, probe ready, not confirmed (ADR-025) |
+| macOS | type-checked; first build waits for the first release's CI or the owner's Mac |
+| Owner's macOS and Windows runs | at the end |
+| Release candidate | only when the owner asks |
 
 ### Not in Phase 2
 

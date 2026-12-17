@@ -46,6 +46,14 @@ Evidence so far (2026-12-16):
   distro; its content was not checked there. macOS: not compiled on this PC
   (GPUI's build script needs Apple's `metal` tool and bundled SQLite a macOS
   C compiler); the owner tests it on their Mac.
+- macOS since M8 (2026-12-17): clippy `-D warnings` passes for the whole workspace, window
+  included, for `aarch64-apple-darwin` and `x86_64-apple-darwin`, inside WSL with stand-in C
+  tools (`TESTING.md`). That is a type-check of the Rust code, not a build, so it raises no
+  level below. Nothing of M1 to M7 has been built or run on macOS: the only CI run is
+  Phase 1's.
+- Native Linux: none of Phase 2 has run there. Level 4 for Linux below rests on WSL2
+  Ubuntu 26.04, and on Phase 1's CI run where a cell says "CI smoke". The owner decided on
+  2026-12-17 that this is enough (ADR-025), so the window is claimed under WSLg only.
 - On each CI runner the CLI smoke test scans the real host twice and asserts
   that `identity`, `resources`, `os` and `tools` report `available`, that an
   OS name was read, and that every command returns valid JSON. It does not
@@ -80,12 +88,12 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `wsl.config` | 4 Real env (`.wslconfig`, 4 settings) | 4 Real env (`/etc/wsl.conf`, 2 settings) | – | – |
 | Scoop, Homebrew, dnf/pacman/flatpak candidates | – (no adapter: not proven offline, M3) | – | – | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
-| Online check (`steward check`): packages | 4 Real env (2026-12-17: npm, crates.io, PyPI, Go proxy, Chocolatey, OSV and GitHub answered; 304 from all that send validators) | 4 Real env (checked from Windows: 695 packages, dpkg through OSV's Ubuntu data) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only: a real check, and one with no network at all ("insufficient information" for every item) | 1 Implemented (never built there: `aws-lc-sys` needs a C compiler for macOS) |
+| Online check (`steward check`): packages | 4 Real env (2026-12-17: npm, crates.io, PyPI, Go proxy, Chocolatey, OSV and GitHub answered; 304 from all that send validators) | 4 Real env (checked from Windows: 695 packages, dpkg through OSV's Ubuntu data) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only: a real check, and one with no network at all ("insufficient information" for every item) | 1 Implemented (type-checked in M8, never built there: `aws-lc-sys` needs a C compiler for macOS) |
 | Online check: runtimes and support dates | 4 Real env (Node.js, Go, Python, Rust, .NET, Oracle Java 8, Windows 11 Pro) | 4 Real env (Node.js under nvm, rustup toolchains, Ubuntu 26.04; the distribution's own Go and Python left out) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only; other distributions 3 Fixtures (their names and lines on endoflife.date checked, no scan) | 3 Fixtures (macOS release line only) |
 | `steward updates`, `steward explain` | 4 Real env (2026-12-17: 48 components of this PC) | 4 Real env (judged from Windows: 701 components) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only | 3 Fixtures (macOS release line only) |
 | Failed attempts of sources (schema v8) | 4 Real env as migration only (a real v7 database opened as v8; no real source failed yet) | same | 3 Fixtures | 3 Fixtures |
-| Window: Updates page, evidence panel, Check online up to Cancel | 4 Real env (2026-12-17: UI Automation on a copy of a real database, after a scan and with none) | – | 4 Real env, under WSLg only (window opened, Overview read from a capture) | 1 Implemented |
-| Window: Send this list, Stop check, notification | 4 Real env (2026-12-17: one real check to its end, one stopped; one notification counted, replaced by the next) | – | 2 Compiled; WSLg has no notification service, so notify-rust was not tried | 1 Implemented; no notification without an app bundle |
+| Window: Updates page, evidence panel, Check online up to Cancel | 4 Real env (2026-12-17: UI Automation on a copy of a real database, after a scan and with none) | – | 4 Real env, under WSLg only (window opened, Overview read from a capture) | 1 Implemented (type-checked in M8) |
+| Window: Send this list, Stop check, notification | 4 Real env (2026-12-17: one real check to its end, one stopped; one notification counted, replaced by the next) | – | 2 Compiled; WSLg has no notification service, so notify-rust was not tried | 1 Implemented (type-checked in M8); no notification without an app bundle |
 | Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1; v7 of a real v6 one, M6) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
 | Version comparison (`core::version`) | 3 Fixtures (pure code, no OS dependency; checked against dpkg, Python `packaging` and npm `semver` on Ubuntu 26.04) | same | same | same |
 

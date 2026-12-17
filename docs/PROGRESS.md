@@ -690,6 +690,67 @@ single call site, the pure functions' tests and the real runs above (one notific
 after one check, still one after the next); every action through UI Automation brings
 the window to the front, so the script runs only while nobody uses the computer.
 
+## Phase 2, M8: validation (2026-12-17, in progress)
+
+`cargo update` at the start took kurbo 0.13.2, zbus and zbus_macros 6.7.0. Kept back:
+read-fonts 0.47 and skrifa 0.50, and the resolver's proposal to move four crates to
+`windows-sys` 0.52, which would have put a second version into the Windows build.
+
+The owner answered four questions first (ADR-025): budgets in the docs with opt-in tests, one
+CI run for macOS, no native Linux run, and a probe of the focus problem when they are away.
+They then chose 100 ms over 250 ms for `steward updates`.
+
+Measured, computer reserved, release build. During the 4 min 48 s other programs used 18 %
+of the CPU on average, part of it WSL working for the scans themselves; no other chat ran a
+command.
+
+| What | Runs | Result | Budget |
+|---|---|---|---|
+| Scan of the host and Ubuntu-26.04, whole command | 15 | median 8.9 s, 8.8 to 9.0 s | 18 s |
+| `steward updates`, both, 749 components, with stored answers | 21 | median 29 ms, 28 to 35 ms | 100 ms |
+| Store: save, save the next, load both, compare (5,000 components) | 5 | 7.7, 7.8, 11.1 and 7.8 ms at best; slowest 12.0 ms | 25 ms each |
+| Later check the same day, 34 requests | 2 | 41.4 and 41.2 s | 60 s |
+| `environments`, `inventory`, `changes`, `health`, through `cmd` | 20 each | medians 24 to 27 ms | none |
+| `explain node` and `check --dry-run`, both, through `cmd` | 20 each | median 42 ms | none |
+
+Not measured again, because the code did not change since: a day's first check (225.9 s in
+M5b, 220.9 s in M7; budget 5 min) and the window (M7; budgets 1.5 s, 2 % and 100 MiB).
+
+Database, 52 real scans of each environment with 50 kept: 221,184 bytes after one scan of
+each, 1,691,648 after 10, 8,298,496 after 50. The answers of a full check add about
+590 KB. Budget 12 MB without answers.
+
+The same scan while the computer was in use, not reserved, 52 runs: 48 within 8.5 to 9.5 s
+and 4 in a row at 15.2 to 15.8 s, slower in nearly every adapter. A later run of 5 was at
+14.9 to 16.3 s, and `updates` then had a median of 66 ms. All budgets held in that state.
+
+Slowest parts of a scan (medians of the 15 reserved runs): `candidates.apt` 1.5 s,
+`origins.apt` 1.3 s, the tool probes and `packages.choco` 1.0 s each, `packages.npm` 0.8 s.
+M2's provisional 2.1 to 2.3 s for npm on the host came from a busy computer.
+
+Tested:
+
+- Gates: Windows 226 tests passed, 3 ignored, `cargo deny` clean; Ubuntu-26.04 226 passed,
+  1 ignored; the aarch64 cross build passes.
+- Each budget broken on purpose, one at a time (20 ms more in save, load and compare, 12 s
+  in a scan, 60 KB more per stored scan, 250 ms in `updates`): its test failed each time. The
+  250 ms run was against the first limit of 250 ms; the limit is now lower.
+- macOS: the whole workspace passes clippy for both Mac targets inside WSL with stand-in C
+  tools. The first check of M4 to M7's code for macOS. Not a build.
+- `crates/steward-gui/tests/budgets.ps1` parses and has not run: it opens windows.
+
+Found on the way:
+
+- No CI run can be started by hand: GitHub looks for the workflow on the default branch, and
+  `main` has been that since 2026-12-17 without the file. The run the owner approved did not
+  start, and they chose to wait. `AGENTS.md` and `TESTING.md` had promised that command.
+- The likely cause of the window script taking the focus: UI Automation's `AutoSetFocus`,
+  which is on by default (documented by Microsoft, and read as 1 on this PC). Not confirmed
+  with the window yet.
+- `steward` is 9.4 MiB built alone and 10.0 MiB built together with the window, from the same
+  code, because Cargo then merges the features of shared crates. The 0.6 MiB that M7 shows as
+  growth since M6 can be this alone.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

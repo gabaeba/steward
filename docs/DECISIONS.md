@@ -181,7 +181,7 @@ Release builds come from `main` after CI passes.
 Tradeoff: a cross-platform break (macOS or Linux only) is found after the
 promotion rather than before it. It is fixed on `development` and promoted again;
 a manual CI run on `development` before promoting avoids that at the cost of one
-extra run.
+extra run. It is possible only after the first promotion (ADR-025).
 
 The integration branch was named `develop` until 2026-12-17, when the owner
 renamed it `development` (on GitHub with its history). The same day the
@@ -695,12 +695,17 @@ Status: accepted by the owner on 2026-12-17, before M8.
   They never run in CI, whose computers are other ones. The window has a script of its own.
   The online check's budgets are numbers in the docs only, because no test uses the network.
 - The database budget counts bytes after 50 scans worked out from the growth of 5. 50 real
-  scans of the host and Ubuntu-26.04 gave 8,298,496 bytes; the test worked out 8,458,240.
-- macOS: one CI run started by hand on `development`, at most $2.43 (every job at its time
-  limit). Another run needs the owner's yes again. The owner's Mac comes at the end.
-- Linux: no run on a native installation is asked for. WSL2 (Ubuntu-26.04) and CI's Linux
-  job are the evidence, and `PLATFORM_SUPPORT.md` says so wherever it counts: the window
-  stays "under WSLg", and its notification on Linux stays at level 2.
+  scans of the host and Ubuntu-26.04 gave 8,298,496 bytes; the test worked out 8,289,475 and
+  8,458,240 in two runs.
+- macOS: the owner approved one CI run started by hand on `development`, but GitHub starts a
+  workflow by hand only when its file is on the default branch, and `main` has been that
+  since 2026-12-17 without the file. Asked again, the owner chose to wait for the first
+  release or their Mac rather than switch the default branch or push a temporary one. Until
+  then macOS is type-checked only (`TESTING.md`, "macOS type-check from Windows").
+- Linux: the owner dropped their run on a native installation, which M4, M7 and M8 asked
+  for. The evidence is WSL2 (Ubuntu-26.04) and, once it runs again, CI's Linux job, and
+  `PLATFORM_SUPPORT.md` says so wherever it counts: the window was seen only under WSLg, and
+  its notification on Linux stays at level 2.
 - The window's UI Automation script brings steward to the front. The likely cause is
   UI Automation's own `AutoSetFocus`, on by default, which sets the focus before most actions
   (Microsoft's documentation of `IUIAutomation2`). A probe that turns it off is ready and

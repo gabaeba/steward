@@ -349,5 +349,5 @@ fn budgets_of_real_scans_and_updates() {
 
     assert!(scan_ms <= 18_000, "a scan took {scan_ms} ms");
     assert!(full <= 12_000_000, "50 scans of each take {full} bytes");
-    assert!(updates_ms <= 250, "updates took {updates_ms} ms");
+    assert!(updates_ms <= 100, "updates took {updates_ms} ms");
 }
