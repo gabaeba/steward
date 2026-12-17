@@ -36,7 +36,9 @@ sudo xcode-select --switch /Applications/Xcode.app/Contents/Developer
 sudo xcodebuild -license accept
 ```
 
-If `metal` is still missing, Xcode 26 may need its Metal toolchain component:
+If `metal` is still missing, recent Xcode versions may ship the Metal
+toolchain as a separate download. This command is not in the GPUI docs and
+was not verified here; check `xcodebuild -help` first:
 
 ```bash
 xcodebuild -downloadComponent MetalToolchain

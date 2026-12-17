@@ -48,8 +48,8 @@ nothing it does not have to, and keep what it learns local.
 
 ## Network access (Phase 2)
 
-Status: design, agreed before any fetch code is written. Phase 1 has no
-network code. Sections marked (owner) wait for the owner's decision.
+Status: proposed with the Phase 2 plan (ADR-019, ADR-022). It must be
+approved before any fetch code is written. Phase 1 has no network code. Sections marked (owner) wait for the owner's decision.
 
 ### When steward goes online
 
@@ -64,8 +64,8 @@ network code. Sections marked (owner) wait for the owner's decision.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
-  `snap refresh --list`) are not run by `scan`. Whether a check may run one
-  of them is decided per manager in an ADR.
+  `snap refresh --list`) are not run by a scan or a check (ADR-019). winget
+  is the one open case (decision 5 of the Phase 2 plan).
 
 ### What is sent
 

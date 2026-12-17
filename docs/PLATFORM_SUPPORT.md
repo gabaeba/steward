@@ -58,6 +58,12 @@ No capability is at level 5 yet.
 
 ## Known behavior
 
+- Tools are searched on the PATH of the process that runs steward, so results
+  depend on the shell. Seen on 2026-12-16: from PowerShell a host scan finds
+  17 tools and one tool installed twice (`go`); from Git Bash, which adds
+  `~/bin`, `/mingw64/bin` and `/usr/local/bin`, it finds 18 tools, two more
+  missing PATH entries, and `git` twice (Git for Windows' `cmd\git.exe`
+  launcher and `mingw64\bin\git.exe`, one install).
 - `wsl.exe --list --verbose` can take 10 s or more, and sometimes exceeds the
   15 s probe timeout, while WSL compacts a distro's virtual disk (state
   `Compacting`). The `wsl.distros` capability then reports `failed` and

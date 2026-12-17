@@ -53,7 +53,7 @@ host runs are the owner's; until then those platforms stay at the levels
 | 1 | What "a v1" means (ADR-016): first release numbered 0.x, or 1.0.0 | first release | 0.x |
 | 2 | Start Phase 2 code while the aarch64 cross-build fix is unverified (brief section 22 gates Phase 2 on a validated Phase 1), run one manual CI on `develop`, or let me install Rust and the arm64 cross compiler in Ubuntu-26.04 to check it locally | M1 | wait |
 | 3 | Online checks send package names and versions to each ecosystem's source, or download whole advisory databases (no disclosure, 100 MB to 1 GB each) | M5 | per-item queries, after a dry run |
-| 4 | Accept GPUI's two MPL-2.0 dependencies (`dwrote`, Windows text; `cbindgen`, build tool) as `deny.toml` exceptions | M4 | do not add GPUI |
+| 4 | Accept `deny.toml` exceptions for GPUI's two MPL-2.0 crates. Neither is linked into steward: `cbindgen` runs only when building on a Mac, and `dwrote` is not compiled for any steward target (ADR-012) | M4 | do not add GPUI |
 | 5 | winget latest versions: may a check run `winget` itself (it refreshes its own source cache and writes logs)? Asked with measurements in M3 | M3 | no |
 | 6 | GitHub API stays anonymous (60 requests per hour) | M5 | anonymous |
 
@@ -61,7 +61,7 @@ host runs are the owner's; until then those platforms stay at the levels
 
 | # | Milestone | Main output | ADR |
 |---|---|---|---|
-| M1 | Versions and package identity | version schemes, schema v2, git double-count fix | ADR-020 |
+| M1 | Versions and package identity | version schemes, schema v2 | ADR-020 |
 | M2 | Language package adapters | npm, pnpm, cargo, pipx, uv, pip user, Go binaries, rustup | ADR-019 |
 | M3 | OS package adapters, expanded WSL | Chocolatey, Scoop, winget, Homebrew, apt/dnf/pacman/flatpak candidates, `.wslconfig` | ADR-019 |
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
@@ -69,6 +69,33 @@ host runs are the owner's; until then those platforms stay at the levels
 | M6 | Classification and explanations | seven labels, stabilization periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
+
+### What Phase 2 can know, per ecosystem
+
+What the planned free sources cover. "none" means no source in Phase 2.
+
+| Found as | Latest version | Advisories | Release notes | End of life |
+|---|---|---|---|---|
+| npm and pnpm globals | npm registry | OSV (npm) | GitHub releases, when the package's `repository` is on GitHub | none |
+| cargo install | crates.io sparse index | OSV (crates.io) | none: the sparse index has no repository URL | none |
+| pipx, uv tools, pip user | PyPI JSON | OSV (PyPI) | GitHub releases, when `project_urls` points to GitHub | none |
+| Go binaries | Go module proxy | OSV (Go) | GitHub releases for `github.com/...` modules | none |
+| dpkg and apt (Linux, WSL) | apt metadata on disk, dated (M3) | OSV (Debian, Ubuntu) | none | endoflife.date, for the distro release |
+| rpm, pacman, flatpak, snap | metadata on disk where it is offline; snap none | OSV where it covers the distro, otherwise none | none | endoflife.date, for the distro release |
+| Homebrew | Homebrew JSON API, and `brew outdated` on disk | none | GitHub releases, when the formula's source is on GitHub | none |
+| Chocolatey | Chocolatey community feed | none | none | none |
+| Scoop | none | none | none | none |
+| winget and Windows apps | decision 5, otherwise none | none | none | endoflife.date, for products it lists |
+| macOS app bundles | none | none | none | endoflife.date, for products it lists |
+| Runtimes on PATH | Node.js release index, Go release list, endoflife.date for Python, Java, .NET and Rust | Node.js index security flag, OSV for the Go standard library, none for the rest | GitHub releases for Node.js and Go | endoflife.date |
+
+A GitHub repository is used only when the registry's own metadata names it;
+steward never guesses one from a package name.
+
+Under ADR-021 rule 4, an item with no advisory source gets "Insufficient
+information" at best. In Phase 2 that covers most Windows and macOS apps and
+all Homebrew, Chocolatey and Scoop packages. That is the honest answer; winget
+(decision 5) is the largest gap.
 
 The GUI shell (M4) comes before the network work so the owner can run it on
 macOS and Linux while M5 and M6 are built, and before any recommendation
@@ -86,8 +113,6 @@ Scope:
   Different or unknown schemes compare as "incomparable", never guessed.
 - `Component` gains ecosystem, package id and version scheme. Store schema
   v2 with a migration from v1.
-- Fix: Git for Windows reported as installed twice (`cmd\git.exe` launches
-  `mingw64\bin\git.exe`).
 
 Acceptance:
 
@@ -95,7 +120,6 @@ Acceptance:
   documentation, and every pair in each ordered list compares consistently.
 - A v1 database fixture migrates to v2 with its scans intact; an older
   binary still refuses the v2 file.
-- A real scan on this PC lists `git` once.
 
 #### M2. Language package adapters
 
@@ -112,6 +136,11 @@ Scope, on Windows, macOS, Linux and inside WSL, offline only:
 
 Acceptance:
 
+- Before an adapter is written, its command is run on a real machine and
+  shown to work without the network: the same output under `unshare -rn`
+  on Linux and in WSL; on Windows, no connection from the probe's process
+  tree while it runs, plus the tool's documented behavior. A command that
+  fails this check is not used in a scan.
 - Fixtures recorded on this PC and in Ubuntu-26.04 for every manager
   present here, synthesized for the rest, listed in the fixtures README.
 - Missing manager reports `unavailable`; garbage output reports `failed`;
@@ -140,6 +169,7 @@ Scope:
 
 Acceptance:
 
+- The no-network check from M2 for every command.
 - Fixtures as in M2; real runs here for Chocolatey, winget and apt in WSL;
   Homebrew fixtures recorded on the owner's Mac.
 - `.wslconfig` tests cover valid, unknown and invalid entries and a missing
@@ -179,7 +209,8 @@ Scope:
 - Free sources, no account: endoflife.date (one full download, revalidated
   by ETag), OSV.dev (advisories for crates.io, npm, PyPI, Go, Debian,
   Ubuntu), the crates.io sparse index, npm registry dist-tags, PyPI JSON,
-  Go module proxy, Homebrew formula and cask JSON, Chocolatey's feed
+  Go module proxy and Go release list, the Node.js release index (it flags
+  security releases), Homebrew formula and cask JSON, Chocolatey's feed
   (at most 10 requests per minute), GitHub releases for release notes (at
   most 30 per check).
 - Evidence store: kind (observed fact, vendor claim, community report,

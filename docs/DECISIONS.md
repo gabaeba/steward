@@ -84,10 +84,11 @@ CI OS.
 
 ## ADR-012: GUI toolkit (Phase 2)
 
-Status: accepted for Windows; macOS and Linux pending the owner's runs.
+Status: proposed. The Windows spike passed; macOS and Linux wait for the
+owner's runs, and adding GPUI waits for decision 4 of the Phase 2 plan.
 
 GPUI 0.3.0 (crates.io, 2026-12-09, Apache-2.0, pre-1.0, no MSRV promise: it
-tracks the latest stable Rust) is the GUI toolkit, pinned with `=`. The
+tracks the latest stable Rust) is the proposed GUI toolkit, pinned with `=`. The
 spike in `spikes/gpui-window/` (outside the workspace) opens one window with
 text and an accessible button.
 
@@ -100,12 +101,17 @@ Measured on 2026-12-16, Windows 11 Pro 26H2, i7-12700K, RTX 3080, rustc
 | Packages in the spike's `Cargo.lock` (all targets) | 641 |
 | Executable size | 12.2 MiB |
 | Process start to window handle | 0.73 s |
-| Idle with the window open, 30 s | 406 ms CPU (about 1.4 % of one core), 51.5 MiB working set, 47 threads |
+| Idle with the window open, untouched, on the second display, 30 s | 328 ms CPU (about 1.1 % of one core), 51.1 MiB working set |
 | Renders text and a styled button | yes (screenshot, not committed) |
-| Input | button clicks counted |
-| Accessibility | Windows UI Automation finds the button as a focusable `Button` named "Count clicks" and invokes it (AccessKit) |
+| Accessibility and input | Windows UI Automation finds the button as a focusable `Button` named "Count clicks"; two invokes take the counter from 0 to 2 (AccessKit). Mouse input was not scripted. |
 | Close window | process exits with code 0 |
-| `cargo deny` (repo `deny.toml`) | sources and bans pass; licenses fail only on two MPL-2.0 crates, `dwrote` and `cbindgen` |
+| `cargo deny` (repo `deny.toml`) | advisories, sources and bans pass; licenses fail only on two MPL-2.0 crates (below) |
+
+The two MPL-2.0 crates are not linked into a steward binary. `cbindgen` is a
+build tool that runs only when building on a macOS host. `dwrote` is a
+Windows dependency of `zed-font-kit`, which GPUI uses only on Linux, so it is
+not compiled for any steward target; cargo-deny reports it because it merges
+the graphs of all five targets. Both still need `deny.toml` exceptions.
 
 GPUI documents AccessKit accessibility (UI Automation, macOS accessibility,
 AT-SPI) and has a system-notification API. It has no tray or menu-bar icon
@@ -178,8 +184,10 @@ runs the owner approves one at a time.
 
 - `cargo deny check` runs locally as the fifth gate and in CI (all checks,
   not only advisories). `deny.toml` (cargo-deny 0.22) sets:
-  - advisories: RustSec vulnerabilities, unsound and unmaintained crates
-    fail; an ignore needs an id, a reason and a revisit date;
+  - advisories: RustSec vulnerabilities fail; unsound crates fail anywhere
+    in the tree; unmaintained crates fail when steward depends on them
+    directly; yanked crates warn; an ignore needs an id, a reason and a
+    revisit date;
   - licenses: a permissive allow list; any other license needs the owner's
     approval and a per-crate exception (today: `option-ext`, MPL-2.0,
     through `directories`);
@@ -222,8 +230,8 @@ steward learns "latest version" in two separate ways:
    HTTPS requests to documented public APIs, under the rules in
    `SECURITY.md` "Network access".
 
-steward does not run package-manager commands that refresh their own
-indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
+Neither a scan nor a check runs package-manager commands that refresh their
+own indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
 `snap refresh --list`), because they write the manager's state and give
 steward no control over rate limits, caching or what is disclosed. winget is
 the open case: no documented public API answers "latest version of a winget
@@ -267,7 +275,7 @@ interpreted. Rules, first match wins:
 | 1 | An advisory covers the installed version and a candidate fixes it | Security update recommended (no stabilization wait) |
 | 2 | The installed release line is past end of life and no newer version exists in that line | Manual migration required |
 | 3 | The candidate is yanked, deprecated or withdrawn by its source | Skip this release (and point to the newest good version, if any) |
-| 4 | The advisory source or the release-date source did not answer, or versions are incomparable | Insufficient information |
+| 4 | No advisory source covers the ecosystem, the advisory or release-date source did not answer, or the versions are incomparable | Insufficient information |
 | 5 | The candidate is younger than the stabilization period (7 days, or 30 for a major runtime release) | Wait for further validation |
 | 6 | The candidate is a new major version (0.x minor counts as major) | Update with caution |
 | 7 | Otherwise | Safe to update, stating that no reports found is not proof of none |
@@ -282,7 +290,8 @@ Status: proposed (Phase 2, M5).
 
 Sources are free, need no account, and are used through documented APIs:
 endoflife.date, OSV.dev, the crates.io sparse index, the npm registry, PyPI's
-JSON API, the Go module proxy, Homebrew's formula and cask JSON, Chocolatey's
+JSON API, the Go module proxy and Go release list, the Node.js release index
+(`nodejs.org/dist/index.json`, which flags security releases), Homebrew's formula and cask JSON, Chocolatey's
 community feed and GitHub releases (anonymous, at most 30 requests per
 check). Budgets and caching are in `SECURITY.md`. The HTTP client crate is
 chosen in M5 by the number of crates it adds and the binary size, with

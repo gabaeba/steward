@@ -39,9 +39,13 @@ GPUI spike (`spikes/gpui-window/`, ADR-012), Windows 11 Pro 26H2, rustc
 | Packages in the spike lockfile | 641 |
 | Executable | 12.2 MiB |
 | Start to window handle | 0.73 s |
-| Idle, window open, 30 s | 406 ms CPU, 51.5 MiB working set, 47 threads |
-| UI Automation invoke of the button | found as `Button` "Count clicks", counter went 7 → 9 |
+| Idle, window open, untouched, second display, 30 s | 328 ms CPU, 51.1 MiB working set |
+| UI Automation invoke of the button | found as `Button` "Count clicks", two invokes: counter 0 → 2 |
 | Close | exit code 0 |
+
+An earlier run on the primary display measured 406 ms over 30 s, but the
+window had taken focus and received clicks that were not scripted, so it is
+not used.
 
 macOS and Linux runs are the owner's (steps in the spike README).
 
@@ -54,10 +58,6 @@ Also done before Phase 2 code:
 - Phase 2 milestone plan in `ROADMAP.md`, proposed ADR-019 to ADR-023, and
   the network design in `SECURITY.md`. Waiting for the owner's approval and
   the decisions listed in the plan; no Phase 2 code yet.
-
-Phase 1 issue seen in a fresh scan: `git` is reported as installed twice on
-Windows, but `C:\Program Files\Git\cmd\git.exe` is Git for Windows' launcher
-for `mingw64\bin\git.exe`, the same install. Fix planned in Phase 2, M1.
 
 ## Local validation on the development PC
 

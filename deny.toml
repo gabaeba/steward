@@ -12,8 +12,12 @@ targets = [
 ]
 
 [advisories]
-# Vulnerabilities, unsound and unmaintained crates fail; yanked crates warn.
+# Vulnerabilities always fail. Unsound crates fail anywhere in the tree;
+# unmaintained ones fail when steward depends on them directly. Yanked warn.
 # An ignore entry needs an id, a reason and a date to revisit.
+unmaintained = "workspace"
+unsound = "all"
+yanked = "warn"
 ignore = []
 
 [licenses]
