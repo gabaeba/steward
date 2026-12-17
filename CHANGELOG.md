@@ -72,12 +72,13 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   all data). Keyboard and screen-reader accessible; light and dark themes.
   Flags `--db`, `--config`, `--display N` and `--no-activate`. It never uses
   the network.
-- `steward check [--dry-run] [--refresh] [--env ...]`, the first command that
+- `steward check [--dry-run] [--refresh] [--yes] [--env ...]`, the first command that
   uses the network: it asks the npm registry, the crates.io index, PyPI, the
   Go module proxy and OSV.dev about the packages of the latest scan and
   reports newer versions with their release dates, security advisories, and
   which advisories a newer version fixes. It prints every host, name and
-  version it sends before the first request; `--dry-run` stops there.
+  version it sends and asks before the first request; `--dry-run` stops there,
+  and `--yes` sends without asking, as scripts need.
 - Answers of online checks are stored with their source, time and content
   hash, reused for an hour, revalidated afterwards, and included in `steward
   data export` under `"evidence"`.

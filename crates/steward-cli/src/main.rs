@@ -1,6 +1,6 @@
 //! `steward`: read-only workstation discovery with local history.
 
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -85,7 +85,7 @@ enum Command {
     /// Ask public registries and OSV.dev about newer versions and security advisories.
     ///
     /// The only command that uses the network. It first prints every host it contacts and every
-    /// package name and version it sends.
+    /// package name and version it sends, then asks whether to send it.
     Check {
         /// Environment (repeatable; default: the one steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
@@ -96,6 +96,9 @@ enum Command {
         /// Ask again even when the stored answers are still fresh.
         #[arg(long)]
         refresh: bool,
+        /// Send the list without asking first. Needed where there is no terminal to ask on.
+        #[arg(long)]
+        yes: bool,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
@@ -218,9 +221,10 @@ fn main() -> Result<()> {
             env,
             dry_run,
             refresh,
+            yes,
         } => {
             let opts = CheckOptions::from_settings(&Settings::load(&config()?)?, refresh);
-            check(&db, env, &opts, dry_run, cli.json)
+            check(&db, env, &opts, dry_run, yes, cli.json)
         }
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
@@ -334,6 +338,7 @@ fn check(
     mut envs: Vec<String>,
     opts: &CheckOptions,
     dry_run: bool,
+    yes: bool,
     json: bool,
 ) -> Result<()> {
     if envs.is_empty() {
@@ -352,10 +357,31 @@ fn check(
     } else {
         print!("{disclosure}");
     }
+    if !yes && plan.disclosures.iter().any(|d| d.contacted) {
+        if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
+            bail!("nothing was sent: there is no terminal to ask on; pass --yes to send this list");
+        }
+        if !confirmed(&mut std::io::stdin().lock(), &mut std::io::stderr())? {
+            output::print_dry_run(&plan, "", json);
+            return Ok(());
+        }
+    }
     let https = Https::new().map_err(anyhow::Error::msg)?;
     let report = steward_app::check::run(&mut store, &plan, opts, &https)?;
     output::print_check(&plan, &report, json);
     Ok(())
+}
+
+/// Asks whether to send the list just printed. Only a clear yes counts.
+fn confirmed(input: &mut impl BufRead, out: &mut impl Write) -> std::io::Result<bool> {
+    write!(out, "Send this? [y/N] ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(
+        answer.trim().to_ascii_lowercase().as_str(),
+        "y" | "yes"
+    ))
 }
 
 fn capabilities(db: &Path, selector: &str, json: bool) -> Result<()> {
@@ -416,4 +442,24 @@ fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_clear_yes_sends_the_list() {
+        for (typed, want) in [
+            ("y\n", true),
+            ("YES\r\n", true),
+            ("\n", false),
+            ("", false),
+            ("n\n", false),
+            ("yes please\n", false),
+        ] {
+            let sent = confirmed(&mut typed.as_bytes(), &mut Vec::new());
+            assert_eq!(sent.ok(), Some(want), "{typed:?}");
+        }
+    }
 }

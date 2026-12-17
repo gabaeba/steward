@@ -70,10 +70,11 @@ the rest of ADR-022's list.
   Check button in the GUI. Never during `scan`, never at startup, never in
   the background. Scheduled checks are Phase 5 and will be opt-in.
 - `steward check --dry-run` prints every host it would contact and what it
-  would send, and contacts nothing. `steward check` prints the same list before
-  its first request, and sends no name and contacts no host that is not in it
+  would send, and contacts nothing. `steward check` prints the same list, asks
+  on the terminal whether to send it, and sends no name and contacts no host that is not in it
   (tested: every request of simulated checks is compared with the list, also
-  when part of the answers is already stored).
+  when part of the answers is already stored). Without a terminal to ask on it sends
+  nothing unless `--yes` is passed (owner, 2026-12-17).
 - With no network, or a source down, the check reports that source as
   unavailable. Its items become "Insufficient information", never "Safe to
   update".
@@ -125,7 +126,8 @@ the rest of ADR-022's list.
 - Timeouts: 10 s to connect, 30 s per request, 120 s for npm. Response bodies
   are capped per source after decompression: 8 MiB, 32 MiB for PyPI and 64 MiB
   for npm, whose full package documents are the only ones with release dates
-  (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI).
+  (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI). The
+  owner approved these limits, and no revocation check, on 2026-12-17.
   Reading stops at the cap and the answer is not used.
 
 ### Caching and rate limits

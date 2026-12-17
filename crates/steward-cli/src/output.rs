@@ -569,7 +569,7 @@ pub fn print_dry_run(plan: &Plan, disclosure: &str, json: bool) {
         return;
     }
     print!("{disclosure}");
-    println!("Dry run: nothing was sent.");
+    println!("Nothing was sent.");
 }
 
 pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {

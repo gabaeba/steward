@@ -98,7 +98,8 @@ only when you start it.
 
 ```sh
 ./target/release/steward check --dry-run                  # list every host, name and version; contact nothing
-./target/release/steward check                            # print the same list, then ask
+./target/release/steward check                            # print the same list and ask before sending it
+./target/release/steward check --yes                      # send it without asking (scripts, --json without a terminal)
 ./target/release/steward check --env host --env wsl:Ubuntu-24.04
 ./target/release/steward check --refresh                  # ask again before the stored answers expire
 ```

@@ -8,18 +8,21 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Runs steward with `db` and `config.json` next to it.
-fn steward(db: &Path, args: &[&str]) -> (bool, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_steward"))
-        .arg("--db")
+/// steward with `db` and `config.json` next to it.
+fn command(db: &Path, args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_steward"));
+    c.arg("--db")
         .arg(db)
         .arg("--config")
         .arg(config(db))
         .args(args)
         .env_remove("STEWARD_DB")
-        .env_remove("STEWARD_CONFIG")
-        .output()
-        .expect("run steward");
+        .env_remove("STEWARD_CONFIG");
+    c
+}
+
+fn steward(db: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = command(db, args).output().expect("run steward");
     (
         out.status.success(),
         String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -100,6 +103,30 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(dry["dry_run"], true);
     assert_eq!(dry["environments"][0]["environment"], local.as_str());
     assert!(dry["hosts"].is_array() && dry["not_asked"].is_array());
+    // Without a terminal nothing is sent unless --yes says so. An empty certificate file makes
+    // the HTTPS client fail before any connection, should that ever break.
+    let hosts = dry["hosts"].as_array().unwrap();
+    if hosts.iter().any(|h| h["contacted"] == true) {
+        let no_certs = dir.path().join("no-certificates.pem");
+        std::fs::write(&no_certs, "").unwrap();
+        for (args, why) in [
+            (&["check"][..], "--yes"),
+            (&["check", "--json"], "--yes"),
+            (&["check", "--yes"], "no trusted root certificates"),
+        ] {
+            let out = command(&db, args)
+                .env("SSL_CERT_FILE", &no_certs)
+                .env_remove("SSL_CERT_DIR")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                !out.status.success() && stderr.contains(why),
+                "{args:?}: {stderr}"
+            );
+        }
+    }
 
     let path = json(&db, &["data", "path", "--json"]);
     assert_eq!(path["exists"], true);

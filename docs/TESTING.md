@@ -35,7 +35,7 @@ cargo test --workspace --locked
 | The real client refuses plain HTTP before connecting | `steward-online/src/http.rs` | unit |
 | The whole check: every request of a run compared with the dry run's list, private and excluded names never sent, newer versions and fixed advisories, apt candidates with an unknown source version, a distribution release OSV does not cover, scans from before origins were known, excluded names however they are spelled, part of the answers stored or expiring during the check, fresh answers not asked again, expired ones revalidated with `If-None-Match` and kept on 304, `--refresh`, no network (also with expired answers stored), advisory pages combined or the list refused, disabled sources, a package the registry does not have | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
 | Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding | `steward-gui/src/model.rs` | unit, temp SQLite |
-| Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
+| Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `check` without a terminal refused unless `--yes`, `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
 On Windows: 164 tests pass and 2 are ignored (opt-in), measured 2026-12-17
 after M5a. On Linux and macOS the PATH-walk test is Windows-only, the
@@ -126,8 +126,8 @@ No test touches the network. Answers come from
 `crates/steward-online/tests/fixtures/`, recorded from the real sources on
 2026-12-17 and trimmed; its README says how. To check the real thing, run it by
 hand: `steward check --dry-run`, then `steward check`, then `steward check
---refresh`, whose registry answers should be counted as "unchanged (304)".
-Without a network: `unshare -rn steward check` in Linux or WSL.
+--refresh` (with `--yes` in a script), whose registry answers should be counted as "unchanged (304)".
+Without a network: `unshare -rn steward check --yes` in Linux or WSL.
 
 ## Fixtures
 

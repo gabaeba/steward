@@ -469,6 +469,11 @@ Decided while building M5 (2026-12-17):
   did not come from the public registry, as cargo's already did, and
   `check.exclude` covers what managers do not say.
 
+Owner's answers on 2026-12-17, after the first part of M5: a check asks on the
+terminal before it sends the list it printed, and without a terminal it needs
+`--yes`; `aws-lc-rs` stays; the limits looser than the plan's are approved
+(64 MiB and 120 s for npm, 32 MiB for PyPI, no certificate revocation check).
+
 ## ADR-023: GUI crates
 
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4.
