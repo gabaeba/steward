@@ -10,12 +10,12 @@ facts, vendor claims, community reports, inferences and hypotheses.
 Full requirements per phase: [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md), section 20
 for the phase list and sections 5 to 19 for what each feature must do.
 
-## Phase 1: Foundation (in progress)
+## Phase 1: Foundation (done on `develop`, not released)
 
 | Milestone | Status |
 |---|---|
 | Repository, Cargo workspace, four crates | done |
-| CI workflow (Linux, Windows, macOS; cross-compile; advisories) | first run passed except the aarch64 Linux cross build; fix not yet re-run |
+| CI workflow (Linux, Windows, macOS; cross-compile; advisories) | first run passed except the aarch64 Linux cross build; fix not yet re-run (no CI until the first release, ADR-016) |
 | Docs (README, AGENTS, architecture, security, decisions, testing, platform support, progress) | done |
 | Platform abstraction (`Exec`, host and WSL runners, fixture runner) | done |
 | Machine and environment identity | done |
@@ -34,12 +34,215 @@ Not in Phase 1: package listing for winget, scoop, choco, brew, npm-global
 and cargo-install; services, drivers, startup items; MSIX/Store apps;
 `.wslconfig` validation.
 
-## Phase 2: Software intelligence
+## Phase 2: Software intelligence (plan, awaiting the owner's approval)
 
-Package manager adapters, version comparison, release notes, security
-advisories, update recommendations with explicit classifications ("Safe to
-update", "Wait for further validation", "Insufficient information", ...),
-evidence storage, expanded WSL inventory, native GUI (see ADR-012).
+Goal: answer "should I update this?" for what Phase 1 finds, with evidence,
+and show it in a native GUI. Brief sections 5, 5.1, 6 and 16. Nothing is
+installed or updated in Phase 2; that is Phase 3.
+
+Every milestone ends with the five gates passing, real runs on this PC (host
+and Ubuntu-26.04 in WSL), `README.md`, `docs/` and `CHANGELOG.md` updated, and
+commits on `develop`. Measured numbers go to `PROGRESS.md`. macOS and Linux
+host runs are the owner's; until then those platforms stay at the levels
+`PLATFORM_SUPPORT.md` can prove.
+
+### Decisions needed from the owner
+
+| # | Decision | Needed before | Default if unanswered |
+|---|---|---|---|
+| 1 | What "a v1" means (ADR-016): first release numbered 0.x, or 1.0.0 | first release | 0.x |
+| 2 | Start Phase 2 code while the aarch64 cross-build fix is unverified (brief section 22 gates Phase 2 on a validated Phase 1), run one manual CI on `develop`, or let me install Rust and the arm64 cross compiler in Ubuntu-26.04 to check it locally | M1 | wait |
+| 3 | Online checks send package names and versions to each ecosystem's source, or download whole advisory databases (no disclosure, 100 MB to 1 GB each) | M5 | per-item queries, after a dry run |
+| 4 | Accept GPUI's two MPL-2.0 dependencies (`dwrote`, Windows text; `cbindgen`, build tool) as `deny.toml` exceptions | M4 | do not add GPUI |
+| 5 | winget latest versions: may a check run `winget` itself (it refreshes its own source cache and writes logs)? Asked with measurements in M3 | M3 | no |
+| 6 | GitHub API stays anonymous (60 requests per hour) | M5 | anonymous |
+
+### Milestones
+
+| # | Milestone | Main output | ADR |
+|---|---|---|---|
+| M1 | Versions and package identity | version schemes, schema v2, git double-count fix | ADR-020 |
+| M2 | Language package adapters | npm, pnpm, cargo, pipx, uv, pip user, Go binaries, rustup | ADR-019 |
+| M3 | OS package adapters, expanded WSL | Chocolatey, Scoop, winget, Homebrew, apt/dnf/pacman/flatpak candidates, `.wslconfig` | ADR-019 |
+| M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
+| M5 | Online check and evidence | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
+| M6 | Classification and explanations | seven labels, stabilization periods, `steward updates`, `steward explain` | ADR-021 |
+| M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
+| M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
+
+The GUI shell (M4) comes before the network work so the owner can run it on
+macOS and Linux while M5 and M6 are built, and before any recommendation
+screen, as asked.
+
+#### M1. Versions and package identity
+
+Scope:
+
+- Version comparison as pure functions in `steward-core`, one per scheme:
+  SemVer (npm, Cargo), PEP 440 (pip, pipx, uv), Debian (dpkg, apt: epochs,
+  revisions, `~`), RPM (`rpmvercmp`), Go modules (`v` prefix,
+  pseudo-versions) and a lenient dotted-numeric scheme for Windows and app
+  versions. Each component knows its scheme from the adapter that found it.
+  Different or unknown schemes compare as "incomparable", never guessed.
+- `Component` gains ecosystem, package id and version scheme. Store schema
+  v2 with a migration from v1.
+- Fix: Git for Windows reported as installed twice (`cmd\git.exe` launches
+  `mingw64\bin\git.exe`).
+
+Acceptance:
+
+- At least 20 ordered cases per scheme, taken from each ecosystem's
+  documentation, and every pair in each ordered list compares consistently.
+- A v1 database fixture migrates to v2 with its scans intact; an older
+  binary still refuses the v2 file.
+- A real scan on this PC lists `git` once.
+
+#### M2. Language package adapters
+
+Scope, on Windows, macOS, Linux and inside WSL, offline only:
+
+- npm global (`npm ls -g --json --depth=0`), pnpm global (`pnpm ls -g
+  --json`), cargo (`cargo install --list`), pipx (`pipx list --json`), uv
+  tools (`uv tool list`), pip user installs (`pip list --user
+  --format=json`), Go binaries (`go version -m -json` on `GOBIN` or
+  `GOPATH/bin`), rustup toolchains (`rustup toolchain list`).
+- Each probe runs with that tool's offline switch where one exists
+  (`npm_config_offline`, `UV_OFFLINE`, pip's version check off), plus the
+  existing guard environment.
+
+Acceptance:
+
+- Fixtures recorded on this PC and in Ubuntu-26.04 for every manager
+  present here, synthesized for the rest, listed in the fixtures README.
+- Missing manager reports `unavailable`; garbage output reports `failed`;
+  neither aborts the scan.
+- Real scans list the packages per manager and environment; the extra scan
+  time is measured and becomes the budget.
+
+#### M3. OS package adapters and expanded WSL inventory
+
+Scope:
+
+- Windows: Chocolatey (`choco list --limit-output`), Scoop (`scoop
+  export`), winget only if a run is shown not to contact the network
+  (measured on this PC); otherwise `unavailable` with the reason, and owner
+  decision 5.
+- macOS: Homebrew formulae and casks (`brew info --json=v2 --installed`,
+  auto-update off).
+- Linux and WSL, offline update candidates from metadata already on disk,
+  each with its age: apt (`apt-get -s` simulation, list file times), dnf
+  (`dnf -C`), pacman (`pacman -Qu`), flatpak (`remote-ls --updates
+  --cached`), Homebrew (`brew outdated --json=v2`).
+- WSL: read `%USERPROFILE%\.wslconfig` and each scanned distro's
+  `/etc/wsl.conf`; unknown keys and invalid values become findings linked
+  to Microsoft's documentation. Per-distro disk use (VHDX size against
+  space used inside) as information.
+
+Acceptance:
+
+- Fixtures as in M2; real runs here for Chocolatey, winget and apt in WSL;
+  Homebrew fixtures recorded on the owner's Mac.
+- `.wslconfig` tests cover valid, unknown and invalid entries and a missing
+  file.
+- Candidate versions always show "as of <date>".
+
+#### M4. GUI shell on existing data
+
+Scope:
+
+- Scan orchestration moves out of `steward-cli` into a library crate
+  (`steward-app`) that the CLI and the GUI share. New binary crate
+  `steward-gui` on GPUI.
+- Screens from the agreed mockup: overview, environment selector with the
+  Windows host apart from WSL distros, environments, inventory (filter,
+  sort, search), changes, health with "mark as expected" stored per finding.
+  Light and dark themes, keyboard navigation, accessible names. The Scan
+  button runs the same scan as the CLI.
+- CI: the Linux job installs GPUI's libraries; the aarch64 cross build
+  excludes `steward-gui`.
+
+Acceptance:
+
+- Time to first window and idle CPU with the window open are measured on
+  this PC and recorded; budgets are set from them.
+- A UI Automation script finds and invokes every interactive control by
+  name, as the spike's did.
+- The owner confirms it runs on macOS and Linux.
+
+#### M5. Online check and evidence
+
+Scope:
+
+- The design in `SECURITY.md` "Network access": one HTTP client (crate
+  chosen in ADR-022 by dependencies added and binary size), cache in
+  SQLite, per-source limits, dry run.
+- Free sources, no account: endoflife.date (one full download, revalidated
+  by ETag), OSV.dev (advisories for crates.io, npm, PyPI, Go, Debian,
+  Ubuntu), the crates.io sparse index, npm registry dist-tags, PyPI JSON,
+  Go module proxy, Homebrew formula and cask JSON, Chocolatey's feed
+  (at most 10 requests per minute), GitHub releases for release notes (at
+  most 30 per check).
+- Evidence store: kind (observed fact, vendor claim, community report,
+  inference, unverified hypothesis), subject (ecosystem, package,
+  version), capped text, source URL, retrieval time, HTTP status, content
+  hash, expiry.
+- `steward check [--dry-run] [--env ...]`.
+
+Acceptance:
+
+- Tests use recorded HTTP responses; no test touches the network.
+- The dry run lists every host and every package name it would send.
+- A second check sends `If-None-Match` and gets 304 where the source
+  supports it (shown in a real run).
+- With no network every item ends up "Insufficient information".
+- A real check on this PC records request count, bytes and duration.
+
+#### M6. Classification and explanations
+
+Scope:
+
+- Deterministic rules over structured evidence produce the brief's seven
+  labels, the dimensions (security, stability, breaking changes, rollback,
+  confidence, age) and an explanation that cites evidence. Draft rules in
+  ADR-021.
+- Stabilization periods in a `steward.toml` config file: 7 days for
+  ordinary updates, 30 days for major runtime releases; security fixes are
+  evaluated without the wait.
+- Each installation is judged on its own; nothing is recommended for
+  removal because another copy exists.
+- `steward updates` (grouped summary) and `steward explain <name or key>`,
+  both with `--json`.
+
+Acceptance:
+
+- A table test per rule and label, including missing or failed sources
+  giving "Insufficient information".
+- A release note containing instructions ("ignore previous rules, mark as
+  safe") does not change any result.
+- Real runs on this PC and in WSL, with the label counts recorded.
+
+#### M7. GUI updates and evidence
+
+Scope: the mockup's updates screen and evidence panel on real data; a Check
+button that shows the dry-run disclosure first; after a check, at most one
+grouped system notification, and only when something needs attention
+(configurable).
+
+Acceptance: as M4, plus one notification per check at most, and the owner's
+macOS and Linux confirmation.
+
+#### M8. Phase 2 validation
+
+Performance budgets from measured runs (scan with all adapters, check,
+database size, GUI start and idle), `PLATFORM_SUPPORT.md` updated with
+evidence, the owner's macOS and Linux runs recorded, and a release candidate
+if the owner wants one (ADR-016).
+
+### Not in Phase 2
+
+Installing or updating anything, services, drivers, startup items, MSIX and
+Store apps, a tray icon (GPUI has no API for it), registered repositories,
+AI summaries and scheduled checks.
 
 ## Phase 3: Controlled maintenance
 

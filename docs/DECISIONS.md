@@ -206,3 +206,98 @@ runs the owner approves one at a time.
 - Spikes live in `spikes/<name>/` with their own `[workspace]` and lockfile,
   outside the gates and CI. Check one with
   `cargo deny --config ../../deny.toml check` from its folder.
+
+## ADR-019: Offline scans, explicit online checks
+
+Status: proposed (Phase 2 plan).
+
+steward learns "latest version" in two separate ways:
+
+1. During `scan`, offline: what each package manager already knows on disk,
+   with its age (apt lists, `dnf -C`, `pacman -Qu`, `flatpak --cached`,
+   `brew outdated` with auto-update off). No command that contacts the
+   network or refreshes an index runs in a scan, so a scan stays read-only
+   and offline as in Phase 1.
+2. During `steward check`, online and only when the user asks: steward's own
+   HTTPS requests to documented public APIs, under the rules in
+   `SECURITY.md` "Network access".
+
+steward does not run package-manager commands that refresh their own
+indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
+`snap refresh --list`), because they write the manager's state and give
+steward no control over rate limits, caching or what is disclosed. winget is
+the open case: no documented public API answers "latest version of a winget
+package", so the owner decides in M3 whether a check may run `winget`
+(decision 5 in the Phase 2 plan).
+
+Package listing uses structured output where the manager has it (`--json`,
+`--format=json`, `--json=v2`, `--limit-output`) and documented commands in
+preference to reading undocumented files.
+
+## ADR-020: Package identity and version schemes
+
+Status: proposed (Phase 2, M1).
+
+A package is identified by environment, ecosystem (npm, crates.io, PyPI, Go,
+Debian, RPM, Homebrew, Chocolatey, Scoop, winget, Windows registry, macOS
+bundle, ...) and the ecosystem's package id. Each installed version carries
+its version scheme (SemVer, PEP 440, Debian, RPM, Go module, dotted
+numeric). Comparison is a pure function per scheme; versions from different
+or unknown schemes are "incomparable", and an incomparable pair never
+produces an update. Version comparison is deterministic code, never an AI
+judgment (brief section 15).
+
+## ADR-021: Evidence and update classification
+
+Status: proposed (Phase 2, M5 and M6). Rules are a draft to refine against
+real data.
+
+Evidence rows record kind (observed fact, vendor claim, community report,
+inference, unverified hypothesis), subject (ecosystem, package, version),
+sanitized text capped at 64 KiB, source URL, retrieval time, HTTP status,
+content hash and expiry.
+
+Classification uses only structured fields: advisory affected ranges,
+end-of-life dates, version numbers and schemes, release dates, yanked or
+deprecated flags, and which sources answered. Free text is shown, never
+interpreted. Rules, first match wins:
+
+| # | Condition | Label |
+|---|---|---|
+| 1 | An advisory covers the installed version and a candidate fixes it | Security update recommended (no stabilization wait) |
+| 2 | The installed release line is past end of life and no newer version exists in that line | Manual migration required |
+| 3 | The candidate is yanked, deprecated or withdrawn by its source | Skip this release (and point to the newest good version, if any) |
+| 4 | The advisory source or the release-date source did not answer, or versions are incomparable | Insufficient information |
+| 5 | The candidate is younger than the stabilization period (7 days, or 30 for a major runtime release) | Wait for further validation |
+| 6 | The candidate is a new major version (0.x minor counts as major) | Update with caution |
+| 7 | Otherwise | Safe to update, stating that no reports found is not proof of none |
+
+Confidence is high when two independent sources agree, medium with one
+vendor source, low otherwise. Every label comes with the evidence ids it
+used. Each installation is judged on its own.
+
+## ADR-022: Online sources, budgets and the HTTP client
+
+Status: proposed (Phase 2, M5).
+
+Sources are free, need no account, and are used through documented APIs:
+endoflife.date, OSV.dev, the crates.io sparse index, the npm registry, PyPI's
+JSON API, the Go module proxy, Homebrew's formula and cask JSON, Chocolatey's
+community feed and GitHub releases (anonymous, at most 30 requests per
+check). Budgets and caching are in `SECURITY.md`. The HTTP client crate is
+chosen in M5 by the number of crates it adds and the binary size, with
+rustls and no OpenSSL (ADR-018). Whether checks send per-item queries or
+download whole advisory databases is the owner's decision 3.
+
+## ADR-023: GUI crates
+
+Status: proposed (Phase 2, M4).
+
+Scan orchestration moves from `steward-cli` into a library crate
+(`steward-app`): open the store, scan, save, diff. `steward-cli` and a new
+`steward-gui` binary both use it, so the GUI never shells out to the CLI.
+`steward-gui` depends on GPUI pinned with `=` (ADR-012). In CI the Linux job
+installs GPUI's system libraries, and the aarch64 cross build excludes
+`steward-gui` because it would need arm64 builds of those libraries.
+Adding GPUI needs the owner's approval of its MPL-2.0 dependencies
+(decision 4).

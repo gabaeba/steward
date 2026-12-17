@@ -5,8 +5,10 @@ nothing it does not have to, and keep what it learns local.
 
 ## Principles
 
-- Local-first: no telemetry, no network calls, no account, no cloud. The
-  core works without any LLM.
+- Local-first: no telemetry, no account, no cloud. The core works without
+  any LLM. Phase 1 makes no network calls. From Phase 2, steward contacts
+  public data sources only when you run an online check (see "Network
+  access"); scans stay offline.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights, and Phase 1 has no code path that elevates.
 - Read-only discovery: no install, update, removal, service start or config
@@ -26,7 +28,8 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start`. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
-| External integrations, AI providers, privileged execution, registered repos, managed environments | Do not exist in Phase 1. Each will be a separate boundary with its own review. |
+| steward ↔ public data sources over HTTPS (Phase 2, planned) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
+| AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
 ## Threats
 
@@ -34,7 +37,7 @@ nothing it does not have to, and keep what it learns local.
 |---|---|---|
 | Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. | Same rule for action execution. |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
-| Malicious release notes, prompt injection | Not fetched in Phase 1. | Release notes and advisories will be stored as untrusted evidence; an optional LLM may summarize them but never act on instructions inside them. |
+| Malicious release notes, prompt injection | Not fetched in Phase 1. | Phase 2: stored as capped, sanitized plain text with its source; classifications use structured fields only (see "Untrusted text"). Phase 5: an optional LLM may summarize text but never act on instructions in it. |
 | Compromised repositories / packages | Not fetched in Phase 1. | Evidence-based update classification; never auto-update without policy approval. |
 | Side effects of version probes | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
@@ -42,6 +45,103 @@ nothing it does not have to, and keep what it learns local.
 | Unauthenticated remote commands | No listener, no IPC, no network. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
 | Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. | Registered repos (Phase 4) only when the user registers them. |
+
+## Network access (Phase 2)
+
+Status: design, agreed before any fetch code is written. Phase 1 has no
+network code. Sections marked (owner) wait for the owner's decision.
+
+### When steward goes online
+
+- Only during an online check the user starts: `steward check` or the
+  Check button in the GUI. Never during `scan`, never at startup, never in
+  the background. Scheduled checks are Phase 5 and will be opt-in.
+- `steward check --dry-run` prints every host it would contact and what it
+  would send, and contacts nothing.
+- With no network, or a source down, the check reports that source as
+  unavailable. Its items become "Insufficient information", never "Safe to
+  update".
+- Discovery keeps its Phase 1 rule: no command that contacts the network.
+  Package-manager commands that refresh their own indexes (`winget upgrade`,
+  `scoop status` without `--local`, `choco outdated`, `npm outdated`,
+  `snap refresh --list`) are not run by `scan`. Whether a check may run one
+  of them is decided per manager in an ADR.
+
+### What is sent
+
+- Package names, versions and ecosystems, to the source that serves that
+  ecosystem: for example npm package names to the npm registry and crate
+  names to the crates.io index. The dry run lists them first. (owner:
+  per-item queries versus downloading whole advisory databases, which sends
+  nothing but costs hundreds of MB)
+- A generic `User-Agent: steward/<version>`. No user name, host name,
+  machine id, repository URL, e-mail address, token or cookie. Sources whose
+  terms require contact details in the User-Agent (the crates.io web API,
+  Repology bulk use) are avoided in favour of ones that do not (the
+  crates.io sparse index).
+- No accounts, no API keys, no paid tiers. Anything that needs one requires
+  the owner's approval first.
+
+### Transport
+
+- HTTPS only, through rustls with certificate validation (root store: the
+  OS trust store or bundled Mozilla roots, decided in the M5 ADR); plain
+  HTTP and invalid certificates fail. No proxy auto-discovery; an explicit
+  proxy setting may come later.
+- Redirects: at most 3, HTTPS only.
+- Timeouts: 10 s to connect, 30 s per request. Response bodies are capped
+  per source (default 8 MiB after decompression; larger only for documented
+  bulk files) and parsing stops at the cap.
+
+### Caching and rate limits
+
+- Responses are cached in the SQLite database with `ETag` and
+  `Last-Modified`, and revalidated with `If-None-Match` and
+  `If-Modified-Since`. A cached answer is reused until the later of the
+  server's `max-age` and steward's per-source TTL (1 h for registries,
+  24 h for end-of-life data). Every finding shows how old its data is.
+- One request at a time per host, at most 1 per second by default. Tighter
+  per-source budgets where the source asks for them: GitHub's anonymous
+  limit is 60 requests per hour per IP, so a check spends at most 30;
+  Chocolatey's community feed gets at most 10 per minute.
+- `Retry-After` is honoured. A 403 or 429 stops that source for the rest of
+  the check. At most 2 retries per request, with backoff; never a tight loop.
+- `steward data delete --yes` removes the cache with everything else.
+
+### Untrusted text
+
+Release notes, advisory summaries, package descriptions and any other
+fetched text are data:
+
+- parsed into typed structs with size limits; unknown fields are ignored;
+- stripped of control and bidi characters and capped in
+  length (64 KiB per document) before storage, with the same
+  `steward_core::text::clean` used for scan output;
+- shown as plain text. The GUI does not render HTML and does not load
+  images or links from fetched text; a link opens only when the user clicks
+  it;
+- never executed, never turned into a command or a path, and never followed
+  automatically: steward fetches only URLs it builds itself from a fixed
+  list of source endpoints;
+- stored with its source URL, retrieval time, HTTP status and content hash,
+  so every classification can cite where its evidence came from.
+
+Instructions inside fetched text have no effect: the classification rules
+are deterministic code over structured fields (advisory ranges, end-of-life
+dates, version numbers, release dates, yanked or deprecated flags). When an
+optional AI summarizer arrives (Phase 5), its output is also untrusted text
+and cannot change a classification or start an action.
+
+### Network threats
+
+| Threat | Mitigation |
+|---|---|
+| Man in the middle | HTTPS only, certificate validation, no downgrade on redirect. |
+| Malicious or compromised source says "safe" | A classification never runs anything; installing updates needs Phase 3 approvals. Evidence shows its source so a wrong claim can be traced. |
+| Oversized or endless response | Per-source size caps after decompression, timeouts, streaming parse that stops at the cap. |
+| Tracking through requests | Generic User-Agent, no identifiers, dry run before sending, only on user request. |
+| Getting the user's IP blocked | Per-source rate limits, `Retry-After`, stop on 403/429, cache revalidation. |
+| Terms-of-service violations | Documented APIs only, no HTML scraping, sources and budgets listed in an ADR. |
 
 ## Known limitations
 

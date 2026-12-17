@@ -45,6 +45,16 @@ GPUI spike (`spikes/gpui-window/`, ADR-012), Windows 11 Pro 26H2, rustc
 
 macOS and Linux runs are the owner's (steps in the spike README).
 
+Also done before Phase 2 code:
+
+- Release and supply-chain rules: ADR-016 to ADR-018, `CHANGELOG.md`,
+  `deny.toml`, `rust-version = 1.100`.
+- Clickable UI mockup of the main screens, built from a real scan of this PC
+  (private claude.ai artifact: https://claude.ai/artifact/3FB3zKSCweck7KdRrrXDQQ).
+- Phase 2 milestone plan in `ROADMAP.md`, proposed ADR-019 to ADR-023, and
+  the network design in `SECURITY.md`. Waiting for the owner's approval and
+  the decisions listed in the plan; no Phase 2 code yet.
+
 Phase 1 issue seen in a fresh scan: `git` is reported as installed twice on
 Windows, but `C:\Program Files\Git\cmd\git.exe` is Git for Windows' launcher
 for `mingw64\bin\git.exe`, the same install. Fix planned in Phase 2, M1.
