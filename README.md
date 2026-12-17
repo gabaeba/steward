@@ -364,8 +364,8 @@ happens on `development` and targets it (branch from it, open pull requests
 against it). `main` changes only when `development` is promoted with a
 version bump; nothing has been released yet. Releases are tagged `vX.Y.Z`
 (ADR-017). CI runs only on pushes to `main`, on Linux, Windows and macOS,
-because private-repo minutes are limited and billed with multipliers
-(Windows x2, macOS x10). Release builds come from `main`. Details in
+because a private repository pays for CI minutes beyond a monthly allowance,
+macOS ones about ten times the price of Linux. Release builds come from `main`. Details in
 `AGENTS.md`.
 
 The repository is private on a GitHub Free account, so branch protection is

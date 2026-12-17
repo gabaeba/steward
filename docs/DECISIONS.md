@@ -162,7 +162,9 @@ The owner has not chosen a license. No `LICENSE` file until they do.
 ## ADR-014: CI budget
 
 Private repository on GitHub Free: branch protection is unavailable (HTTP
-403) and Actions minutes bill Windows x2 and macOS x10. One job per OS, fmt
+403) and Actions cost more on Windows and macOS. GitHub states the price in dollars (read
+2026-12-17): Linux $0.006, Windows $0.010 and macOS $0.062 a minute, with $12 a month
+included and usage blocked after that without a payment method. One job per OS, fmt
 only on Linux, cross-target steps folded into existing jobs (`x86_64-apple-darwin`
 is `cargo check` only, `aarch64-unknown-linux-gnu` is a full cross build),
 advisories in a separate small Linux job.

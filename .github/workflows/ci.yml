@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Private repo minutes: Windows bills x2 and macOS x10. Keep this matrix small.
+        # A private repository pays per minute, macOS about ten times Linux (ADR-014). Keep this matrix small.
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -40,6 +40,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev
+      - name: Install Apple's Metal toolchain (steward-gui)
+        # GPUI compiles its shaders with `metal`, which Xcode 26 ships apart. GitHub's image usually has it.
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --all --check
@@ -50,7 +54,7 @@ jobs:
       - name: Build
         run: cargo build --workspace --locked
 
-      - name: Check x86_64-apple-darwin (check only; macOS minutes bill x10)
+      - name: Check x86_64-apple-darwin (check only; macOS minutes are expensive)
         if: runner.os == 'macOS'
         run: |
           rustup target add x86_64-apple-darwin
