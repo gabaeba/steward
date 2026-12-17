@@ -1180,17 +1180,25 @@ impl Root {
                                 .aria_label(name)
                                 .flex()
                                 .w_full()
-                                .h(px(50.))
+                                .h(px(32.))
+                                .items_center()
                                 .border_b_1()
                                 .border_color(p.line)
                                 .children(cells.into_iter().zip(widths).enumerate().map(
                                     |(n, (text, w))| {
+                                        // One line per cell; a long path keeps its end,
+                                        // which names the file.
+                                        let location = n == 4;
                                         div()
                                             .flex_none()
                                             .w(relative(w))
                                             .px_2()
-                                            .py_1()
-                                            .line_clamp(2)
+                                            .when(location, |d| {
+                                                d.whitespace_nowrap()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis_start()
+                                            })
+                                            .when(!location, |d| d.truncate())
                                             .when(n == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
                                             .when(n >= 4, |d| d.text_xs().text_color(p.muted))
                                             .child(text)
