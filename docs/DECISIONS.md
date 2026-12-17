@@ -467,9 +467,14 @@ Decided while building M6 (2026-12-17):
   everything".
 - An advisory counts as fixed only when it does not cover the newer version under an
   alias either. Aliases are known only for records steward has read.
-- A vendor's mark counts also while OSV does not answer, because the owner's answer
-  makes it enough. The explanation then says that the advisories are not known. The
-  mark of a later release line (Node.js 26.15.0) says nothing about the installed
+- A vendor's mark counts also while OSV does not answer. The explanation then says
+  that the advisories are not known. The owner was asked about updates for which OSV
+  lists nothing, not about this case; it still needs their answer.
+- When a source fails during a check, `steward check` says "insufficient information",
+  but `steward updates` uses that source's stored answer if it is at most 7 days old.
+  It shows the age and not that the last attempt failed. The owner was asked about old
+  answers, not about failed attempts; this too needs their answer.
+- The mark of a later release line (Node.js 26.15.0) says nothing about the installed
   one, which often got the same fixes that day: it does not count.
 - .NET's versions cannot be compared, but an ended line of it still needs a migration.
   When a source of the versions failed, the label is "Insufficient information": the
