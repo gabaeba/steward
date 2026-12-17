@@ -84,9 +84,24 @@ CI OS.
 
 ## ADR-012: GUI toolkit (Phase 2)
 
-Status: proposed. The Windows spike passed. The owner accepted the MPL-2.0
-exceptions on 2026-12-16 (decision 4 of the Phase 2 plan); the macOS and Linux
-runs were not reported yet on that date, and M4 waits for them.
+Status: accepted by the owner on 2026-12-16 without macOS and Linux spike
+runs. The Windows spike passed. The owner accepted the MPL-2.0 exceptions
+(decision 4 of the Phase 2 plan) and, after M3, decided not to wait for the
+spike on macOS and Linux: "research on the net and if you don't see anyone
+complaining that it straight up doesn't work, assume it does; GPUI is from
+Zed and current Zed works on Mac". The owner will test the app on their Mac.
+
+A web search on 2026-12-16 found no report of GPUI 0.3.0 not working on
+macOS or Linux. Reported problems all had a known fix: on macOS a missing
+Metal toolchain at build time (install it, or the `runtime_shaders` feature)
+and, with GPUI 0.2.2, runtime shader failures after a macOS update
+(github.com/zed-industries/zed/issues/46486); on Linux no window unless the
+`wayland` and/or `x11` features are enabled on `gpui_platform`
+(github.com/diegoleteliers10/corvo/issues/20). One project reports CI
+passing on Linux and macOS after moving to 0.3.0, with the app running on
+Linux (Wayland) and macOS (github.com/Letdown2491/orchard/issues/41). These
+come from search summaries; the pages were not all read in full. steward
+enables `font-kit`, `wayland` and `x11`, as the spike does.
 
 GPUI 0.3.0 (crates.io, 2026-12-09, Apache-2.0, pre-1.0, no MSRV promise: it
 tracks the latest stable Rust) is the proposed GUI toolkit, pinned with `=`. The

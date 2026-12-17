@@ -33,8 +33,9 @@ Evidence so far (2026-12-16):
   Microsoft's WSL kernel, not native Linux hardware.
 - `aarch64-unknown-linux-gnu`: compiled locally in that distro with the CI
   workflow's cross toolchain (2026-12-16); never run. Level 2.
-- GPUI spike (ADR-012): passed on Windows 11; macOS and Linux runs not
-  reported yet (2026-12-16). There is no steward GUI yet.
+- GPUI spike (ADR-012): passed on Windows 11; not run on macOS or Linux. The
+  owner decided on 2026-12-16 to build the GUI on GPUI without those runs and
+  to test it on their Mac. There is no steward GUI yet.
 - On each CI runner the CLI smoke test scans the real host twice and asserts
   that `identity`, `resources`, `os` and `tools` report `available`, that an
   OS name was read, and that every command returns valid JSON. It does not
