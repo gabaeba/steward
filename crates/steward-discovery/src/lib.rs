@@ -172,6 +172,23 @@ fn finish(
     report
 }
 
+/// The WSL distro steward itself runs in (`unknown` when WSL hides the name), or `None`.
+pub fn running_inside_wsl() -> Option<String> {
+    if !cfg!(all(unix, not(target_os = "macos"))) {
+        return None;
+    }
+    let name = std::env::var("WSL_DISTRO_NAME")
+        .ok()
+        .filter(|n| !n.is_empty());
+    let interop = std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists();
+    name.or_else(|| interop.then(|| "unknown".to_string()))
+}
+
+/// Selector of the environment steward runs in: `host`, or `wsl:<distro>` inside WSL.
+pub fn local_selector() -> String {
+    running_inside_wsl().map_or_else(|| "host".to_string(), |d| format!("wsl:{d}"))
+}
+
 #[cfg(unix)]
 fn unsupported_wsl(detail: &str) -> Capability {
     Capability::new("wsl.distros", CapabilityStatus::Unsupported).detail(detail)
@@ -217,8 +234,7 @@ async fn platform_scan(exec: &HostExec) -> Parts {
         root_disk: false,
     };
     let u = unix::discover(exec, opts).await;
-    let interop = std::path::Path::new("/proc/sys/fs/binfmt_misc/WSLInterop").exists();
-    let inside_wsl = distro_name.or_else(|| interop.then(|| "unknown".to_string()));
+    let inside_wsl = running_inside_wsl();
     let mut p = Parts {
         os: u.os,
         capabilities: u.capabilities,

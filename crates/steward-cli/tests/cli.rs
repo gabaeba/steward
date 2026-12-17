@@ -41,8 +41,10 @@ fn scan_twice_then_read_everything_as_json() {
     );
 
     let first = json(&db, &["scan", "--json"]);
+    // Inside WSL steward's own environment is the distro, and read commands default to it.
+    let local = steward_discovery::local_selector();
     let host = &first["scans"][0];
-    assert_eq!(host["environment"], "host");
+    assert_eq!(host["environment"], local.as_str());
     assert!(
         host["changes"].is_null(),
         "first scan has nothing to compare"
@@ -70,7 +72,7 @@ fn scan_twice_then_read_everything_as_json() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|e| e["selector"] == "host")
+            .any(|e| e["selector"] == local.as_str())
     );
     let inv = json(&db, &["inventory", "--json", "--kind", "tool"]);
     assert!(

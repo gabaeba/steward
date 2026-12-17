@@ -12,6 +12,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 - `steward` CLI with `scan`, `environments`, `inventory`, `changes`,
   `health`, `capabilities`, `data path` and `data delete`, all with `--json`.
+  Read commands default to the environment steward runs in, which is the
+  distro itself when steward runs inside WSL.
 - Read-only discovery on Windows, macOS and Linux: OS, hardware summary,
   memory and disks, developer tools confirmed by their version command,
   package managers, installed apps (Windows uninstall registry, macOS app

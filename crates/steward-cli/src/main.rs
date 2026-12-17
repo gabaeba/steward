@@ -50,8 +50,9 @@ enum Command {
     Environments,
     /// Show installed components from the latest scan.
     Inventory {
-        #[arg(long, default_value = "host", value_name = "host|wsl:NAME")]
-        env: String,
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
         #[arg(long, value_enum)]
         kind: Option<Kind>,
         /// Case-insensitive match on name, key or location.
@@ -60,18 +61,21 @@ enum Command {
     },
     /// Compare the latest scan with the previous one.
     Changes {
-        #[arg(long, default_value = "host", value_name = "host|wsl:NAME")]
-        env: String,
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
     },
     /// Show diagnostics from the latest scan.
     Health {
-        #[arg(long, default_value = "host", value_name = "host|wsl:NAME")]
-        env: String,
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
-        #[arg(long, default_value = "host", value_name = "host|wsl:NAME")]
-        env: String,
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
     },
     /// Locate or delete local data.
     Data {
@@ -137,11 +141,11 @@ fn main() -> Result<()> {
         }
         Command::Environments => environments(&db, cli.json),
         Command::Inventory { env, kind, search } => {
-            inventory(&db, &env, kind.map(Into::into), search, cli.json)
+            inventory(&db, &selector(env), kind.map(Into::into), search, cli.json)
         }
-        Command::Changes { env } => changes(&db, &env, cli.json),
-        Command::Health { env } => health(&db, &env, cli.json),
-        Command::Capabilities { env } => capabilities(&db, &env, cli.json),
+        Command::Changes { env } => changes(&db, &selector(env), cli.json),
+        Command::Health { env } => health(&db, &selector(env), cli.json),
+        Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
             command: DataCommand::Path,
         } => {
@@ -152,6 +156,11 @@ fn main() -> Result<()> {
             command: DataCommand::Delete { yes },
         } => delete_data(&db, yes, cli.json),
     }
+}
+
+/// `--env`, or the environment steward runs in (`wsl:<distro>` when run inside WSL).
+fn selector(env: Option<String>) -> String {
+    env.unwrap_or_else(steward_discovery::local_selector)
 }
 
 /// The platform's local data directory for steward, if the user has a home directory.
