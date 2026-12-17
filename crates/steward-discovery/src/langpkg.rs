@@ -38,7 +38,15 @@ pub const PIP_ARGS: &[&str] = &[
 ];
 pub const UV_ARGS: &[&str] = &["tool", "list", "--show-paths", "--show-version-specifiers"];
 pub const PIPX_ARGS: &[&str] = &["list", "--json"];
-pub const GO_ENV_ARGS: &[&str] = &["env", "-json", "GOBIN", "GOPATH", "GOROOT"];
+pub const GO_ENV_ARGS: &[&str] = &[
+    "env",
+    "-json",
+    "GOBIN",
+    "GOPATH",
+    "GOROOT",
+    "GOPRIVATE",
+    "GONOPROXY",
+];
 pub const RUSTUP_ARGS: &[&str] = &["toolchain", "list", "-v"];
 /// Exits 0 when `$1` is a directory.
 pub const DIR_EXISTS_SCRIPT: &str = r#"[ -d "$1" ]"#;
@@ -294,11 +302,11 @@ async fn go<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
         return unavailable(GO, "go");
     };
     let mut l = Listing::default();
-    let dir = match stdout(exec, unix, go, GO_ENV_ARGS)
+    let (dir, private) = match stdout(exec, unix, go, GO_ENV_ARGS)
         .await
-        .and_then(|s| go_bin_dir(&s, unix))
+        .and_then(|s| Ok((go_bin_dir(&s, unix)?, go_private(&s)?)))
     {
-        Ok(d) => d,
+        Ok(x) => x,
         Err(e) => {
             l.failures.push(format!("{go} env: {e}"));
             return l.finish(GO, t);
@@ -320,7 +328,7 @@ async fn go<E: Exec>(exec: &E, tools: &[Component], unix: bool) -> Outcome {
         Ok(true) => {
             let r = stdout(exec, unix, go, &["version", "-m", &dir])
                 .await
-                .and_then(|s| parse_go_version_m(&s));
+                .and_then(|s| parse_go_version_m(&s, &private));
             l.add(go, r);
         }
         Ok(false) => l.notes.push(format!("{dir} does not exist")),
@@ -419,6 +427,19 @@ pub fn pep503(name: &str) -> String {
 #[derive(Deserialize)]
 struct NpmDep {
     version: Option<String>,
+    resolved: Option<String>,
+}
+
+impl NpmDep {
+    /// `npm` unless the manager says the package came from somewhere else than the public
+    /// registry: a linked directory, a file, a git URL or another registry. An online check
+    /// must never send such a name out (docs/SECURITY.md).
+    fn ecosystem(&self) -> Option<&'static str> {
+        let public = |r: &str| r.starts_with("https://registry.npmjs.org/");
+        let local = |v: &str| v.contains(':');
+        (self.resolved.as_deref().is_none_or(public) && !self.version.as_deref().is_some_and(local))
+            .then_some(ecosystem::NPM)
+    }
 }
 
 #[derive(Deserialize)]
@@ -440,7 +461,7 @@ pub fn parse_npm(text: &str, npm: &str) -> Result<(Vec<Component>, usize), Strin
             key: format!("npm:{npm}:{name}"),
             ..package(
                 NPM,
-                Some(ecosystem::NPM),
+                d.ecosystem(),
                 Scheme::Semver,
                 &name,
                 d.version.as_deref(),
@@ -471,7 +492,7 @@ pub fn parse_pnpm(text: &str) -> Result<Vec<Component>, String> {
                     location: Some(path.clone()),
                     ..package(
                         PNPM,
-                        Some(ecosystem::NPM),
+                        d.ecosystem(),
                         Scheme::Semver,
                         &name,
                         d.version.as_deref(),
@@ -524,9 +545,21 @@ pub fn parse_cargo(text: &str) -> Result<Vec<Component>, String> {
 struct PipPackage {
     name: String,
     version: String,
+    editable_project_location: Option<String>,
+}
+
+/// Whether a PEP 508 requirement without its name (`>=24`, `[extra]==1.0`, empty) asks an
+/// index for the package. URLs and paths do not.
+fn from_index(spec: &str) -> bool {
+    let spec = spec.trim_start();
+    (spec.is_empty() || spec.starts_with(['<', '>', '=', '!', '~', '[', ';']))
+        && !spec.contains("://")
+        && !spec.contains(" @ ")
 }
 
 /// `pip list --user --format=json` → packages of the pip at `pip`, ids PEP 503 normalized.
+/// Editable installs get no ecosystem. pip does not say when a package came from a file, a
+/// git URL or another index.
 pub fn parse_pip(text: &str, pip: &str) -> Result<Vec<Component>, String> {
     let pkgs: Vec<PipPackage> = json(text)?;
     Ok(pkgs
@@ -538,7 +571,9 @@ pub fn parse_pip(text: &str, pip: &str) -> Result<Vec<Component>, String> {
                 package_id: Some(id),
                 ..package(
                     PIP,
-                    Some(ecosystem::PYPI),
+                    p.editable_project_location
+                        .is_none()
+                        .then_some(ecosystem::PYPI),
                     Scheme::Pep440,
                     &p.name,
                     Some(&p.version),
@@ -550,6 +585,7 @@ pub fn parse_pip(text: &str, pip: &str) -> Result<Vec<Component>, String> {
 
 /// `uv tool list --show-paths --show-version-specifiers`: per tool
 /// `<name> v<version>[ [required: <specifier>]][ (<path>)]`, then `- <exe> (<path>)` lines.
+/// A tool installed from a URL or a path (`[required: file:///...]`) gets no ecosystem.
 pub fn parse_uv(text: &str) -> Result<Vec<Component>, String> {
     let mut out = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
@@ -565,17 +601,20 @@ pub fn parse_uv(text: &str) -> Result<Vec<Component>, String> {
         let row = line.split_once(' ').and_then(|(name, rest)| {
             let rest = rest.strip_prefix('v')?;
             let (version, mut rest) = rest.split_once(' ').unwrap_or((rest, ""));
+            let mut pypi = true;
             if let Some(r) = rest.strip_prefix("[required: ") {
-                rest = r.split_once(']')?.1.trim_start();
+                let (spec, r) = r.split_once(']')?;
+                pypi = from_index(spec);
+                rest = r.trim_start();
             }
             let path = if rest.is_empty() {
                 None
             } else {
                 Some(rest.strip_prefix('(')?.strip_suffix(')')?)
             };
-            (!name.is_empty() && !version.is_empty()).then_some((name, version, path))
+            (!name.is_empty() && !version.is_empty()).then_some((name, version, path, pypi))
         });
-        let Some((name, version, path)) = row else {
+        let Some((name, version, path, pypi)) = row else {
             return Err(unrecognized(line));
         };
         let id = pep503(name);
@@ -585,7 +624,7 @@ pub fn parse_uv(text: &str) -> Result<Vec<Component>, String> {
             package_id: Some(id),
             ..package(
                 UV,
-                Some(ecosystem::PYPI),
+                pypi.then_some(ecosystem::PYPI),
                 Scheme::Pep440,
                 name,
                 Some(version),
@@ -599,6 +638,30 @@ pub fn parse_uv(text: &str) -> Result<Vec<Component>, String> {
 struct PipxMain {
     package: String,
     package_version: Option<String>,
+    /// What the user asked pipx for: a requirement, a URL or a path.
+    package_or_url: Option<String>,
+    /// Arguments for pip, such as `--index-url` for another index.
+    #[serde(default)]
+    pip_args: Vec<String>,
+}
+
+impl PipxMain {
+    fn is_on_pypi(&self) -> bool {
+        let elsewhere = |a: &String| {
+            a.contains("index")
+                || a.contains("find-links")
+                || a.starts_with("-i")
+                || a.starts_with("-f")
+        };
+        !self.pip_args.iter().any(elsewhere)
+            && self.package_or_url.as_deref().is_none_or(|asked| {
+                let end = asked
+                    .find(|c: char| !c.is_ascii_alphanumeric() && !"-_.".contains(c))
+                    .unwrap_or(asked.len());
+                let (name, spec) = asked.split_at(end);
+                pep503(name) == pep503(&self.package) && from_index(spec)
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -617,7 +680,8 @@ struct PipxList {
 }
 
 /// `pipx list --json`: one application per venv, from its main package. Injected packages
-/// are not listed.
+/// are not listed. An application installed from a URL, a path or another index gets no
+/// ecosystem.
 pub fn parse_pipx(text: &str) -> Result<Vec<Component>, String> {
     let list: PipxList = json(text)?;
     Ok(list
@@ -631,7 +695,7 @@ pub fn parse_pipx(text: &str) -> Result<Vec<Component>, String> {
                 package_id: Some(id),
                 ..package(
                     PIPX,
-                    Some(ecosystem::PYPI),
+                    main.is_on_pypi().then_some(ecosystem::PYPI),
                     Scheme::Pep440,
                     &main.package,
                     main.package_version.as_deref(),
@@ -647,6 +711,10 @@ struct GoEnv {
     gobin: String,
     #[serde(rename = "GOPATH", default)]
     gopath: String,
+    #[serde(rename = "GOPRIVATE", default)]
+    goprivate: String,
+    #[serde(rename = "GONOPROXY", default)]
+    gonoproxy: String,
 }
 
 /// `go env -json GOBIN GOPATH GOROOT` → where `go install` puts binaries: GOBIN, otherwise
@@ -663,10 +731,47 @@ pub fn go_bin_dir(text: &str, unix: bool) -> Result<String, String> {
     }
 }
 
+/// `go env -json ... GOPRIVATE GONOPROXY` → the module patterns the user keeps away from the
+/// public proxy. Both lists count, even when GONOPROXY overrides GOPRIVATE for downloads.
+pub fn go_private(text: &str) -> Result<Vec<String>, String> {
+    let env: GoEnv = json(text)?;
+    Ok([env.goprivate, env.gonoproxy]
+        .iter()
+        .flat_map(|list| list.split(','))
+        .map(|p| p.trim().trim_end_matches('/').to_string())
+        .filter(|p| !p.is_empty())
+        .collect())
+}
+
+/// Go's `module.MatchPrefixPatterns` for one pattern: a glob matched against as many leading
+/// path elements of `module` as the pattern has. A character class counts as a match, so a
+/// pattern this does not read keeps a name in.
+fn go_pattern_matches(pattern: &str, module: &str) -> bool {
+    fn glob(p: &[u8], s: &[u8]) -> bool {
+        match p.split_first() {
+            None => s.is_empty(),
+            Some((b'*', rest)) => (0..=s.len()).any(|i| glob(rest, &s[i..])),
+            Some((b'?', rest)) => !s.is_empty() && glob(rest, &s[1..]),
+            Some((c, rest)) => s.first() == Some(c) && glob(rest, &s[1..]),
+        }
+    }
+    if pattern.contains(['[', '\\']) {
+        return true;
+    }
+    let mut elements = module.split('/');
+    pattern.split('/').all(|p| {
+        elements
+            .next()
+            .is_some_and(|e| glob(p.as_bytes(), e.as_bytes()))
+    })
+}
+
 /// `go version -m <dir>`: `<file>: <go version>` per binary, then tab-indented `path`,
 /// `mod`, `dep`, `=>` and `build` lines. Binaries without a `mod` line belong to the Go
-/// distribution and get its version.
-pub fn parse_go_version_m(text: &str) -> Result<Vec<Component>, String> {
+/// distribution and get its version. A module without a checksum was built from a local
+/// checkout, and one matching `private` (see [`go_private`]) is the user's own business: both
+/// get no ecosystem, so an online check never sends their path out.
+pub fn parse_go_version_m(text: &str, private: &[String]) -> Result<Vec<Component>, String> {
     let mut out: Vec<Component> = Vec::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         if let Some(rest) = line.strip_prefix('\t') {
@@ -677,7 +782,10 @@ pub fn parse_go_version_m(text: &str) -> Result<Vec<Component>, String> {
                 ["path", p] if c.scheme == Some(Scheme::Dotted) => {
                     c.package_id = Some(p.to_string())
                 }
-                ["mod", module, version, ..] => {
+                ["mod", module, version, sum @ ..] => {
+                    let published = sum.first().is_some_and(|s| s.starts_with("h1:"))
+                        && !private.iter().any(|p| go_pattern_matches(p, module));
+                    c.ecosystem = published.then(|| ecosystem::GO.to_string());
                     c.package_id = Some(module.to_string());
                     c.version = Some(version.to_string());
                     c.scheme = Some(Scheme::Go);
@@ -781,6 +889,12 @@ mod tests {
         assert_eq!(find(&comps, "typescript").version, None);
         assert_eq!(find(&comps, "eslint").version.as_deref(), Some("8.57.0"));
 
+        let (comps, _) = parse_npm(&fixture("npm-ls-linked.json"), "/n/npm").unwrap();
+        assert_eq!(find(&comps, "@private/linked-tool").ecosystem, None);
+        assert_eq!(find(&comps, "npm").ecosystem.as_deref(), Some("npm"));
+        let other = r#"{"dependencies": {"a": {"version": "1.0.0", "resolved": "https://npm.example.com/a.tgz"}}}"#;
+        assert_eq!(parse_npm(other, "/n/npm").unwrap().0[0].ecosystem, None);
+
         assert_eq!(parse_npm("{}", "/n/npm").unwrap().0, vec![]);
         for bad in [
             "",
@@ -807,6 +921,9 @@ mod tests {
         );
         assert_eq!(biome.version.as_deref(), Some("2.1.2"));
         assert_eq!(biome.ecosystem.as_deref(), Some("npm"));
+        let linked =
+            r#"[{"path": "/g", "dependencies": {"mine": {"version": "link:../../src/mine"}}}]"#;
+        assert_eq!(parse_pnpm(linked).unwrap()[0].ecosystem, None);
         assert_eq!(parse_pnpm(&fixture("pnpm-ls-empty.json")).unwrap(), vec![]);
         assert_eq!(parse_pnpm("[{\"path\": \"/g\"}]").unwrap(), vec![]);
         for bad in ["", "{}", "garbage", "[{\"dependencies\": {}}]"] {
@@ -878,12 +995,9 @@ mod tests {
         let zope = find(&comps, "zope.interface");
         assert_eq!(zope.key, "pip:/u/bin/pip:zope-interface");
         assert_eq!(zope.version.as_deref(), Some("7.2"));
-        assert!(
-            comps
-                .iter()
-                .all(|c| c.ecosystem.as_deref() == Some("pypi")
-                    && c.scheme == Some(Scheme::Pep440))
-        );
+        assert!(comps.iter().all(|c| c.scheme == Some(Scheme::Pep440)));
+        assert_eq!(zope.ecosystem.as_deref(), Some("pypi"));
+        assert_eq!(find(&comps, "mytool").ecosystem, None, "editable install");
         assert_eq!(
             parse_pip(&fixture("pip-list-user-empty.json"), "/p").unwrap(),
             vec![]
@@ -927,6 +1041,13 @@ mod tests {
                 Some("/home/user/.local/share/uv/tools/ruff")
             )
         );
+        let local = parse_uv(&fixture("uv-tool-list-local-wsl.txt")).unwrap();
+        assert_eq!(
+            (local[0].key.as_str(), &local[0].ecosystem),
+            ("uv:stewpriv", &None)
+        );
+        let git = "mine v1.0 [required:  git+https://example.com/mine] (/t/mine)\n";
+        assert_eq!(parse_uv(git).unwrap()[0].ecosystem, None);
         assert_eq!(parse_uv("").unwrap(), vec![]);
         assert_eq!(parse_uv("No tools installed\n").unwrap(), vec![]);
         for bad in [
@@ -962,6 +1083,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(named[0].key, "pipx:zope-interface");
+        for (asked, pypi) in [
+            ("black", true),
+            ("Black[d]>=24", true),
+            ("black @ git+https://example.com/black", false),
+            ("git+https://example.com/black", false),
+            ("/home/user/src/black", false),
+            ("./black", false),
+        ] {
+            let list = format!(
+                r#"{{"venvs": {{"x": {{"metadata": {{"main_package": {{"package": "black", "package_or_url": "{asked}"}}}}}}}}}}"#
+            );
+            let got = parse_pipx(&list).unwrap();
+            assert_eq!(got[0].ecosystem.is_some(), pypi, "{asked}");
+        }
+        for arg in [
+            "--index-url",
+            "--extra-index-url=https://x",
+            "-i",
+            "-fhttps://x",
+        ] {
+            let list = format!(
+                r#"{{"venvs": {{"x": {{"metadata": {{"main_package": {{"package": "black", "pip_args": ["{arg}"]}}}}}}}}}}"#
+            );
+            assert_eq!(parse_pipx(&list).unwrap()[0].ecosystem, None, "{arg}");
+        }
         assert_eq!(parse_pipx(r#"{"venvs": {}}"#).unwrap(), vec![]);
         for bad in ["", "[]", "{}", "garbage", r#"{"venvs": {"x": {}}}"#] {
             assert!(parse_pipx(bad).is_err(), "{bad}");
@@ -980,11 +1126,17 @@ mod tests {
         assert_eq!(go_bin_dir(win, false).unwrap(), r"C:\a\bin");
         assert!(go_bin_dir(r#"{"GOBIN": "", "GOPATH": ""}"#, true).is_err());
         assert!(go_bin_dir("garbage", true).is_err());
+        assert!(go_private("garbage").is_err());
+        assert!(
+            go_private(&fixture("go-env-windows.json"))
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
     fn parses_go_version_m() {
-        let comps = parse_go_version_m(&fixture("go-version-m-windows.txt")).unwrap();
+        let comps = parse_go_version_m(&fixture("go-version-m-windows.txt"), &[]).unwrap();
         let names: Vec<_> = comps.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["go", "gofmt", "gopls"]);
         let go = find(&comps, "go");
@@ -1010,7 +1162,7 @@ mod tests {
         assert!(comps.iter().all(|c| c.ecosystem.as_deref() == Some("go")));
 
         let devel = "/home/user/go/bin/hello: go1.22.0\n\tpath\texample.com/hello/cmd/hello\n\tmod\texample.com/hello\t(devel)\t\n";
-        let comps = parse_go_version_m(devel).unwrap();
+        let comps = parse_go_version_m(devel, &[]).unwrap();
         assert_eq!(
             (
                 comps[0].name.as_str(),
@@ -1019,10 +1171,42 @@ mod tests {
             ),
             ("hello", Some("example.com/hello"), Some("(devel)"))
         );
-        assert_eq!(parse_go_version_m("").unwrap(), vec![]);
+        assert_eq!(comps[0].ecosystem, None, "no checksum: a local build");
+        let local = parse_go_version_m(&fixture("go-version-m-local-wsl.txt"), &[]).unwrap();
+        assert_eq!(
+            local[0].version.as_deref(),
+            Some("v0.0.0-20261217035428-bcad6bcb8ec2")
+        );
+        assert_eq!(local[0].ecosystem, None, "no checksum: a local build");
+        assert_eq!(parse_go_version_m("", &[]).unwrap(), vec![]);
         for bad in ["garbage\n", "\tpath\tcmd/go\n", ": go1.22\n"] {
-            assert!(parse_go_version_m(bad).is_err(), "{bad}");
+            assert!(parse_go_version_m(bad, &[]).is_err(), "{bad}");
         }
+    }
+
+    /// Expectations from `go help private`.
+    #[test]
+    fn private_go_modules_get_no_ecosystem() {
+        let env = r#"{"GOBIN": "/b", "GOPRIVATE": "*.corp.example.com,rsc.io/private", "GONOPROXY": "github.com/acme/"}"#;
+        let private = go_private(env).unwrap();
+        for (module, public) in [
+            ("git.corp.example.com/xyzzy", false),
+            ("corp.example.com/x", true),
+            ("rsc.io/private", false),
+            ("rsc.io/private/quux", false),
+            ("rsc.io/privateer", true),
+            ("github.com/acme/tool", false),
+            ("github.com/acmes/tool", true),
+        ] {
+            let text =
+                format!("/b/x: go1.26.0\n\tpath\t{module}\n\tmod\t{module}\tv1.0.0\th1:abc=\n");
+            let got = parse_go_version_m(&text, &private).unwrap();
+            assert_eq!(got[0].ecosystem.is_some(), public, "{module}");
+        }
+        assert!(go_pattern_matches(
+            "[a-z].example.com",
+            "golang.org/x/tools"
+        ));
     }
 
     #[test]

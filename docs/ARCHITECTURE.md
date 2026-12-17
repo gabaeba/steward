@@ -165,6 +165,7 @@ only as positional arguments.
 | `packages.choco` | first probed `choco`: `choco list --limit-output` | – | – | – |
 | `packages.winget` | never run; `unavailable` with the reason (or "winget not found") | – | – | – |
 | `candidates.apt` | – | – | `apt-get -s` simulation + list file dates, when dpkg listed packages | same |
+| `origins.apt` | – | – | `apt-cache policy`, when dpkg listed packages | same |
 | `wsl.distros` | `wsl.exe --list --verbose` + Lxss registry | unsupported | unsupported | – |
 | `wsl.config` | `%USERPROFILE%\.wslconfig` read in Rust | – | – | `/etc/wsl.conf` |
 
@@ -206,9 +207,17 @@ after another.
 | `packages.pip` | `pip` and `pip3`, one per directory, `pip` preferred | `pip list --user --format=json --disable-pip-version-check --no-input` | `pip:<pip path>:<normalized name>` |
 | `packages.uv` | the first `uv` (the tool directory is shared) | `uv tool list --show-paths --show-version-specifiers` | `uv:<normalized name>` |
 | `packages.pipx` | the first `pipx` (PIPX_HOME is shared) | `pipx list --json` | `pipx:<normalized name>` |
-| `packages.go` | the first `go` | `go env -json GOBIN GOPATH GOROOT`, then `go version -m <dir>` | `go:<binary path>` |
+| `packages.go` | the first `go` | `go env -json GOBIN GOPATH GOROOT GOPRIVATE GONOPROXY`, then `go version -m <dir>` | `go:<binary path>` |
 | `packages.rustup` | the first `rustup` | `rustup toolchain list -v`, then `<toolchain>/bin/rustc --version` | `rustup:<toolchain>` |
 
+- A package gets its ecosystem only when nothing says it came from elsewhere
+  than the public registry, because an online check sends names by ecosystem.
+  No ecosystem: npm and pnpm packages whose `resolved` is not on
+  `registry.npmjs.org` or whose version is a `link:` or `file:`; cargo crates
+  with a path or git source; editable pip installs; uv tools and pipx
+  applications asked for by path or URL, or with another index; Go modules without a checksum on
+  their `mod` line (built from a local checkout) or matching `GOPRIVATE` or
+  `GONOPROXY`.
 - For Go the binary directory is `GOBIN`, otherwise `bin` under the first
   `GOPATH` entry. When it does not exist (checked with `[ -d "$1" ]` on unix,
   in Rust on Windows) the source is available with no items.
@@ -264,6 +273,24 @@ compared by `diff`. Only apt has an adapter so far.
 - The capability has no item count, so it is not a diff source. Missing
   `apt-get`: `unavailable`; no dpkg packages: `skipped`; not on macOS.
 
+### Distribution packages (`origins.apt`)
+
+Says which dpkg packages are the distribution's own. The others (a vendor's
+archive, a PPA, a local `.deb`) get no `ecosystem`: the distribution's
+security advisories do not cover them, and an online check must not send their
+names.
+
+- Runs next to `candidates.apt`: `apt-cache policy`, then `apt-cache policy`
+  with every package `dpkg-query` names, in one script with both binary caches
+  set empty. Offline: identical output under `unshare -rn` on Ubuntu 26.04.
+- An archive is the distribution's when its `o=` (origin) starts with `Ubuntu`
+  or `Debian`. A package is when one of those archives has the installed
+  version, or when no archive has it any more (an update replaced it) and every
+  archive with another version is the distribution's.
+- The detail counts them and names the others. Without `apt-get`, or when the
+  output is not recognized, dpkg packages keep their ecosystem but an
+  online check must not ask about them.
+
 ### WSL configuration (`core::wslconf`)
 
 `.wslconfig` (host, read with `std::fs`) and `/etc/wsl.conf` (each scanned
@@ -301,13 +328,13 @@ Besides its key, each component carries:
 | `tools` | – | – | – | `dotted` |
 | `apps.registry` | `windows-registry` | uninstall subkey | – | `dotted` |
 | `apps.bundles` | `macos-bundle` | `CFBundleIdentifier` | – | `dotted` |
-| `packages.dpkg` | `deb` | source package | source version, when it differs from the binary version | `debian` |
+| `packages.dpkg` | `deb`; none for packages that are not the distribution's | source package | source version, when it differs from the binary version | `debian` |
 | `packages.rpm` | `rpm` | name | – | `rpm` (version printed with the epoch when there is one) |
 | `packages.pacman`, `.flatpak`, `.snap` | `pacman`, `flatpak`, `snap` | name or app id | – | none yet |
-| `packages.npm`, `.pnpm` | `npm` | package name | – | `semver` |
+| `packages.npm`, `.pnpm` | `npm`; none for linked packages and other registries | package name | – | `semver` |
 | `packages.cargo` | `crates.io` for registry crates; none for path and git installs | crate name | – | `semver` |
-| `packages.pip`, `.pipx`, `.uv` | `pypi` | PEP 503 normalized name | – | `pep440` |
-| `packages.go` | `go` | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
+| `packages.pip`, `.pipx`, `.uv` | `pypi`; none for editable installs, paths and URLs | PEP 503 normalized name | – | `pep440` |
+| `packages.go` | `go`; none for local builds and private modules | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
 | `packages.rustup` | `rustup` | toolchain name | – | `semver` |
 | `packages.choco` | `chocolatey` | package name | – | `dotted` |
 

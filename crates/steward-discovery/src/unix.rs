@@ -551,6 +551,117 @@ async fn sh_stdout<E: Exec>(exec: &E, script: &str, args: &[&str]) -> Result<Str
     }
 }
 
+/// Says which dpkg packages are the distribution's own. Others (a vendor's archive, a local
+/// file) lose their ecosystem: the distribution's advisories do not cover them.
+pub const APT_ORIGINS: &str = "origins.apt";
+
+const APT_ORIGINS_MARK: &str = "== packages";
+
+/// Every archive apt knows with its origin, then the version table of every dpkg package,
+/// from the lists on disk. `apt-cache` sits next to the `apt-get` given as `$1`. The package
+/// names stay inside the script, so their number does not matter to `wsl.exe`.
+pub const APT_ORIGINS_SCRIPT: &str = r#"LC_ALL=C; export LC_ALL; c="${1%/*}/apt-cache"; set -- -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= policy; "$c" "$@" && echo '== packages' && exec "$c" "$@" $(dpkg-query -W -f '${binary:Package} ')"#;
+
+/// `apt-cache policy` output of [`APT_ORIGINS_SCRIPT`] → for each package header (`bash`,
+/// `libc6:i386`), whether the installed version is the distribution's.
+///
+/// An archive that has the installed version decides. When none has it (a newer version
+/// replaced it), it is the distribution's if every archive with another version is.
+pub fn parse_apt_origins(text: &str) -> Result<HashMap<String, bool>, String> {
+    let (archives, packages) = text
+        .split_once(&format!("{APT_ORIGINS_MARK}\n"))
+        .ok_or("no package section")?;
+    // "<priority> <address> <suite>/<component> <arch> Packages", then "release o=Ubuntu,...".
+    let mut own = std::collections::HashSet::new();
+    let mut archive = None;
+    for line in archives.lines().map(str::trim) {
+        if let Some(release) = line.strip_prefix("release ") {
+            let origin = release.split(',').find_map(|f| f.trim().strip_prefix("o="));
+            if origin.is_some_and(|o| o.starts_with("Ubuntu") || o.starts_with("Debian")) {
+                own.extend(archive);
+            }
+        } else if let Some((priority, source)) = line.split_once(' ')
+            && priority.parse::<i32>().is_ok()
+        {
+            archive = Some(source);
+        }
+    }
+
+    let mut out = HashMap::new();
+    let mut lines = packages.lines().peekable();
+    while let Some(header) = lines.next() {
+        let Some(name) = header.strip_suffix(':').filter(|n| !n.starts_with(' ')) else {
+            return Err(langpkg::unrecognized(header));
+        };
+        // Archives that have the installed version, and those that have another one.
+        let (mut installed, mut other) = (Vec::new(), Vec::new());
+        let mut at_installed = false;
+        while let Some(line) = lines.next_if(|l| l.starts_with(' ')) {
+            // Versions are indented by 5 columns, or marked ` *** `; their sources by more.
+            if let Some(source) = line.strip_prefix("       ") {
+                let Some((_, source)) = source.trim_start().split_once(' ') else {
+                    return Err(langpkg::unrecognized(line));
+                };
+                if source != "/var/lib/dpkg/status" {
+                    let list = if at_installed {
+                        &mut installed
+                    } else {
+                        &mut other
+                    };
+                    list.push(own.contains(source));
+                }
+            } else if line.starts_with(" *** ") || line.starts_with("     ") {
+                at_installed = line.starts_with(" *** ");
+            }
+        }
+        let distribution = if installed.is_empty() {
+            !other.is_empty() && other.iter().all(|o| *o)
+        } else {
+            installed.contains(&true)
+        };
+        out.insert(name.to_string(), distribution);
+    }
+    Ok(out)
+}
+
+async fn apt_origins<E: Exec>(
+    exec: &E,
+    apt_get: Option<&str>,
+    components: &mut [Component],
+) -> Capability {
+    let cap = |status| Capability::new(APT_ORIGINS, status);
+    let Some(apt_get) = apt_get else {
+        return cap(CapabilityStatus::Unavailable).detail("apt-get not found");
+    };
+    if !components.iter().any(|c| c.source == DPKG_SOURCE) {
+        return cap(CapabilityStatus::Skipped).detail("no dpkg packages");
+    }
+    let origins = match sh_stdout(exec, APT_ORIGINS_SCRIPT, &[apt_get])
+        .await
+        .and_then(|s| parse_apt_origins(&s))
+    {
+        Ok(o) => o,
+        Err(e) => return cap(CapabilityStatus::Failed).detail(format!("apt-cache: {e}")),
+    };
+    let (mut own, mut others) = (0, Vec::new());
+    for c in components.iter_mut().filter(|c| c.source == DPKG_SOURCE) {
+        // Key `dpkg:<name>:<arch>`; apt leaves the native architecture out of its header.
+        let id = c.key.strip_prefix("dpkg:").unwrap_or(&c.key);
+        let known = origins.get(id).or_else(|| origins.get(&c.name));
+        if known.copied().unwrap_or(false) {
+            own += 1;
+        } else {
+            c.ecosystem = None;
+            others.push(c.name.clone());
+        }
+    }
+    let mut detail = format!("{own} packages from the distribution");
+    if !others.is_empty() {
+        detail.push_str(&format!("; from elsewhere: {}", others.join(", ")));
+    }
+    cap(CapabilityStatus::Available).detail(detail)
+}
+
 async fn apt_candidates<E: Exec>(
     exec: &E,
     apt_get: Option<&str>,
@@ -675,6 +786,7 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
                 .iter()
                 .map(|(id, ..)| *id)
                 .chain((!opts.macos).then_some(APT_CANDIDATES))
+                .chain((!opts.macos).then_some(APT_ORIGINS))
                 .chain(langpkg::CAPABILITIES)
             {
                 out.capabilities.push(
@@ -743,6 +855,9 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
             .map(|c| c.path.as_str());
         let cap = apt_candidates(exec, apt_get, &mut out.components).await;
         out.capabilities.push(cap.took(t));
+        let t = Instant::now();
+        let cap = apt_origins(exec, apt_get, &mut out.components).await;
+        out.capabilities.push(cap.took(t));
     }
     out.capabilities.extend(lang_caps);
     out.components.extend(lang_comps);
@@ -771,6 +886,7 @@ async fn os_info<E: Exec>(exec: &E, macos: bool) -> (Option<OsInfo>, Capability)
                         family: "linux".into(),
                         name: name.clone(),
                         version: kv.get("VERSION_ID").cloned(),
+                        distro_id: kv.get("ID").cloned(),
                         build: kv.get("BUILD_ID").cloned(),
                         ..Default::default()
                     }),
@@ -969,6 +1085,30 @@ mod tests {
         assert!(parse_dpkg("a\t1.0\tamd64\tii \n").is_err());
         assert!(parse_dpkg("<html>not dpkg</html>\n").is_err());
         assert_eq!(parse_dpkg("").unwrap(), vec![]);
+    }
+
+    #[test]
+    fn tells_distribution_packages_from_others() {
+        let o = parse_apt_origins(&fixture("unix/apt-cache-policy.txt")).unwrap();
+        for (name, distribution) in [
+            ("adduser", true),
+            ("libc6", true),
+            ("apt", true),
+            // Only in the dpkg status file: an update replaced it in the archive.
+            ("patch", true),
+            ("tmux", true),
+            ("docker-ce", false),
+            // A vendor's build of a package the distribution also has.
+            ("nodejs", false),
+            // Installed from a file.
+            ("acme-internal", false),
+        ] {
+            assert_eq!(o.get(name), Some(&distribution), "{name}");
+        }
+        assert_eq!(o.len(), 10);
+        for bad in ["", "Package files:\n", "x\n== packages\nE: broken\n"] {
+            assert!(parse_apt_origins(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

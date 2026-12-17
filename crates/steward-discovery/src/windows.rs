@@ -180,6 +180,7 @@ mod imp {
             }),
             kernel: None,
             arch: Some(std::env::consts::ARCH.to_string()),
+            distro_id: None,
         })
     }
 

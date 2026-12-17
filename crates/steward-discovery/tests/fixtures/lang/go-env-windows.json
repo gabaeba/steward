@@ -1,5 +1,7 @@
 {
 	"GOBIN": "C:\\Users\\user\\go\\bin",
+	"GONOPROXY": "",
 	"GOPATH": "C:\\Users\\user\\go",
+	"GOPRIVATE": "",
 	"GOROOT": "C:\\Program Files\\Go"
 }

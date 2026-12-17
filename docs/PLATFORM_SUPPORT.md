@@ -68,9 +68,11 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `packages.go`, `.pip`, `.uv` | 4 Real env (4 Go binaries; pip and uv with 0 items) | 4 Real env (pip 0, uv 1 tool, Go with no `~/go/bin`; test tools installed for this) | 3 Fixtures (proven offline in WSL with `unshare -rn`) | 3 Fixtures (type-checked only; not shown offline on macOS yet) |
 | `packages.pnpm` | 4 Real env as "unavailable" only | 4 Real env (empty global dir) | 3 Fixtures | 3 Fixtures (type-checked only) |
 | `packages.pipx` | 4 Real env as "unavailable" only | 4 Real env (1 application; test tools installed for this) | 3 Fixtures (recorded in WSL) | 3 Fixtures (type-checked only; not shown offline on macOS yet) |
+| Origin of language packages (no ecosystem for local and private ones, M5) | 4 Real env (nothing local installed; every package kept its ecosystem) | 4 Real env (same); the formats of linked, local and unpublished installs recorded from throwaway installs | 3 Fixtures | 3 Fixtures (type-checked only) |
 | `packages.choco` | 4 Real env (27 packages) | – | – | – |
 | `packages.winget` | reported as not run, by design (owner decision 5) | – | – | – |
 | `candidates.apt` | – | 4 Real env (55 candidates, dated) | 3 Fixtures (recorded in WSL; ran in the CLI smoke test inside WSL, output not checked) | – |
+| `origins.apt` | – | 4 Real env (689 of 689 packages from the distribution; a vendor archive and a local package only in a recorded, simulated apt configuration) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only | – |
 | `wsl.config` | 4 Real env (`.wslconfig`, 4 settings) | 4 Real env (`/etc/wsl.conf`, 2 settings) | – | – |
 | Scoop, Homebrew, dnf/pacman/flatpak candidates | – (no adapter: not proven offline, M3) | – | – | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |

@@ -1,0 +1,2 @@
+stewpriv v1.0.0 [required: file:///home/user/whl/stewpriv-1.0.0-py3-none-any.whl] (/home/user/.local/share/uv/tools/stewpriv)
+- stewpriv (/home/user/.local/bin/stewpriv)

@@ -1,0 +1,137 @@
+Package files:
+ 100 /var/lib/dpkg/status
+     release a=now
+ 500 http://security.ubuntu.com/ubuntu resolute-security/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin security.ubuntu.com
+ 500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-security,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin security.ubuntu.com
+ 100 http://archive.ubuntu.com/ubuntu resolute-backports/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-backports,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute-updates,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/multiverse amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=multiverse,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/restricted amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=restricted,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/universe amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=universe,b=amd64
+     origin archive.ubuntu.com
+ 500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+     release v=26.04,o=Ubuntu,a=resolute,n=resolute,l=Ubuntu,c=main,b=amd64
+     origin archive.ubuntu.com
+ 500 https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages
+     release o=Docker,a=resolute,n=resolute,l=Docker CE,c=stable,b=amd64
+     origin download.docker.com
+Pinned packages:
+== packages
+adduser:
+  Installed: 3.153ubuntu1
+  Candidate: 3.153ubuntu1
+  Version table:
+ *** 3.153ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+apt:
+  Installed: 3.2.1ubuntu0.1
+  Candidate: 3.2.2ubuntu0.1
+  Version table:
+     3.2.2ubuntu0.1 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+ *** 3.2.1ubuntu0.1 500
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     3.2.0 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+libc6:
+  Installed: 2.43-2ubuntu2.8
+  Candidate: 2.43-2ubuntu2.8
+  Version table:
+ *** 2.43-2ubuntu2.8 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+        100 /var/lib/dpkg/status
+     2.43-2ubuntu2 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+bash:
+  Installed: 5.3-2ubuntu1
+  Candidate: 5.3-2ubuntu1
+  Version table:
+ *** 5.3-2ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+        100 /var/lib/dpkg/status
+patch:
+  Installed: 2.8-2ubuntu0.26.04.1
+  Candidate: 2.8-2ubuntu0.26.04.2
+  Version table:
+     2.8-2ubuntu0.26.04.2 500
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+ *** 2.8-2ubuntu0.26.04.1 100
+        100 /var/lib/dpkg/status
+     2.8-2build1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+base-files:
+  Installed: 14ubuntu6.2
+  Candidate: 14ubuntu6.3
+  Version table:
+     14ubuntu6.3 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+ *** 14ubuntu6.2 100
+        100 /var/lib/dpkg/status
+     14ubuntu6 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages
+docker-ce:
+  Installed: 5:29.0.0-1~ubuntu.26.04~resolute
+  Candidate: 5:29.0.1-1~ubuntu.26.04~resolute
+  Version table:
+     5:29.0.1-1~ubuntu.26.04~resolute 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages
+ *** 5:29.0.0-1~ubuntu.26.04~resolute 100
+        100 /var/lib/dpkg/status
+nodejs:
+  Installed: 26.1.0-1nodesource1
+  Candidate: 26.1.0-1nodesource1
+  Version table:
+ *** 26.1.0-1nodesource1 500
+        500 https://download.docker.com/linux/ubuntu resolute/stable amd64 Packages
+        100 /var/lib/dpkg/status
+     22.22.1+dfsg+~cs22.19.15-1ubuntu1 500
+        500 http://archive.ubuntu.com/ubuntu resolute/universe amd64 Packages
+acme-internal:
+  Installed: 1.0
+  Candidate: 1.0
+  Version table:
+ *** 1.0 100
+        100 /var/lib/dpkg/status
+tmux:
+  Installed: 3.6a-2ubuntu0.2
+  Candidate: 3.6a-2ubuntu0.3
+  Version table:
+     3.6a-2ubuntu0.3 500
+        500 http://archive.ubuntu.com/ubuntu resolute-updates/main amd64 Packages
+ *** 3.6a-2ubuntu0.2 100
+        100 /var/lib/dpkg/status
+     3.6a-2ubuntu0.1 500
+        500 http://security.ubuntu.com/ubuntu resolute-security/main amd64 Packages
+     3.6a-2 500
+        500 http://archive.ubuntu.com/ubuntu resolute/main amd64 Packages

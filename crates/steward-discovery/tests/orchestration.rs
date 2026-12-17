@@ -11,7 +11,7 @@ use steward_core::{CapabilityStatus, Component, ComponentKind, EnvKind, Environm
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::langpkg::{self, DIR_EXISTS_SCRIPT};
 use steward_discovery::tools::OWN_DIR_FIRST_SCRIPT;
-use steward_discovery::unix::{APT_LISTS_SCRIPT, APT_SIMULATE_SCRIPT};
+use steward_discovery::unix::{APT_LISTS_SCRIPT, APT_ORIGINS_SCRIPT, APT_SIMULATE_SCRIPT};
 use steward_discovery::wsl::WSL_CONF_SCRIPT;
 use steward_discovery::{scan_wsl_distro, windows};
 
@@ -98,6 +98,8 @@ fn ubuntu(program: &str, args: &[&str]) -> Result<CommandOutput, ExecError> {
             ok(fixture("unix/df-root-wsl.txt"))
         } else if script == APT_SIMULATE_SCRIPT && args[3..] == ["/usr/bin/apt-get"] {
             ok(fixture("unix/apt-get-s-dist-upgrade.txt"))
+        } else if script == APT_ORIGINS_SCRIPT && args[3..] == ["/usr/bin/apt-get"] {
+            ok(fixture("unix/apt-cache-policy.txt"))
         } else if script == APT_LISTS_SCRIPT {
             ok(fixture("unix/apt-lists-stat.txt"))
         } else if script == WSL_CONF_SCRIPT {
@@ -723,6 +725,48 @@ async fn apt_candidates_attach_to_dpkg_packages() {
         "{}",
         detail(&r, "candidates.apt")
     );
+}
+
+#[tokio::test]
+async fn packages_from_elsewhere_lose_the_distribution_ecosystem() {
+    let exec = FixtureExec::new(|program, args| match program {
+        "/usr/bin/dpkg-query" => {
+            let row = |n: &str, v: &str, a: &str| format!("{n}\t{v}\t{a}\tii \t{n}\t{v}\n");
+            ok(row("libc6", "2.43-2ubuntu2.8", "amd64")
+                + &row("patch", "2.8-2ubuntu0.26.04.1", "amd64")
+                + &row("docker-ce", "5:29.0.0-1~ubuntu.26.04~resolute", "amd64")
+                + &row("acme-internal", "1.0", "all")
+                + &row("unheard-of", "1.0", "all"))
+        }
+        _ => ubuntu(program, args),
+    });
+    let r = scan(&exec).await;
+    assert_eq!(
+        detail(&r, "origins.apt"),
+        "2 packages from the distribution; from elsewhere: docker-ce, acme-internal, unheard-of"
+    );
+    for (key, ecosystem) in [
+        ("dpkg:libc6:amd64", Some("deb")),
+        ("dpkg:patch:amd64", Some("deb")),
+        ("dpkg:docker-ce:amd64", None),
+        ("dpkg:acme-internal:all", None),
+        ("dpkg:unheard-of:all", None),
+    ] {
+        assert_eq!(by_key(&r, key).ecosystem.as_deref(), ecosystem, "{key}");
+    }
+
+    let broken = FixtureExec::new(|program, args| {
+        if program == "/bin/sh" && args[1] == APT_ORIGINS_SCRIPT {
+            return exit(
+                100,
+                "E: The package lists or status file could not be parsed",
+            );
+        }
+        ubuntu(program, args)
+    });
+    let r = scan(&broken).await;
+    let cap = r.capability("origins.apt").unwrap();
+    assert_eq!(cap.status, CapabilityStatus::Failed);
 }
 
 #[tokio::test]

@@ -72,6 +72,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   all data). Keyboard and screen-reader accessible; light and dark themes.
   Flags `--db`, `--config`, `--display N` and `--no-activate`. It never uses
   the network.
+- Scans of Linux hosts and WSL distros tell the distribution's own dpkg
+  packages from a vendor's or local ones, from the package lists already on
+  disk (`origins.apt`).
 
 ### Changed
 
@@ -88,6 +91,12 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema version 4 (expected findings). steward
   upgrades an older database automatically the first time it opens it; a
   steward built before this change refuses the upgraded file.
+- Packages that did not come from their public registry or distribution have
+  no `ecosystem` in `--json` output: linked npm and pnpm packages, editable
+  pip installs, uv tools and pipx applications installed from a path, a URL or
+  another index, Go binaries built from a local checkout, modules matching
+  `GOPRIVATE` or `GONOPROXY`, and dpkg packages from a vendor's archive or a
+  local file.
 - `steward health --json` lists findings marked as expected under
   `"expected"` instead of `"findings"`.
 - rpm package versions include the epoch when the package has one. On rpm

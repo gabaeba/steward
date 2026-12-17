@@ -1,0 +1,14 @@
+{
+  "name": "lib",
+  "dependencies": {
+    "@private/linked-tool": {
+      "version": "1.2.3",
+      "resolved": "file:../../../../localpkg",
+      "overridden": false
+    },
+    "npm": {
+      "version": "10.9.9",
+      "overridden": false
+    }
+  }
+}

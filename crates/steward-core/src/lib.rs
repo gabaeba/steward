@@ -88,6 +88,10 @@ pub struct OsInfo {
     pub build: Option<String>,
     pub kernel: Option<String>,
     pub arch: Option<String>,
+    /// Linux: `ID` from os-release (`ubuntu`, `debian`), which decides whose security
+    /// advisories apply. `None` elsewhere and in scans made before it was recorded.
+    #[serde(default)]
+    pub distro_id: Option<String>,
 }
 
 impl OsInfo {
@@ -346,7 +350,13 @@ impl ScanReport {
             .collect();
         if let Some(os) = &mut self.os {
             os.name = clean(&os.name);
-            for f in [&mut os.version, &mut os.build, &mut os.kernel, &mut os.arch] {
+            for f in [
+                &mut os.version,
+                &mut os.build,
+                &mut os.kernel,
+                &mut os.arch,
+                &mut os.distro_id,
+            ] {
                 *f = clean_opt(f.take());
             }
         }

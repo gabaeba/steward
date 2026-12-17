@@ -1,0 +1,10 @@
+/home/user/go/bin/tool: go1.26.8
+	path	example.com/private/tool
+	mod	example.com/private/tool	v0.0.0-20261217035428-bcad6bcb8ec2	
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	GOARCH=amd64
+	build	GOOS=linux
+	build	vcs=git
+	build	vcs.revision=bcad6bcb8ec2a188e75a46f33864b7f86810f2f9
+	build	vcs.modified=false
