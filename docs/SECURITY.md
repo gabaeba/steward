@@ -48,8 +48,8 @@ nothing it does not have to, and keep what it learns local.
 |---|---|---|
 | Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. | Same rule for action execution. |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
-| Malicious release notes, prompt injection | Not fetched in Phase 1. | Phase 2: stored as capped, sanitized plain text with its source; classifications use structured fields only (see "Untrusted text"). Phase 5: an optional LLM may summarize text but never act on instructions in it. |
-| Compromised repositories / packages | Not fetched in Phase 1. | Evidence-based update classification; never auto-update without policy approval. |
+| Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
+| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. steward installs nothing. | Never auto-update without policy approval. |
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
 | Privilege escalation | No elevation code. Programs run with the user's rights. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
@@ -77,8 +77,11 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   when part of the answers is already stored). Without a terminal to ask on it sends
   nothing unless `--yes` is passed (owner, 2026-12-17).
 - With no network, or a source down, the check reports that source as
-  unavailable. Its items become "Insufficient information", never "Safe to
-  update".
+  unavailable and its items as "insufficient information".
+- `steward updates` and `steward explain` contact nothing. They use stored answers
+  for 7 days (owner, 2026-12-17) and show how old they are. Without an answer an
+  update is "Insufficient information", never "Safe to update". Only an update in the
+  distribution's security archive, which the scan knows, is recommended without one.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
@@ -93,9 +96,11 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   names to the crates.io index. The dry run always lists them first. The
   owner chose these per-item queries over downloading whole advisory
   databases (4 MB to 956 MB per ecosystem) on 2026-12-16.
-- OSV.dev also gets the newer version a registry or apt named, to see which
-  advisories an update fixes, and the ids of advisory records steward reads.
-  For an installed Go it gets Go's version.
+- OSV.dev also gets the newer version a registry or the distribution's own archive
+  named, to see which advisories an update fixes, and the ids of advisory records
+  steward reads. For an installed Go it gets Go's version and the newer one, also that
+  of a later release line when the installed one has none. A version from another
+  apt archive is not sent.
 - nodejs.org, go.dev and endoflife.date get no name and no version: each is one
   public document, the same for everybody, at a constant address. The dry run
   says so and names the installed products it is read for. That a computer asks
@@ -195,8 +200,10 @@ fetched text are data:
   so every classification can cite where its evidence came from.
 
 Instructions inside fetched text have no effect: the classification rules
-are deterministic code over structured fields (advisory ranges, end-of-life
-dates, version numbers, release dates, yanked or deprecated flags). When an
+(`steward_app::updates`) are deterministic code over structured fields (advisory
+lists, end-of-life dates, version numbers, release dates, yanked or deprecated
+flags). A registry's own deprecation message is quoted in an explanation; only
+that there is one counts. When an
 optional AI summarizer arrives (Phase 5), its output is also untrusted text
 and cannot change a classification or start an action.
 
@@ -225,6 +232,9 @@ and cannot change a classification or start an action.
   steward can still show a sibling's notes when the 15 newest releases are all
   the sibling's, under one prefix, and it reached the same version number within
   3 days. The tag and the link are shown with them.
+- An apt archive is recognized as the distribution's by its label (`Ubuntu`,
+  `Debian-Security`), because that is what `apt-get -s` prints. A vendor's archive
+  that labels itself `Ubuntu` would be taken for the distribution's.
 - Windows adds some root certificates to its store only when a program that
   uses its own TLS needs them. steward reads the store as it is, so on a new
   Windows installation a source can fail with "UnknownIssuer" until then.

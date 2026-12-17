@@ -4,16 +4,21 @@
 //! other things `run` sends are versions and advisory ids the sources themselves returned.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::RangeInclusive;
 use std::sync::mpsc;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
-use steward_core::evidence::{AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, Subject};
-use steward_core::text::parse_utc;
-use steward_core::version::{Scheme, compare};
+use steward_core::evidence::{
+    Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Subject,
+};
+use steward_core::text::{format_day, parse_utc};
+use steward_core::version::{Scheme, compare, is_major, is_prerelease};
 use steward_core::{CapabilityStatus, Component, OsInfo, ScanReport, ecosystem};
 use steward_discovery::langpkg::pep503;
-use steward_discovery::unix::{APT_CANDIDATES, APT_ORIGINS};
+use steward_discovery::unix::{
+    APT_CANDIDATES, APT_ORIGINS, from_distribution, from_security_archive,
+};
 use steward_discovery::windows::CHOCO_ORIGINS;
 use steward_online::fetch::Session;
 use steward_online::parse::{self, OsvQuery};
@@ -33,7 +38,7 @@ const OSV_PAGES: usize = 30;
 const MAX_ADVISORIES: usize = 40;
 /// Answers nobody asked for again this long after they expired are deleted.
 const KEEP_EXPIRED_MS: i64 = 90 * DAY_MS;
-const DAY_MS: i64 = 24 * 3600 * 1000;
+pub(crate) const DAY_MS: i64 = 24 * 3600 * 1000;
 /// A package and its release notes are published at most this far apart. Minutes are usual;
 /// Node.js dates a release two days before it publishes the notes.
 const SAME_RELEASE_MS: i64 = 3 * DAY_MS;
@@ -97,7 +102,11 @@ struct Item {
     /// version, or that there is none.
     registry: Option<Source>,
     candidate: Option<String>,
-    /// `candidate` in the terms advisories use, when that is known.
+    /// The archives apt would install `candidate` from, and the day of their index.
+    origin: Option<String>,
+    as_of_ms: Option<i64>,
+    /// `candidate` in the terms advisories use, when that is known and the distribution's
+    /// advisories cover it.
     candidate_for_advisories: Option<String>,
     /// Set for runtimes and the operating system: their newer versions and support dates come
     /// from whole documents.
@@ -106,7 +115,7 @@ struct Item {
     /// installed Go, whose standard library and tools are separate packages there.
     osv: Vec<(String, String)>,
     /// What the scan could not tell.
-    missing: Option<String>,
+    missing: Option<Missing>,
 }
 
 /// Components the check does not ask about, with the reason.
@@ -168,6 +177,48 @@ pub struct Support {
     pub what: Option<String>,
     pub ended: bool,
     pub ends_ms: Option<i64>,
+    /// The vendor's own list of supported lines leaves this one out too.
+    pub dropped_by_vendor: bool,
+}
+
+/// The newest release of a later release line than the installed one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LaterLine {
+    pub version: String,
+    pub published_ms: Option<i64>,
+    /// The day of the line's first release.
+    pub started_ms: Option<i64>,
+    /// Its vendor marks it as a security release of its own line, which says nothing about the
+    /// installed one.
+    pub security: bool,
+}
+
+/// What an answer, or a missing one, is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// Which versions there are.
+    Versions,
+    /// Whether one of them is newer than the installed one.
+    Comparison,
+    ReleaseDate,
+    Advisories,
+    Support,
+    ReleaseNotes,
+}
+
+/// Something no source could tell, and why.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Missing {
+    pub about: Topic,
+    pub why: String,
+}
+
+/// A row of the evidence table.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Cited {
+    pub about: Topic,
+    pub id: i64,
 }
 
 /// Where the newer version's release notes are. Their text is in the evidence row.
@@ -191,28 +242,42 @@ pub struct ItemReport {
     /// the newest of the installed release line.
     pub newer: Option<String>,
     pub newer_published_ms: Option<i64>,
+    /// Only endoflife.date, which volunteers keep, gives that day.
+    pub community_date: bool,
+    /// `newer` is a new major version. `None`: its version numbers do not say.
+    pub major: Option<bool>,
+    pub prerelease: bool,
+    /// The distribution's own archive that has `newer`, as apt names it. It gives no release
+    /// date, only when its index was made.
+    pub archive: Option<String>,
+    pub archive_as_of_ms: Option<i64>,
     /// Why the source advises against the newer or the installed version, if it does. An
     /// installed pre-release, or one older than the releases steward keeps, is not looked up.
     pub newer_withdrawn: Option<String>,
     pub installed_withdrawn: Option<String>,
+    /// When `newer` is advised against: the newest version between it and the installed one
+    /// that is not.
+    pub good_version: Option<String>,
+    /// The registry still offers the installed version.
+    pub installed_offered: bool,
     /// Advisories that cover the installed version. `None`: not known.
     pub advisories: Option<Vec<String>>,
-    /// Those of them that do not cover the newer version. `None`: not known.
+    /// Those of them that do not cover the newer version, and those that cover only the newer
+    /// version. `None`: not known. The newer version is `newer`, or `newest_line` when the
+    /// installed line has nothing newer.
     pub fixed_by_newer: Option<Vec<String>>,
-    /// Runtimes: the newest release of a later release line than the installed one.
-    pub newest_line: Option<String>,
-    /// Runtimes: a newer release of the installed line that its vendor marks as a security
-    /// release.
+    pub added_by_newer: Option<Vec<String>>,
+    pub newest_line: Option<LaterLine>,
+    /// A newer release that its vendor marks as a security release: Node.js in its index, a
+    /// distribution by publishing it in its security archive.
     pub security_release: Option<String>,
     pub support: Option<Support>,
-    /// Release notes of `newer`, or why there are none. They inform; nothing is missing
+    /// Release notes of the newer version, or why there are none. They inform; nothing is missing
     /// without them.
     pub notes: Option<Notes>,
     pub notes_missing: Option<String>,
-    /// Why there is not enough information, if there is not.
-    pub missing: Vec<String>,
-    /// Rows of the evidence table this came from.
-    pub evidence: Vec<i64>,
+    pub missing: Vec<Missing>,
+    pub evidence: Vec<Cited>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -247,8 +312,14 @@ type Answer<T> = std::result::Result<T, String>;
 /// Questions that could not be answered in this run.
 type Failures = HashMap<Question, String>;
 
-/// Reads the latest scan of each environment and works out what a check would ask.
-pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i64) -> Result<Plan> {
+/// What the latest scan of each environment has that online sources can be asked about.
+struct Scanned {
+    environments: Vec<(String, i64)>,
+    items: Vec<Item>,
+    not_asked: Vec<NotAsked>,
+}
+
+fn scanned(store: &Store, selectors: &[String], opts: &CheckOptions) -> Result<Scanned> {
     let mut environments = Vec::new();
     let mut items = Vec::new();
     let mut not_asked: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -280,10 +351,34 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
         }
     }
 
+    Ok(Scanned {
+        environments,
+        items,
+        not_asked: not_asked
+            .into_iter()
+            .map(|(reason, names)| NotAsked { reason, names })
+            .collect(),
+    })
+}
+
+/// Reads the latest scan of each environment and works out what a check would ask.
+pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i64) -> Result<Plan> {
+    let Scanned {
+        environments,
+        items,
+        not_asked,
+    } = scanned(store, selectors, opts)?;
+
     // What the stored answers already say about newer versions. A registry asked again may
     // name another one, which the disclosure says in words.
     let none = Failures::new();
-    let items = with_newer(store, &none, opts, items)?;
+    let reader = Reader {
+        store,
+        failures: &none,
+        opts,
+        window: None,
+    };
+    let items = reader.with_newer(items)?;
 
     let fresh = |(url, subject): &Question| -> Result<bool> {
         let stored = store.evidence(url, subject)?;
@@ -331,7 +426,7 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
             continue;
         }
         // Only a repository known by now can be listed, so only such a one will be asked.
-        let Some(repository) = i.repository(store, &none)? else {
+        let Some(repository) = reader.repository(i)? else {
             continue;
         };
         let notes = newer
@@ -349,7 +444,7 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
         a.1 &= is_fresh;
     }
     // The last check can have left advisory records to read.
-    let unread = !wanted_advisories(store, &none, &items)?.is_empty();
+    let unread = !reader.wanted_advisories(&items)?.is_empty();
     let mut disclosures: Vec<Disclosure> = Vec::new();
     for source in Source::ALL {
         let asks: Vec<Ask> = asks
@@ -388,10 +483,7 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
     Ok(Plan {
         environments,
         disclosures,
-        not_asked: not_asked
-            .into_iter()
-            .map(|(reason, names)| NotAsked { reason, names })
-            .collect(),
+        not_asked,
         items: items.into_iter().map(|(i, _)| i).collect(),
     })
 }
@@ -450,7 +542,25 @@ fn item(
         return Err("not a name its registry could have".into());
     }
     let candidates_known = registry.is_some() || available(APT_CANDIDATES);
-    let candidate = c.candidate.as_ref().map(|x| x.version.clone());
+    let mut missing = (!candidates_known).then(|| Missing {
+        about: Topic::Versions,
+        why: "the scan could not read which updates are available".into(),
+    });
+    // A pinned archive can make apt propose an older version. Both are binary versions.
+    let known = c.candidate.as_ref().filter(|x| {
+        let order = compare(scheme, &x.version, c.version.as_deref().unwrap_or_default());
+        if order.is_none() {
+            missing = Some(Missing {
+                about: Topic::Comparison,
+                why: format!("the installed version and {} cannot be compared", x.version),
+            });
+        }
+        order.is_some_and(|o| o.is_gt())
+    });
+    let candidate = known.map(|x| x.version.clone());
+    let origin = known.and_then(|x| x.origin.clone());
+    let as_of_ms = known.and_then(|x| x.as_of_ms);
+    let own = origin.as_deref().is_some_and(from_distribution);
     Ok(Item {
         environment: environment.to_string(),
         key: c.key.clone(),
@@ -461,16 +571,20 @@ fn item(
         scheme,
         registry,
         // apt names the candidate's binary version. It is the source version too, except for
-        // packages where the two already differ: there the source version is not known.
-        candidate_for_advisories: candidate.clone().filter(|_| c.package_version.is_none()),
+        // packages where the two already differ: there the source version is not known. A
+        // vendor's version sorts above every fixed one and would read as fixing everything.
+        candidate_for_advisories: candidate
+            .clone()
+            .filter(|_| own && c.package_version.is_none()),
         candidate,
+        origin,
+        as_of_ms,
         product: None,
         osv: osv
             .into_iter()
             .map(|eco| (eco, package.to_string()))
             .collect(),
-        missing: (!candidates_known)
-            .then(|| "the scan could not read which updates are available".to_string()),
+        missing,
     })
 }
 
@@ -529,6 +643,8 @@ fn product_item(environment: &str, ecosystem: &str, product: Product) -> Item {
         scheme: Scheme::Dotted,
         registry: None,
         candidate: None,
+        origin: None,
+        as_of_ms: None,
         candidate_for_advisories: None,
         product: Some(product),
         osv: Vec::new(),
@@ -557,46 +673,20 @@ fn osv_question(ecosystem: &str, package: &str, version: &str) -> Question {
     )
 }
 
-/// The stored answer to a question, or why asking for it failed. An expired answer its source
-/// did not confirm does not count once asking failed.
-fn answer(store: &Store, failures: &Failures, q: &Question) -> Result<Answer<Evidence>> {
-    if let Some(why) = failures.get(q) {
-        return Ok(Err(why.clone()));
-    }
-    Ok(store
-        .evidence(&q.0, &q.1)?
-        .ok_or_else(|| "not asked".to_string()))
-}
-
 /// What each source says about a product's release lines, the vendor's list first, with the
 /// row id.
 type LineAnswers = Vec<(Source, Answer<(Lines, i64)>)>;
-
-fn product_lines(
-    store: &Store,
-    failures: &Failures,
-    opts: &CheckOptions,
-    i: &Item,
-) -> Result<LineAnswers> {
-    let mut out = Vec::new();
-    for (source, q) in i.questions(opts) {
-        let found = answer(store, failures, &q)?.and_then(|e| match e.facts {
-            Facts::Lines(l) => Ok((l, e.id)),
-            _ => Err(format!("{} does not list {}", source.title(), i.package)),
-        });
-        out.push((source, found));
-    }
-    Ok(out)
-}
 
 #[derive(Debug, Default)]
 struct ProductReleases {
     newer: Option<String>,
     newer_published_ms: Option<i64>,
-    newest_line: Option<String>,
+    newest_line: Option<LaterLine>,
     security_release: Option<String>,
     /// The newest release of the line, when it cannot be compared with the installed version.
     unreadable: Option<String>,
+    /// Some source lists releases of the installed line.
+    line_listed: bool,
 }
 
 /// The vendor's own list decides where it has the installed line; endoflife.date fills in the
@@ -607,134 +697,502 @@ fn product_releases(p: &Product, answers: &LineAnswers) -> ProductReleases {
         return out;
     }
     let newer = |v: &str| p.compare(v, &p.version).is_some_and(|o| o.is_gt());
+    let newest = |l: &&Lines| -> Option<ReleaseLine> {
+        let released = l.lines.iter().filter_map(|x| Some((x, x.latest.as_ref()?)));
+        released
+            .max_by(|(_, a), (_, b)| p.compare(a, b).unwrap_or(std::cmp::Ordering::Equal))
+            .map(|(line, _)| line.clone())
+    };
     let lists: Vec<&Lines> = answers
         .iter()
         .filter_map(|(_, a)| Some(&a.as_ref().ok()?.0))
         .collect();
-    let own: Vec<_> = lists.iter().filter_map(|l| p.line(l)).collect();
+    let own: Vec<ReleaseLine> = if p.one_line {
+        lists.iter().filter_map(newest).collect()
+    } else {
+        lists.iter().filter_map(|l| p.line(l).cloned()).collect()
+    };
+    out.line_listed = !own.is_empty();
     let latest = own.iter().find_map(|l| l.latest.as_ref());
     out.unreadable = latest
         .filter(|v| p.compare(v, &p.version).is_none())
         .cloned();
+    let published = |lines: &[ReleaseLine], version: &str| {
+        let mut same = lines
+            .iter()
+            .filter(|l| l.latest.as_deref() == Some(version));
+        same.find_map(|l| l.latest_published_ms)
+    };
     if let Some(latest) = latest
         && newer(latest)
     {
-        out.newer_published_ms = own
-            .iter()
-            .filter(|l| l.latest.as_ref() == Some(latest))
-            .find_map(|l| l.latest_published_ms);
+        out.newer_published_ms = published(&own, latest);
         out.newer = Some(latest.clone());
     }
     let security = own.iter().find_map(|l| l.security.clone());
     out.security_release = security.filter(|v| newer(v));
-    let newest = lists.iter().find_map(|l| {
-        let released = l.lines.iter().filter_map(|x| Some((x, x.latest.as_ref()?)));
-        released.max_by(|(_, a), (_, b)| p.compare(a, b).unwrap_or(std::cmp::Ordering::Equal))
-    });
-    out.newest_line = newest
-        .filter(|(line, v)| newer(v) && own.iter().all(|o| o.name != line.name))
-        .map(|(_, v)| v.clone());
+    let later = lists
+        .iter()
+        .find_map(newest)
+        .filter(|line| own.iter().all(|o| o.name != line.name));
+    if let Some(line) = later
+        && let Some(version) = line.latest.filter(|v| newer(v))
+    {
+        let everywhere: Vec<ReleaseLine> = lists
+            .iter()
+            .flat_map(|l| l.lines.iter().filter(|l| l.name == line.name).cloned())
+            .collect();
+        out.newest_line = Some(LaterLine {
+            published_ms: published(&everywhere, &version),
+            started_ms: everywhere.iter().find_map(|l| l.started_ms),
+            security: everywhere
+                .iter()
+                .any(|l| l.security.as_deref() == Some(version.as_str())),
+            version,
+        });
+    }
     out
 }
 
-/// Pairs each item with the version to compare its installed one with, when that is newer.
-fn with_newer(
+/// Reads what the stored answers say. It contacts nothing and writes nothing.
+struct Reader<'a> {
+    store: &'a Store,
+    failures: &'a Failures,
+    opts: &'a CheckOptions,
+    /// Answers retrieved at another time do not count. `None` during a check, which has just
+    /// asked again for everything that expired.
+    window: Option<RangeInclusive<i64>>,
+}
+
+/// The reports of the latest scans from stored answers alone.
+pub struct StoredReports {
+    /// Environment selectors with the start of the scan.
+    pub environments: Vec<(String, i64)>,
+    pub items: Vec<ItemReport>,
+    pub not_asked: Vec<NotAsked>,
+}
+
+/// What a check reported, or would now, from the stored answers. Contacts nothing. Answers
+/// older than `max_age_ms` do not count.
+pub fn stored_reports(
     store: &Store,
-    failures: &Failures,
+    selectors: &[String],
     opts: &CheckOptions,
-    items: Vec<Item>,
-) -> Result<Vec<(Item, Option<String>)>> {
-    let newer = |i: &Item| -> Result<Option<String>> {
-        if let Some(p) = &i.product {
-            let answers = product_lines(store, failures, opts, i)?;
-            return Ok(product_releases(p, &answers).newer);
-        }
-        let Some(source) = i.registry else {
-            return Ok(i.candidate.clone());
-        };
-        let question = registry_question(source, &i.ecosystem, &i.package);
-        let Some(q) = question.filter(|_| opts.on(source)) else {
-            return Ok(None);
-        };
-        let Ok(Evidence {
-            facts: Facts::Releases(r),
-            ..
-        }) = answer(store, failures, &q)?
-        else {
-            return Ok(None);
-        };
-        Ok(r.latest
-            .filter(|l| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt())))
+    max_age_ms: i64,
+    now_ms: i64,
+) -> Result<StoredReports> {
+    let scanned = scanned(store, selectors, opts)?;
+    let reader = Reader {
+        store,
+        failures: &Failures::new(),
+        opts,
+        window: Some(now_ms - max_age_ms..=now_ms),
     };
-    items
-        .into_iter()
-        .map(|i| {
-            let n = newer(&i)?;
-            Ok((i, n))
-        })
-        .collect()
+    let items = reader.with_newer(scanned.items)?;
+    Ok(StoredReports {
+        items: reader.reports(&items, now_ms)?,
+        environments: scanned.environments,
+        not_asked: scanned.not_asked,
+    })
 }
 
-/// The advisories OSV lists for a version, with their evidence id.
-fn listed(
-    store: &Store,
-    failures: &Failures,
-    (ecosystem, package, version): (&str, &str, &str),
-) -> Result<Answer<(Vec<AdvisoryRef>, i64)>> {
-    let found = answer(store, failures, &osv_question(ecosystem, package, version))?;
-    Ok(found.and_then(|e| match e.facts {
-        Facts::Advisories { ids } => Ok((ids, e.id)),
-        _ => Err("unexpected stored answer".into()),
-    }))
-}
-
-/// Advisory records worth explaining that are not stored yet, or changed since: for language
-/// packages every advisory that covers the installed version, for distribution packages (which
-/// list hundreds of open ones) and for Go itself those the update fixes. OSV's `modified` time says whether a
-/// stored record is current.
-fn wanted_advisories(
-    store: &Store,
-    failures: &Failures,
-    items: &[(Item, Option<String>)],
-) -> Result<Vec<(Question, Option<Evidence>)>> {
-    let (mut first, mut later) = (Vec::new(), Vec::new());
-    let names = items
-        .iter()
-        .flat_map(|(i, newer)| i.osv.iter().map(move |name| (i, newer, name)));
-    for (i, newer, (eco, package)) in names {
-        let Ok((covering, _)) = listed(store, failures, (eco, package, &i.version))? else {
-            continue;
+impl Reader<'_> {
+    /// The stored answer to a question, or why there is none that counts: asking for it failed,
+    /// or it is too old.
+    fn answer(&self, q: &Question) -> Result<Answer<Evidence>> {
+        if let Some(why) = self.failures.get(q) {
+            return Ok(Err(why.clone()));
+        }
+        let Some(e) = self.store.evidence(&q.0, &q.1)? else {
+            return Ok(Err("not asked yet: run `steward check`".into()));
         };
-        if i.registry.is_some() {
-            first.extend(covering);
-        } else if let Some(v) = i.newer_for_advisories(newer.as_deref())
-            && let Ok((left, _)) = listed(store, failures, (eco, package, v))?
+        if let Some(w) = &self.window
+            && !w.contains(&e.retrieved_at_ms)
         {
-            later.extend(not_in(covering, &left));
+            let title = Source::parse(&e.source).map_or("its source", Source::title);
+            let day = format_day(e.retrieved_at_ms);
+            return Ok(Err(format!(
+                "the last answer of {title} is from {day}, too long ago: run `steward check`"
+            )));
         }
+        Ok(Ok(e))
     }
-    let mut seen = HashSet::new();
-    let mut wanted = Vec::new();
-    for a in first.into_iter().chain(later) {
-        let Some(url) = parse::advisory_url(&a.id) else {
-            continue;
+
+    fn product_lines(&self, i: &Item) -> Result<LineAnswers> {
+        let mut out = Vec::new();
+        for (source, q) in i.questions(self.opts) {
+            let found = self.answer(&q)?.and_then(|e| match e.facts {
+                Facts::Lines(l) => Ok((l, e.id)),
+                _ => Err(format!("{} does not list {}", source.title(), i.package)),
+            });
+            out.push((source, found));
+        }
+        Ok(out)
+    }
+
+    /// Pairs each item with the version to compare its installed one with, when that is newer.
+    /// For a runtime, the newest of its release line, or else of a later one.
+    fn with_newer(&self, items: Vec<Item>) -> Result<Vec<(Item, Option<String>)>> {
+        let newer = |i: &Item| -> Result<Option<String>> {
+            if let Some(p) = &i.product {
+                let found = product_releases(p, &self.product_lines(i)?);
+                return Ok(found.newer.or(found.newest_line.map(|l| l.version)));
+            }
+            let Some(source) = i.registry else {
+                return Ok(i.candidate.clone());
+            };
+            let question = registry_question(source, &i.ecosystem, &i.package);
+            let Some(q) = question.filter(|_| self.opts.on(source)) else {
+                return Ok(None);
+            };
+            let Ok(Evidence {
+                facts: Facts::Releases(r),
+                ..
+            }) = self.answer(&q)?
+            else {
+                return Ok(None);
+            };
+            Ok(r.latest
+                .filter(|l| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt())))
         };
-        if !seen.insert(a.id) {
-            continue;
+        items
+            .into_iter()
+            .map(|i| {
+                let n = newer(&i)?;
+                Ok((i, n))
+            })
+            .collect()
+    }
+
+    /// The advisories OSV lists for a version, with their evidence id.
+    fn listed(
+        &self,
+        ecosystem: &str,
+        package: &str,
+        version: &str,
+    ) -> Result<Answer<(Vec<AdvisoryRef>, i64)>> {
+        let found = self.answer(&osv_question(ecosystem, package, version))?;
+        Ok(found.and_then(|e| match e.facts {
+            Facts::Advisories { ids } => Ok((ids, e.id)),
+            _ => Err("unexpected stored answer".into()),
+        }))
+    }
+
+    /// An advisory record steward has read, with its evidence id.
+    fn record(&self, id: &str) -> Result<Option<(Advisory, i64)>> {
+        let Some(url) = parse::advisory_url(id) else {
+            return Ok(None);
+        };
+        let stored = self.store.evidence(&url, &Subject::default())?;
+        Ok(stored.and_then(|e| match e.facts {
+            Facts::Advisory(a) => Some((a, e.id)),
+            _ => None,
+        }))
+    }
+
+    /// Other names of the same problem. Empty when its record was not read.
+    fn aliases(&self, id: &str) -> Result<Vec<String>> {
+        Ok(self.record(id)?.map(|(a, _)| a.aliases).unwrap_or_default())
+    }
+
+    /// The advisories that cover only `before`, and those that cover only `after`. One that
+    /// covers the other version under an alias is in neither: the databases disagree.
+    fn difference(
+        &self,
+        before: &[AdvisoryRef],
+        after: &[AdvisoryRef],
+    ) -> Result<(Vec<String>, Vec<String>)> {
+        let only = |list: &[AdvisoryRef], other: &[AdvisoryRef]| -> Result<Vec<String>> {
+            let mut out = Vec::new();
+            for a in not_in(list.to_vec(), other) {
+                let aliases = self.aliases(&a.id)?;
+                if !other.iter().any(|o| aliases.contains(&o.id)) {
+                    out.push(a.id);
+                }
+            }
+            // Only one of the two records may have been read yet.
+            for o in other {
+                if out.is_empty() {
+                    break;
+                }
+                let aliases = self.aliases(&o.id)?;
+                out.retain(|id| !aliases.contains(id));
+            }
+            Ok(out)
+        };
+        let (fixed, added) = (only(before, after)?, only(after, before)?);
+        Ok((fixed, added))
+    }
+
+    /// Advisory records worth explaining that are not stored yet, or changed since: for language
+    /// packages every advisory that covers the installed version, for distribution packages
+    /// (which list hundreds of open ones) and for Go itself those the update fixes, and always
+    /// those it brings. OSV's `modified` time says whether a stored record is current.
+    fn wanted_advisories(
+        &self,
+        items: &[(Item, Option<String>)],
+    ) -> Result<Vec<(Question, Option<Evidence>)>> {
+        let (mut first, mut later) = (Vec::new(), Vec::new());
+        let names = items
+            .iter()
+            .flat_map(|(i, newer)| i.osv.iter().map(move |name| (i, newer, name)));
+        for (i, newer, (eco, package)) in names {
+            let Ok((covering, _)) = self.listed(eco, package, &i.version)? else {
+                continue;
+            };
+            if let Some(v) = i.newer_for_advisories(newer.as_deref())
+                && let Ok((left, _)) = self.listed(eco, package, v)?
+            {
+                if i.registry.is_none() {
+                    later.extend(not_in(covering.clone(), &left));
+                }
+                later.extend(not_in(left, &covering));
+            }
+            if i.registry.is_some() {
+                first.extend(covering);
+            }
         }
-        let q = (url, Subject::default());
-        let stored = store.evidence(&q.0, &q.1)?;
-        // The list gives microseconds, the record nanoseconds.
-        let listed = parse_utc(&a.modified);
-        let current = stored.as_ref().is_some_and(|e| match &e.facts {
-            Facts::Advisory(x) => listed.is_some() && parse_utc(&x.modified) == listed,
-            _ => false,
+        let mut seen = HashSet::new();
+        let mut wanted = Vec::new();
+        for a in first.into_iter().chain(later) {
+            let Some(url) = parse::advisory_url(&a.id) else {
+                continue;
+            };
+            if !seen.insert(a.id) {
+                continue;
+            }
+            let q = (url, Subject::default());
+            let stored = self.store.evidence(&q.0, &q.1)?;
+            // The list gives microseconds, the record nanoseconds.
+            let listed = parse_utc(&a.modified);
+            let current = stored.as_ref().is_some_and(|e| match &e.facts {
+                Facts::Advisory(x) => listed.is_some() && parse_utc(&x.modified) == listed,
+                _ => false,
+            });
+            if !current {
+                wanted.push((q, stored));
+            }
+        }
+        Ok(wanted)
+    }
+
+    /// The GitHub repository an item is published from. Only its registry's metadata or a Go
+    /// module's path can say so; Node.js is the one steward knows.
+    fn repository(&self, i: &Item) -> Result<Option<String>> {
+        if i.is_node() {
+            return Ok(Some("nodejs/node".to_string()));
+        }
+        if i.registry == Some(Source::GoProxy) {
+            return Ok(github::repository_of_module(&i.package));
+        }
+        let question = i
+            .registry
+            .and_then(|s| registry_question(s, &i.ecosystem, &i.package));
+        let Some(q) = question else {
+            return Ok(None);
+        };
+        Ok(match self.answer(&q)?.map(|e| e.facts) {
+            Ok(Facts::Releases(r)) => r.repository,
+            _ => None,
+        })
+    }
+
+    fn reports(&self, items: &[(Item, Option<String>)], now_ms: i64) -> Result<Vec<ItemReport>> {
+        let mut reports: Vec<ItemReport> = items
+            .iter()
+            .map(|(i, newer)| self.report(i, newer.as_deref(), now_ms))
+            .collect::<Result<_>>()?;
+        let distributions = items.iter().map(|(i, _)| {
+            let (ecosystem, _) = i.osv.first().filter(|_| i.is_distribution_package())?;
+            Some(ecosystem.as_str())
         });
-        if !current {
-            wanted.push((q, stored));
+        mark_uncovered_releases(&mut reports, distributions.collect());
+        Ok(reports)
+    }
+
+    /// `newer` as in [`Reader::with_newer`].
+    fn report(&self, i: &Item, newer: Option<&str>, now_ms: i64) -> Result<ItemReport> {
+        let off = |s: Source| format!("{} is turned off in the settings", s.title());
+        let mut out = ItemReport {
+            environment: i.environment.clone(),
+            key: i.key.clone(),
+            name: i.name.clone(),
+            ecosystem: i.ecosystem.clone(),
+            package: i.package.clone(),
+            installed: i.version.clone(),
+            ..ItemReport::default()
+        };
+        out.missing.extend(i.missing.clone());
+        if let Some(p) = &i.product {
+            for s in p.sources().filter(|s| !self.opts.on(*s)) {
+                out.lacks(p.topic(s), off(s));
+            }
+            out.read_product(p, self.product_lines(i)?, now_ms);
+        } else {
+            out.newer = newer.map(str::to_string);
+        }
+        if let Some(source) = i.registry {
+            let question = registry_question(source, &i.ecosystem, &i.package);
+            match question.filter(|_| self.opts.on(source)) {
+                None => out.lacks(Topic::Versions, off(source)),
+                Some(q) => match self.answer(&q)? {
+                    Err(why) => out.lacks(Topic::Versions, why),
+                    Ok(e) => {
+                        out.cite(Topic::Versions, e.id);
+                        out.read_releases(i.scheme, source, &e.facts);
+                    }
+                },
+            }
+        }
+        if let Some(v) = newer {
+            let published_ms = match &out.newer {
+                Some(_) => out.newer_published_ms,
+                None => out.newest_line.as_ref().and_then(|l| l.published_ms),
+            };
+            match self.notes(i, v, published_ms)? {
+                Ok(n) => {
+                    out.cite(Topic::ReleaseNotes, n.evidence);
+                    out.notes = Some(n);
+                }
+                Err(why) => out.notes_missing = Some(why),
+            }
+            if i.is_distribution_package() {
+                out.read_archive(i, v);
+            }
+        }
+        if i.osv.is_empty() {
+            // The advisories of Windows or a Linux distribution are those of what is installed
+            // on it, and Node.js marks its security releases itself.
+            let parts = i.ecosystem == OPERATING_SYSTEM
+                && i.product.as_ref().is_some_and(|p| p.scheme.is_none());
+            if !parts && !i.is_node() {
+                out.lacks(
+                    Topic::Advisories,
+                    "no source steward asks lists security advisories for it".into(),
+                );
+            }
+            return Ok(out);
+        }
+        if !self.opts.on(Source::Osv) {
+            out.lacks(Topic::Advisories, off(Source::Osv));
+            return Ok(out);
+        }
+        self.read_advisories(i, i.newer_for_advisories(newer), &mut out)?;
+        Ok(out)
+    }
+
+    fn read_advisories(&self, i: &Item, newer: Option<&str>, out: &mut ItemReport) -> Result<()> {
+        // With one of several lists missing, the others would read as the whole answer.
+        let mut covering = Some(Vec::new());
+        let mut differences = newer.map(|_| (Vec::new(), Vec::new()));
+        let mut missing = BTreeSet::new();
+        for (eco, package) in &i.osv {
+            let (all, id) = match self.listed(eco, package, &i.version)? {
+                Ok(x) => x,
+                Err(why) => {
+                    missing.insert(why);
+                    (covering, differences) = (None, None);
+                    continue;
+                }
+            };
+            out.cite(Topic::Advisories, id);
+            if let Some(c) = &mut covering {
+                c.extend(all.iter().map(|a| a.id.clone()));
+            }
+            let Some(v) = newer else { continue };
+            match self.listed(eco, package, v)? {
+                Ok((left, id)) => {
+                    out.cite(Topic::Advisories, id);
+                    if let Some((fixed, added)) = &mut differences {
+                        let (f, a) = self.difference(&all, &left)?;
+                        fixed.extend(f);
+                        added.extend(a);
+                    }
+                }
+                Err(why) => {
+                    missing.insert(why);
+                    differences = None;
+                }
+            }
+        }
+        out.advisories = covering;
+        if let Some((fixed, added)) = differences {
+            for id in fixed.iter().chain(&added) {
+                if let Some((_, row)) = self.record(id)? {
+                    out.cite(Topic::Advisories, row);
+                }
+            }
+            (out.fixed_by_newer, out.added_by_newer) = (Some(fixed), Some(added));
+        }
+        for why in missing {
+            out.lacks(Topic::Advisories, why);
+        }
+        Ok(())
+    }
+
+    /// The stored release notes of a newer version, or why there are none.
+    fn notes(&self, i: &Item, newer: &str, published_ms: Option<i64>) -> Result<Answer<Notes>> {
+        if !self.opts.on(Source::GitHub) {
+            return Ok(Err("GitHub releases are turned off in the settings".into()));
+        }
+        let repository = self.repository(i)?;
+        let Some((repository, q)) =
+            repository.and_then(|r| i.notes_question(&r, newer).map(|q| (r, q)))
+        else {
+            return Ok(Err("no GitHub repository is known for it".into()));
+        };
+        if let Some(why) = self.failures.get(&q) {
+            return Ok(Err(why.clone()));
+        }
+        Ok(match self.store.evidence(&q.0, &q.1)? {
+            None => Err(format!(
+                "github.com/{repository} was not known when the list was made; the next check can ask"
+            )),
+            Some(e) => match e.facts {
+                // Several packages of one repository can reach the same version, months apart.
+                Facts::ReleaseNotes(n)
+                    if !published_ms
+                        .zip(n.published_ms)
+                        .is_some_and(|(a, b)| (a - b).abs() <= SAME_RELEASE_MS) =>
+                {
+                    Err(format!(
+                        "github.com/{repository} has a {newer} from another time, which can be another package's"
+                    ))
+                }
+                Facts::ReleaseNotes(n) => Ok(Notes {
+                    tag: n.tag,
+                    url: n.url,
+                    evidence: e.id,
+                }),
+                _ => Err(format!(
+                    "github.com/{repository} has no recent release for {newer}"
+                )),
+            },
+        })
+    }
+}
+
+/// OSV answers "no advisories" for a distribution release it does not know. A release it does
+/// know always has some: when none of its packages has one, the answers mean nothing.
+fn mark_uncovered_releases(reports: &mut [ItemReport], distributions: Vec<Option<&str>>) {
+    let listed: HashSet<&str> = std::iter::zip(reports.iter(), &distributions)
+        .filter(|(r, _)| r.advisories.as_ref().is_some_and(|a| !a.is_empty()))
+        .filter_map(|(_, d)| *d)
+        .collect();
+    for (r, d) in std::iter::zip(reports, distributions) {
+        if let Some(d) = d
+            && r.advisories.is_some()
+            && !listed.contains(d)
+        {
+            (r.advisories, r.fixed_by_newer, r.added_by_newer) = (None, None, None);
+            r.lacks(
+                Topic::Advisories,
+                format!(
+                    "OSV.dev lists nothing for any package of {d}, so it may not cover this release"
+                ),
+            );
         }
     }
-    Ok(wanted)
 }
 
 struct Run<'a, T> {
@@ -764,7 +1222,7 @@ pub fn run<T: Transport>(
     run.registries_and_documents(plan)?;
 
     // The newer version decides what OSV is asked besides the installed one.
-    let items = with_newer(run.store, &run.failures, opts, plan.items.clone())?;
+    let items = run.reader().with_newer(plan.items.clone())?;
     let mut unread = 0;
     let osv = plan
         .disclosures
@@ -789,16 +1247,7 @@ pub fn run<T: Transport>(
     }
     let notes_unread = run.notes_unread(&items)?;
     let now = transport.now_ms();
-    let mut reports: Vec<ItemReport> = items
-        .iter()
-        .map(|(i, newer)| run.report(i, newer.as_deref(), now))
-        .collect::<Result<_>>()?;
-    let distributions = items.iter().map(|(i, _)| {
-        let from_distribution = i.registry.is_none() && i.product.is_none();
-        let (ecosystem, _) = i.osv.first().filter(|_| from_distribution)?;
-        Some(ecosystem.as_str())
-    });
-    mark_uncovered_releases(&mut reports, distributions.collect());
+    let reports = run.reader().reports(&items, now)?;
 
     run.store
         .delete_evidence_expired_before(now - KEEP_EXPIRED_MS)?;
@@ -811,26 +1260,6 @@ pub fn run<T: Transport>(
         notes_unread,
         duration_ms: u64::try_from(now - started).unwrap_or(0),
     })
-}
-
-/// OSV answers "no advisories" for a distribution release it does not know. A release it does
-/// know always has some: when none of its packages has one, the answers mean nothing.
-fn mark_uncovered_releases(reports: &mut [ItemReport], distributions: Vec<Option<&str>>) {
-    let listed: HashSet<&str> = std::iter::zip(reports.iter(), &distributions)
-        .filter(|(r, _)| r.advisories.as_ref().is_some_and(|a| !a.is_empty()))
-        .filter_map(|(_, d)| *d)
-        .collect();
-    for (r, d) in std::iter::zip(reports, distributions) {
-        if let Some(d) = d
-            && r.advisories.is_some()
-            && !listed.contains(d)
-        {
-            (r.advisories, r.fixed_by_newer) = (None, None);
-            r.missing.push(format!(
-                "OSV.dev lists nothing for any package of {d}, so it may not cover this release"
-            ));
-        }
-    }
 }
 
 fn usage<T: Transport>(source: Source, s: &Session<T>) -> Usage {
@@ -930,6 +1359,15 @@ fn get<T: Transport>(
 }
 
 impl<T: Transport> Run<'_, T> {
+    fn reader(&self) -> Reader<'_> {
+        Reader {
+            store: self.store,
+            failures: &self.failures,
+            opts: self.opts,
+            window: None,
+        }
+    }
+
     fn keep(&mut self, url: &str, about: Vec<Subject>, r: Answer<Vec<Evidence>>) -> Result<()> {
         let why = match r {
             Ok(answers) => return Ok(self.store.save_evidence(&answers)?),
@@ -1127,7 +1565,7 @@ impl<T: Transport> Run<'_, T> {
         session: &mut Session<T>,
         items: &[(Item, Option<String>)],
     ) -> Result<usize> {
-        let wanted = wanted_advisories(self.store, &self.failures, items)?;
+        let wanted = self.reader().wanted_advisories(items)?;
         let mut left = wanted.len();
         for ((url, subject), stored) in wanted.into_iter().take(MAX_ADVISORIES) {
             let r = get(session, Source::Osv, &url, vec![(subject.clone(), stored)]);
@@ -1153,10 +1591,8 @@ impl<T: Transport> Run<'_, T> {
         for (i, newer) in items {
             let Some(newer) = newer else { continue };
             // The registry can have named another repository than the one listed.
-            let Some(repository) = i
-                .repository(self.store, &self.failures)?
-                .filter(|r| listed.contains(r.as_str()))
-            else {
+            let repository = self.reader().repository(i)?;
+            let Some(repository) = repository.filter(|r| listed.contains(r.as_str())) else {
                 continue;
             };
             let Some((url, subject)) = i.notes_question(&repository, newer) else {
@@ -1193,7 +1629,7 @@ impl<T: Transport> Run<'_, T> {
             let Some(newer) = newer.as_deref().filter(|_| self.opts.on(Source::GitHub)) else {
                 continue;
             };
-            let Some(repository) = i.repository(self.store, &self.failures)? else {
+            let Some(repository) = self.reader().repository(i)? else {
                 continue;
             };
             if let Some((url, subject)) = i.notes_question(&repository, newer)
@@ -1203,154 +1639,6 @@ impl<T: Transport> Run<'_, T> {
             }
         }
         Ok(unread.len())
-    }
-
-    fn report(&self, i: &Item, newer: Option<&str>, now_ms: i64) -> Result<ItemReport> {
-        let off = |s: Source| format!("{} is turned off in the settings", s.title());
-        let mut out = ItemReport {
-            environment: i.environment.clone(),
-            key: i.key.clone(),
-            name: i.name.clone(),
-            ecosystem: i.ecosystem.clone(),
-            package: i.package.clone(),
-            installed: i.version.clone(),
-            newer: newer.map(str::to_string),
-            newer_published_ms: None,
-            newer_withdrawn: None,
-            installed_withdrawn: None,
-            advisories: None,
-            fixed_by_newer: None,
-            newest_line: None,
-            security_release: None,
-            support: None,
-            notes: None,
-            notes_missing: None,
-            missing: i.missing.iter().cloned().collect(),
-            evidence: Vec::new(),
-        };
-        if let Some(source) = i.registry {
-            let question = registry_question(source, &i.ecosystem, &i.package);
-            match question.filter(|_| self.opts.on(source)) {
-                None => out.missing.push(off(source)),
-                Some(q) => match answer(self.store, &self.failures, &q)? {
-                    Err(why) => out.missing.push(why),
-                    Ok(e) => {
-                        out.evidence.push(e.id);
-                        out.read_releases(i.scheme, source, &e.facts);
-                    }
-                },
-            }
-        }
-        if let Some(p) = &i.product {
-            let turned_off = p.sources().filter(|s| !self.opts.on(*s));
-            out.missing.extend(turned_off.map(off));
-            let answers = product_lines(self.store, &self.failures, self.opts, i)?;
-            out.read_product(p, answers, now_ms);
-        }
-        if let Some(v) = newer {
-            match self.notes(i, v, out.newer_published_ms)? {
-                Ok(n) => {
-                    out.evidence.push(n.evidence);
-                    out.notes = Some(n);
-                }
-                Err(why) => out.notes_missing = Some(why),
-            }
-        }
-        if i.osv.is_empty() {
-            // The advisories of an operating system are those of its packages, and Node.js
-            // marks its security releases itself.
-            if i.ecosystem != OPERATING_SYSTEM && !i.is_node() {
-                out.missing
-                    .push("no source steward asks lists security advisories for it".into());
-            }
-            return Ok(out);
-        }
-        if !self.opts.on(Source::Osv) {
-            out.missing.push(off(Source::Osv));
-            return Ok(out);
-        }
-        self.read_advisories(i, i.newer_for_advisories(newer), &mut out)?;
-        Ok(out)
-    }
-
-    fn read_advisories(&self, i: &Item, newer: Option<&str>, out: &mut ItemReport) -> Result<()> {
-        // With one of several lists missing, the others would read as the whole answer.
-        let (mut covering, mut fixed) = (Some(Vec::new()), newer.map(|_| Vec::new()));
-        let mut missing = BTreeSet::new();
-        for (eco, package) in &i.osv {
-            let listed = |v: &str| listed(self.store, &self.failures, (eco, package, v));
-            let ids =
-                |all: &[AdvisoryRef]| -> Vec<String> { all.iter().map(|a| a.id.clone()).collect() };
-            let (all, id) = match listed(&i.version)? {
-                Ok(x) => x,
-                Err(why) => {
-                    missing.insert(why);
-                    (covering, fixed) = (None, None);
-                    continue;
-                }
-            };
-            out.evidence.push(id);
-            if let Some(c) = &mut covering {
-                c.extend(ids(&all));
-            }
-            let Some(v) = newer else { continue };
-            match listed(v)? {
-                Ok((left, id)) => {
-                    out.evidence.push(id);
-                    if let Some(f) = &mut fixed {
-                        f.extend(ids(&not_in(all, &left)));
-                    }
-                }
-                Err(why) => {
-                    missing.insert(why);
-                    fixed = None;
-                }
-            }
-        }
-        (out.advisories, out.fixed_by_newer) = (covering, fixed);
-        out.missing.extend(missing);
-        Ok(())
-    }
-
-    /// The stored release notes of a newer version, or why there are none.
-    fn notes(&self, i: &Item, newer: &str, published_ms: Option<i64>) -> Result<Answer<Notes>> {
-        if !self.opts.on(Source::GitHub) {
-            return Ok(Err("GitHub releases are turned off in the settings".into()));
-        }
-        let repository = i.repository(self.store, &self.failures)?;
-        let Some((repository, q)) =
-            repository.and_then(|r| i.notes_question(&r, newer).map(|q| (r, q)))
-        else {
-            return Ok(Err("no GitHub repository is known for it".into()));
-        };
-        if let Some(why) = self.failures.get(&q) {
-            return Ok(Err(why.clone()));
-        }
-        Ok(match self.store.evidence(&q.0, &q.1)? {
-            None => Err(format!(
-                "github.com/{repository} was not known when the list was made; the next check can ask"
-            )),
-            Some(e) => match e.facts {
-                // Several packages of one repository can reach the same version, months apart.
-                Facts::ReleaseNotes(n)
-                    if !published_ms
-                        .zip(n.published_ms)
-                        .is_some_and(|(a, b)| (a - b).abs() <= SAME_RELEASE_MS) =>
-                {
-                    Err(format!(
-                        "github.com/{repository} has a {newer} from another time, which can be another package's"
-                    ))
-                }
-                Facts::ReleaseNotes(n) => Ok(Notes {
-                    tag: n.tag,
-                    url: n.url,
-                    evidence: e.id,
-                }),
-                _ => Err(format!(
-                    "github.com/{repository} has no recent release for {newer}"
-                )),
-            },
-        })
     }
 }
 
@@ -1372,29 +1660,13 @@ impl Item {
         out
     }
 
-    fn is_node(&self) -> bool {
-        self.product.as_ref().is_some_and(|p| p.name == "nodejs")
+    /// From the distribution's package manager, not from a registry and not a runtime.
+    fn is_distribution_package(&self) -> bool {
+        self.registry.is_none() && self.product.is_none()
     }
 
-    /// The GitHub repository it is published from. Only its registry's metadata or a Go
-    /// module's path can say so; Node.js is the one steward knows.
-    fn repository(&self, store: &Store, failures: &Failures) -> Result<Option<String>> {
-        if self.is_node() {
-            return Ok(Some("nodejs/node".to_string()));
-        }
-        if self.registry == Some(Source::GoProxy) {
-            return Ok(github::repository_of_module(&self.package));
-        }
-        let question = self
-            .registry
-            .and_then(|s| registry_question(s, &self.ecosystem, &self.package));
-        let Some(q) = question else {
-            return Ok(None);
-        };
-        Ok(match answer(store, failures, &q)?.map(|e| e.facts) {
-            Ok(Facts::Releases(r)) => r.repository,
-            _ => None,
-        })
+    fn is_node(&self) -> bool {
+        self.product.as_ref().is_some_and(|p| p.name == "nodejs")
     }
 
     /// Node.js maintains several lines at once, so its release is asked for by its tag. For a
@@ -1407,34 +1679,56 @@ impl Item {
 
     /// The newer version in the terms advisories use, when that is known.
     fn newer_for_advisories<'a>(&'a self, newer: Option<&'a str>) -> Option<&'a str> {
-        if self.registry.is_some() || self.product.is_some() {
-            newer
-        } else {
+        if self.is_distribution_package() {
             self.candidate_for_advisories.as_deref()
+        } else {
+            newer
         }
     }
 }
 
 impl ItemReport {
+    fn lacks(&mut self, about: Topic, why: String) {
+        self.missing.push(Missing { about, why });
+    }
+
+    fn cite(&mut self, about: Topic, id: i64) {
+        self.evidence.push(Cited { about, id });
+    }
+
     fn read_product(&mut self, p: &Product, answers: LineAnswers, now_ms: i64) {
         let found = product_releases(p, &answers);
+        let dropped_by_vendor = answers.iter().any(|(s, a)| {
+            *s == Source::GoReleases && a.as_ref().is_ok_and(|(l, _)| p.line(l).is_none())
+        });
+        let vendor_dates = answers.iter().any(|(s, a)| {
+            let dated =
+                |l: &ReleaseLine| l.latest == found.newer && l.latest_published_ms.is_some();
+            *s != Source::EndOfLife && a.as_ref().is_ok_and(|(l, _)| l.lines.iter().any(dated))
+        });
         for (source, answer) in answers {
             let (lines, id) = match answer {
                 Ok(x) => x,
                 Err(why) => {
-                    self.missing.push(why);
+                    self.lacks(p.topic(source), why);
                     continue;
                 }
             };
-            self.evidence.push(id);
+            self.cite(p.topic(source), id);
             if source != Source::EndOfLife {
                 continue;
             }
             let Some(line) = p.line(&lines) else {
-                self.missing.push(format!(
+                let about = if found.line_listed || p.scheme.is_none() {
+                    Topic::Support
+                } else {
+                    Topic::Versions
+                };
+                let why = format!(
                     "endoflife.date does not list {} {}",
                     self.package, self.installed
-                ));
+                );
+                self.lacks(about, why);
                 continue;
             };
             // Support lasts until the end of its last day.
@@ -1444,25 +1738,33 @@ impl ItemReport {
                 what: lines.support.clone(),
                 ended: over || line.ended == Some(true),
                 ends_ms: line.ends_ms,
+                dropped_by_vendor,
             });
         }
         if let Some(latest) = &found.unreadable {
-            self.missing.push(format!(
+            let why = format!(
                 "versions {} and {latest} cannot be compared",
                 self.installed
-            ));
+            );
+            self.lacks(Topic::Comparison, why);
         }
         if p.scheme.is_none() && self.ecosystem == RUNTIME {
-            self.missing.push(
+            self.lacks(
+                Topic::Comparison,
                 "its releases are listed under other version numbers than the installed one".into(),
             );
         }
-        if let Some(newer) = &found.newer
-            && found.newer_published_ms.is_none()
-        {
-            self.missing
-                .push(format!("no source gives a release date for {newer}"));
+        if let Some(newer) = &found.newer {
+            if found.newer_published_ms.is_none() {
+                let why = format!("no source gives a release date for {newer}");
+                self.lacks(Topic::ReleaseDate, why);
+            }
+            // Within a line the version numbers promise no break, whatever they look like.
+            let major = p.scheme.and_then(|s| is_major(s, &p.version, newer));
+            self.major = Some(major.unwrap_or(false));
+            self.community_date = found.newer_published_ms.is_some() && !vendor_dates;
         }
+        self.newer = found.newer;
         self.newer_published_ms = found.newer_published_ms;
         self.newest_line = found.newest_line;
         self.security_release = found.security_release;
@@ -1471,30 +1773,73 @@ impl ItemReport {
     fn read_releases(&mut self, scheme: Scheme, source: Source, facts: &Facts) {
         let title = source.title();
         let Facts::Releases(r) = facts else {
-            self.missing
-                .push(format!("{title} does not have this package"));
+            self.lacks(
+                Topic::Versions,
+                format!("{title} does not have this package"),
+            );
             return;
         };
         let release = |v: &str| r.releases.iter().find(|x| x.version == v);
-        self.installed_withdrawn = release(&self.installed).and_then(|x| x.withdrawn.clone());
+        let installed = release(&self.installed);
+        self.installed_withdrawn = installed.and_then(|x| x.withdrawn.clone());
+        self.installed_offered = installed.is_some_and(|x| x.withdrawn.is_none());
         let Some(latest) = &r.latest else {
-            self.missing
-                .push(format!("{title} names no latest version"));
+            self.lacks(Topic::Versions, format!("{title} names no latest version"));
             return;
         };
-        if let Some(newer) = &self.newer {
-            let newest = release(newer);
-            self.newer_withdrawn = newest.and_then(|x| x.withdrawn.clone());
-            self.newer_published_ms = newest.and_then(|x| x.published_ms);
-            if self.newer_published_ms.is_none() {
-                self.missing
-                    .push(format!("{title} gives no release date for {newer}"));
+        let Some(newer) = self.newer.clone() else {
+            if compare(scheme, latest, &self.installed).is_none() {
+                let why = format!(
+                    "versions {} and {latest} cannot be compared",
+                    self.installed
+                );
+                self.lacks(Topic::Comparison, why);
             }
-        } else if compare(scheme, latest, &self.installed).is_none() {
-            self.missing.push(format!(
-                "versions {} and {latest} cannot be compared",
-                self.installed
-            ));
+            return;
+        };
+        self.major = is_major(scheme, &self.installed, &newer);
+        self.prerelease = is_prerelease(scheme, &newer) == Some(true);
+        let newest = release(&newer);
+        self.newer_withdrawn = newest.and_then(|x| x.withdrawn.clone());
+        self.newer_published_ms = newest.and_then(|x| x.published_ms);
+        if self.newer_published_ms.is_none() {
+            let why = format!("{title} gives no release date for {newer}");
+            self.lacks(Topic::ReleaseDate, why);
+        }
+        if self.newer_withdrawn.is_some() {
+            // Newest first.
+            let between = |v: &str| {
+                compare(scheme, v, &self.installed).is_some_and(|o| o.is_gt())
+                    && compare(scheme, v, &newer).is_some_and(|o| o.is_lt())
+            };
+            let mut good = r.releases.iter().filter(|x| x.withdrawn.is_none());
+            self.good_version = good
+                .find(|x| between(&x.version))
+                .map(|x| x.version.clone());
+        }
+    }
+
+    /// What the archives of an apt candidate say about it.
+    fn read_archive(&mut self, i: &Item, newer: &str) {
+        let origin = i
+            .origin
+            .as_deref()
+            .unwrap_or("an archive apt does not name");
+        if !from_distribution(origin) {
+            let why = format!(
+                "the newer version is not the distribution's own ({origin}), so its advisories do not cover it"
+            );
+            self.lacks(Topic::Advisories, why);
+            return;
+        }
+        self.archive = Some(origin.to_string());
+        self.archive_as_of_ms = i.as_of_ms;
+        self.security_release = from_security_archive(origin).then(|| newer.to_string());
+        if i.candidate_for_advisories.is_none() {
+            self.lacks(
+                Topic::Advisories,
+                "apt does not say which source version the newer package is built from, and advisories name that".into(),
+            );
         }
     }
 }

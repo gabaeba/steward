@@ -17,6 +17,7 @@ use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
 pub mod check;
 mod products;
 pub mod settings;
+pub mod updates;
 
 use settings::{Settings, WslScan};
 

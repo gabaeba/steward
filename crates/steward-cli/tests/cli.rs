@@ -128,6 +128,21 @@ fn scan_twice_then_read_everything_as_json() {
         }
     }
 
+    // Nothing was asked yet, so nothing can be called safe.
+    let updates = json(&db, &["updates", "--json"]);
+    assert_eq!(updates["environments"][0]["environment"], local.as_str());
+    assert_eq!(updates["environments"][0]["labels"]["safe_to_update"], 0);
+    let (ok, text, _) = steward(&db, &["updates"]);
+    assert!(ok && text.contains("run `steward check` first"), "{text}");
+    if let Some(i) = updates["items"].as_array().unwrap().first() {
+        let key = i["key"].as_str().unwrap();
+        let why = json(&db, &["explain", key, "--json"]);
+        assert_eq!(why["items"][0]["key"], key);
+        assert!(steward(&db, &["explain", key]).1.contains("[scan]"));
+    }
+    let (ok, _, stderr) = steward(&db, &["explain", "no such component"]);
+    assert!(!ok && stderr.contains("no such component"), "{stderr}");
+
     let path = json(&db, &["data", "path", "--json"]);
     assert_eq!(path["exists"], true);
 

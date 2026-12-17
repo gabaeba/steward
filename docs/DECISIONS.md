@@ -360,8 +360,8 @@ Decided while building M1 (2026-12-16):
 ## ADR-021: Evidence and update classification
 
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5 and
-M6. The rules are a draft to refine against real data. The seven labels are
-the brief's, verbatim (owner, 2026-12-16).
+M6. The seven labels are the brief's, verbatim (owner, 2026-12-16). The rules
+below are the ones M6 built; what it changed in the draft, and why, is at the end.
 
 Evidence rows record kind (observed fact, vendor claim, community report,
 inference, unverified hypothesis), subject (ecosystem, package, version),
@@ -375,17 +375,25 @@ interpreted. Rules, first match wins:
 
 | # | Condition | Label |
 |---|---|---|
-| 1 | An advisory covers the installed version and a candidate fixes it | Security update recommended (no stabilization wait) |
-| 2 | The installed release line is past end of life and no newer version exists in that line | Manual migration required |
-| 3 | The candidate is yanked, deprecated or withdrawn by its source | Skip this release (and point to the newest good version, if any) |
-| 4 | No advisory source covers the ecosystem, the advisory or release-date source did not answer, or the versions are incomparable | Insufficient information |
-| 5 | The candidate is younger than the stabilization period (7 days, or 30 for a major runtime release) | Wait for further validation |
-| 6 | The candidate is a new major version (0.x minor counts as major) | Update with caution |
-| 7 | Otherwise | Safe to update, stating that no reports found is not proof of none |
+| 1 | The source of the newer version advises against it (yanked, deprecated) | Skip this release, naming the newest good version if there is one |
+| 2 | The installed release line is past its end of support, and every source that lists its versions answered without naming a newer one | Manual migration required |
+| 3 | The newer version fixes a listed advisory, or its vendor marks it as a security release, and no advisory is known to cover it that does not cover the installed version | Security update recommended (no waiting period) |
+| 4 | An advisory covers the newer version that does not cover the installed one | Skip this release; Update with caution when it also fixes others |
+| 5 | Which versions there are, which is newer, the release date or the advisories are not known | Insufficient information |
+| 6 | The newer version is younger than its waiting period (7 days; a new release line of a runtime, 30 days after the line started) | Wait for further validation |
+| 7 | It is a new major version (also 0.x to 0.y), a pre-release, or a new release line of a runtime | Update with caution |
+| 8 | Otherwise | Safe to update, stating that no listed advisory is not proof that there is none |
 
-Confidence is high when two independent sources agree, medium with one
-vendor source, low otherwise. Every label comes with the evidence ids it
-used. Each installation is judged on its own.
+A label is about an update. A component without a newer version has none, unless
+rule 2 applies or the versions are not known (rule 5). "No newer version known" and
+"cannot tell" are counted apart.
+
+Confidence is high when two independent sources agree on what decided the label,
+medium when it rests on a registry or a vendor, and low when part of it rests on a
+community report alone or is missing: an apt update without a release date, a Go
+release whose day only endoflife.date gives, a new release line whose first day only
+it gives. Where no date decided the label (rules 1 to 4), dates do not lower it. Every label comes with the evidence
+ids it used. Each installation is judged on its own.
 
 Decided while building M5 (2026-12-17):
 
@@ -404,8 +412,9 @@ Decided while building M5 (2026-12-17):
   packages those the update fixes. Ubuntu 26.04 lists more than 2,000 open
   advisories for the packages of one WSL distro, 1,895 of them for the kernel
   headers, and most have no fix yet.
-- An answer that expired and could not be confirmed does not count. The item
-  says which source did not answer.
+- During a check, an answer that expired and could not be confirmed does not
+  count. The item says which source did not answer. (`steward updates`, which asks
+  nobody, uses stored answers for 7 days: below.)
 - OSV's "nothing listed" is an answer only where OSV can know. It answers the
   same for a package it has never heard of (`docker-ce`) and for an Ubuntu
   release it does not cover, and for a version it cannot read it lists
@@ -413,6 +422,60 @@ Decided while building M5 (2026-12-17):
   the distribution's own archive (`origins.apt`, from `apt-cache policy`,
   shown to work offline) and versions its own comparison can read, and treats
   a distribution without a single listed advisory as not covered.
+
+Owner's answers on 2026-12-17, before M6, with the numbers they were based on:
+
+- An update from the distribution's own archive can be "Safe to update" without a
+  release date. apt names only its index's date, and of this PC's 17 source
+  packages with updates 14 would otherwise read "Insufficient information". The
+  explanation says that the waiting period could not be checked.
+- A vendor's own mark is enough for "Security update recommended": Node.js's
+  `security` flag and the distribution's security archive
+  (`resolute-security`, 3 of those 14 packages). The explanation says when no
+  advisory is named.
+- Labels use stored answers for 7 days and show how old they are. 520 of the 564
+  answers of a full check expire after an hour, which decides only when a check
+  asks again.
+
+Decided while building M6 (2026-12-17):
+
+- Withdrawal comes before the advisory rule: a release its source withdrew is
+  never recommended, whatever it fixes.
+- The draft had no rule for a newer version that brings an advisory of its own
+  (rule 4).
+- The rules see numbers, dates and flags, in a type without a text field. What a
+  source wrote in words is quoted in the explanation and cannot reach them.
+- Without a newer version there is nothing to label. 646 of the 689 dpkg packages
+  here have none.
+- A runtime's label is about the installed line (`newer`). Only when that line has
+  nothing newer is it about the newest later line, and then OSV is asked about that
+  version. A later line is always a new major version, and its 30 days count from
+  the day the line started.
+- Rust is one line. endoflife.date lists each minor version as a line that ends
+  when the next is out, but `rustup update` is not a migration.
+- Node.js 20.10.0 is past its end of support and also has a security release in its
+  line. It gets "Security update recommended" (rule 2 needs a line without a newer
+  version), and the explanation says that the line has ended.
+- "Major" is the first number that is not zero, as Cargo's caret has it: 0.22 to
+  0.37 counts, and so does one Go pseudo-version `v0.0.0-...` to another, because a
+  commit without a release number promises nothing. Debian and dotted versions do
+  not say what is major, so rule 7 never applies to them.
+- An apt candidate counts as the distribution's only when every archive that has it
+  carries the distribution's label (`apt-get -s` prints an archive's label, not its
+  origin; shown with a throwaway configuration). A vendor's version of a package is
+  no longer sent to OSV: it sorts above every fixed version and would read as "fixes
+  everything".
+- An advisory counts as fixed only when it does not cover the newer version under an
+  alias either. Aliases are known only for records steward has read.
+- A vendor's mark counts also while OSV does not answer, because the owner's answer
+  makes it enough. The explanation then says that the advisories are not known. The
+  mark of a later release line (Node.js 26.15.0) says nothing about the installed
+  one, which often got the same fixes that day: it does not count.
+- .NET's versions cannot be compared, but an ended line of it still needs a migration.
+  When a source of the versions failed, the label is "Insufficient information": the
+  line may have a newer release.
+- A candidate apt proposes because an archive is pinned can be older than what is
+  installed. It is no update.
 
 ## ADR-022: Online sources, budgets and the HTTP client
 
@@ -516,6 +579,11 @@ Decided while building the second part of M5 (2026-12-17):
   3 days of the package's version, and two matching tags give none. 15 releases of `openai/codex`, the
   largest seen, unpack to about 5 MB, inside the 8 MiB limit. Release notes are
   shown as text and never decide anything; without them nothing is "missing".
+
+Owner's answers on 2026-12-17, after M5: the printed list keeps naming every
+repository, so most release notes arrive with the second check; runtimes the
+distribution installed stay out of the comparison with upstream; Chocolatey stays on
+by default, although its pace sets the time of a day's first check.
 
 ## ADR-023: GUI crates
 

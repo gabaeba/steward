@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use steward_app::check::CheckOptions;
 use steward_app::settings::{self, Settings};
+use steward_app::updates::{Updates, updates};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
 use steward_core::diff::diff;
@@ -99,6 +100,23 @@ enum Command {
         /// Send the list without asking first. Needed where there is no terminal to ask on.
         #[arg(long)]
         yes: bool,
+    },
+    /// Say which updates to install, from the latest scan and the stored answers.
+    ///
+    /// Contacts nothing: run `steward check` first. Deterministic rules give each update one of
+    /// seven labels. Answers older than 7 days are not used.
+    Updates {
+        /// Environment (repeatable; default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
+    },
+    /// Say why a component has its label, with every source.
+    Explain {
+        /// Its name, its package name, or its key from `steward inventory --json`.
+        name: String,
+        /// Environment (repeatable; default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
@@ -225,6 +243,19 @@ fn main() -> Result<()> {
         } => {
             let opts = CheckOptions::from_settings(&Settings::load(&config()?)?, refresh);
             check(&db, env, &opts, dry_run, yes, cli.json)
+        }
+        Command::Updates { env } => {
+            let settings = Settings::load(&config()?)?;
+            let now = now_ms();
+            let u = judged(&db, env, &settings, now)?;
+            output::print_updates(&u, &settings.updates, now, cli.json);
+            Ok(())
+        }
+        Command::Explain { name, env } => {
+            let now = now_ms();
+            let u = judged(&db, env, &Settings::load(&config()?)?, now)?;
+            output::print_explain(&u, &u.find(&name)?, now, cli.json);
+            Ok(())
         }
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
@@ -370,6 +401,14 @@ fn check(
     let report = steward_app::check::run(&mut store, &plan, opts, &https)?;
     output::print_check(&plan, &report, json);
     Ok(())
+}
+
+fn judged(db: &Path, mut envs: Vec<String>, settings: &Settings, now: i64) -> Result<Updates> {
+    if envs.is_empty() {
+        envs.push(selector(None));
+    }
+    let opts = CheckOptions::from_settings(settings, false);
+    updates(&open_existing(db)?, &envs, &opts, &settings.updates, now)
 }
 
 /// Asks whether to send the list just printed. Only a clear yes counts.

@@ -74,6 +74,8 @@ cargo build --release
 ./target/release/steward environments               # host and WSL distros
 ./target/release/steward check --dry-run            # what an online check would send
 ./target/release/steward check                      # ask about newer versions and advisories
+./target/release/steward updates                    # which updates to install, from the stored answers
+./target/release/steward explain node               # why, with every source
 ```
 
 Every command accepts `--json`. Read commands take `--env host` or
@@ -116,8 +118,8 @@ For each package it reports a newer version, the advisories listed for the
 installed version and which of them the newer version fixes. For apt packages
 the newer version comes from the scan. Runtimes are compared within their release
 line (Node.js 24, Python 3.13), and the newest later line is named apart.
-Runtimes the distribution installed are left to its packages. It does not
-recommend anything yet.
+Runtimes the distribution installed are left to its packages. What to do about
+it is the next section.
 When a source does not answer, or none covers a package, it says "insufficient
 information". No advisory listed is not proof that there is none.
 
@@ -132,6 +134,41 @@ database and reused for an hour, or a day for Chocolatey, endoflife.date and
 GitHub. A repository has to be in the printed list before it is asked, so most
 release notes arrive with the second check. [docs/SECURITY.md](docs/SECURITY.md) has the
 full rules.
+
+## Should I update?
+
+`steward updates` answers from the latest scan and the stored answers. It contacts
+nothing, so run `steward check` first.
+
+```sh
+./target/release/steward updates --env host --env wsl:Ubuntu-24.04
+./target/release/steward explain "@openai/codex"          # a name, a package name, or a key from --json
+```
+
+Every update gets one of seven labels, by fixed rules
+([ADR-021](docs/DECISIONS.md)) over version numbers, dates, advisories and flags:
+
+| Label | When |
+|---|---|
+| Security update recommended | it fixes a listed advisory, or its vendor marks it as a security release; no waiting period |
+| Manual migration required | the installed release line is past its end of support and has no newer release |
+| Safe to update | none of the other labels applies |
+| Update with caution | a new major version (also 0.x to 0.y), a pre-release, or a new release line of a runtime |
+| Wait for further validation | released less than 7 days ago, or a runtime's release line that started less than 30 days ago |
+| Skip this release | its source withdrew it, or an advisory covers it that does not cover the installed version (with caution, if it also fixes others) |
+| Insufficient information | its versions, release date or advisories are not known |
+
+`steward explain` lists the reasons, each with the stored answers it rests on, their
+age, and whether they are a fact, a vendor's claim or a community report. Release notes
+are linked for you to read; their text never decides anything. Answers older than 7
+days are not used. "Safe to update" means that nothing listed speaks against it. It
+is not proof that nothing will.
+
+What it cannot judge: Chocolatey packages, Python, Java, Rust and .NET have no
+advisory source, so their updates stay "Insufficient information". A Python, Java
+or .NET release line that has ended still reads "Manual migration required". An
+update from Ubuntu's or Debian's own archive can be safe although apt gives no
+release date; the explanation says so. Nothing is ever installed.
 
 ## Desktop window
 
@@ -212,7 +249,8 @@ with an error naming the file. Fields steward does not know are ignored.
   "scan_on_launch": false,
   "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
   "history": { "scans_per_environment": 50 },
-  "check": { "disabled_sources": [], "exclude": [] }
+  "check": { "disabled_sources": [], "exclude": [] },
+  "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 }
 }
 ```
 
@@ -229,6 +267,10 @@ with an error naming the file. Fields steward does not know are ignored.
   `endoflife`, `osv`, `github`.
 - `check.exclude`: package names it never sends, each an exact name or a
   prefix ending in `*`, such as `@your-company/*`.
+- `updates.wait_days`: days after its release before `steward updates` calls an
+  update safe, 0 to 365. `updates.new_runtime_line_wait_days`: the same for a new
+  release line of a runtime (Node.js 26, Python 3.15), from the day the line
+  started. Security updates do not wait.
 - `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and
   `scan_on_launch` are for the GUI; the CLI ignores them.
 

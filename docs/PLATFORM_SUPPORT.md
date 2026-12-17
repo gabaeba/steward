@@ -79,7 +79,8 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
 | Online check (`steward check`): packages | 4 Real env (2026-12-17: npm, crates.io, PyPI, Go proxy, Chocolatey, OSV and GitHub answered; 304 from all that send validators) | 4 Real env (checked from Windows: 695 packages, dpkg through OSV's Ubuntu data) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only: a real check, and one with no network at all ("insufficient information" for every item) | 1 Implemented (never built there: `aws-lc-sys` needs a C compiler for macOS) |
 | Online check: runtimes and support dates | 4 Real env (Node.js, Go, Python, Rust, .NET, Oracle Java 8, Windows 11 Pro) | 4 Real env (Node.js under nvm, rustup toolchains, Ubuntu 26.04; the distribution's own Go and Python left out) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only; other distributions 3 Fixtures (their names and lines on endoflife.date checked, no scan) | 3 Fixtures (macOS release line only) |
-| Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
+| `steward updates`, `steward explain` | 4 Real env (2026-12-17: 48 components of this PC) | 4 Real env (judged from Windows: 701 components) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only | 3 Fixtures (macOS release line only) |
+| Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1; v7 of a real v6 one, M6) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
 | Version comparison (`core::version`) | 3 Fixtures (pure code, no OS dependency; checked against dpkg, Python `packaging` and npm `semver` on Ubuntu 26.04) | same | same | same |
 
 "Script test" is `locate_script_skips_drive_mounts_only_when_asked`, which

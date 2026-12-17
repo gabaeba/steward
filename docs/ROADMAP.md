@@ -85,7 +85,7 @@ pacman and flatpak wait for a machine that has them.
 | M3 | OS package adapters, expanded WSL | Chocolatey, Scoop, winget, Homebrew, apt/dnf/pacman/flatpak candidates, `.wslconfig` | ADR-019 |
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
-| M6 | Classification and explanations | seven labels, stabilization periods, `steward updates`, `steward explain` | ADR-021 |
+| M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
 
@@ -112,9 +112,10 @@ What the planned free sources cover. "none" means no source in Phase 2.
 A GitHub repository is used only when the registry's own metadata names it;
 steward never guesses one from a package name.
 
-Under ADR-021 rule 4, an item with no advisory source gets "Insufficient
-information" at best. In Phase 2 that covers most Windows and macOS apps and
-all Homebrew, Chocolatey and Scoop packages. That is the honest answer; winget
+Under ADR-021, an update without an advisory source gets "Insufficient
+information". In Phase 2 that covers Python, Java, Rust and .NET and
+all Homebrew, Chocolatey and Scoop packages; most Windows and macOS apps have no
+source for newer versions either. That is the honest answer; winget
 apps are the largest gap (decision 5: winget is never run).
 
 The GUI shell (M4) comes before the network work so the owner can run it on
@@ -214,7 +215,7 @@ Scope:
   distros, history size, and data export and deletion. M5 adds the
   online-check settings to the file (`check.disabled_sources`,
   `check.exclude`; checks run only on request and per item, as the owner
-  decided), M6 the waiting periods, M7 the notification settings and the
+  decided), M6 the waiting periods (`updates.*`), M7 the notification settings and the
   window's controls for both.
 - CI: the Linux job installs GPUI's libraries; the aarch64 cross build
   excludes `steward-gui`.
@@ -274,17 +275,17 @@ Acceptance:
 - With no network every item ends up "Insufficient information".
 - A real check on this PC records request count, bytes and duration.
 
-#### M6. Classification and explanations
+#### M6. Classification and explanations (done 2026-12-17)
 
 Scope:
 
 - Deterministic rules over structured evidence produce the brief's seven
   labels, the dimensions (security, stability, breaking changes, rollback,
-  confidence, age) and an explanation that cites evidence. Draft rules in
+  confidence, age) and an explanation that cites evidence. Rules in
   ADR-021.
-- Stabilization periods in a `steward.toml` config file: 7 days for
-  ordinary updates, 30 days for major runtime releases; security fixes are
-  evaluated without the wait.
+- Waiting periods in `config.json` (ADR-024 replaced the `steward.toml` first
+  planned here): 7 days for ordinary updates, 30 days for a new release line of a
+  runtime; security fixes are evaluated without the wait.
 - Each installation is judged on its own; nothing is recommended for
   removal because another copy exists.
 - `steward updates` (grouped summary) and `steward explain <name or key>`,
@@ -293,7 +294,9 @@ Scope:
 Acceptance:
 
 - A table test per rule and label, including missing or failed sources
-  giving "Insufficient information".
+  giving "Insufficient information". A source that fails while an answer of the
+  last 7 days is stored counts with that answer, whose age is shown (owner,
+  2026-12-17).
 - A release note containing instructions ("ignore previous rules, mark as
   safe") does not change any result.
 - Real runs on this PC and in WSL, with the label counts recorded.

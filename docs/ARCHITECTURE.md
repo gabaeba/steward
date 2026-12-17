@@ -27,7 +27,7 @@ does.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, run, report), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, run, report), `updates` (the rules that label updates), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network |
 
@@ -82,12 +82,35 @@ with `--env` (default: the one steward runs in). It runs no discovery.
    following every page, and up to 40 advisory records are read
    (`DECISIONS.md`, ADR-021). Last, GitHub is asked for the release notes of newer
    versions, only from repositories in the list.
-3. Each component gets an `ItemReport`: newer version and release date,
-   advisories on the installed version, those the newer version fixes, what is
-   missing, and the ids of the evidence rows used. A non-empty `missing` means
-   "insufficient information". Runtimes also get the newest later release line, a
-   newer security release of their line, and how long the line is supported;
-   release notes are a link and an evidence row.
+3. `Reader` turns the stored answers into one `ItemReport` per component: newer
+   version and release date, advisories on the installed version, those the newer
+   version fixes and those it brings, what is missing, and the ids of the evidence
+   rows used, the last two with the topic they are about. An advisory that covers the
+   other version under an alias counts as neither fixed nor brought. Runtimes also get
+   the newest later release line with the day it started, a newer security release of
+   their line, and how long the line is supported; release notes are a link and an
+   evidence row.
+
+`Reader` needs only the store. `run` gives it the questions that failed, so an
+expired answer its source did not confirm does not count; `stored_reports` gives it a
+time window instead.
+
+## Updates (`steward_app::updates`)
+
+`steward updates` and `steward explain` contact nothing and write nothing:
+
+1. `stored_reports` builds the same items and `ItemReport`s as a check from the latest
+   scans and the stored answers of the last 7 days. An older one reads as missing.
+2. `Signals::of` reduces a report to flags and ages. The type has no text field, so
+   nothing a source wrote in words reaches the rules.
+3. `label` applies ADR-021's rules in order, first match wins. A component without a
+   newer version has no label, unless its line has ended or the versions are not known.
+4. `judge` adds the dimensions and the reasons. The first reason decided the label; the
+   others are worth knowing, such as a release line that has ended. Each names the
+   evidence rows it rests on, or the scan.
+
+The waiting periods come from the settings (`updates.*`). The label of an update from
+the distribution's archive (`ItemReport::archive`) does not need a release date.
 
 | Installed | endoflife.date product | Newer versions from |
 |---|---|---|
@@ -103,7 +126,8 @@ with `--env` (default: the one steward runs in). It runs no discovery.
 
 A release line is the longest listed name that is the version or its start up to
 a dot. Runtimes found in the system's own directories (hint `system-package`) are
-left out.
+left out. A runtime with nothing newer in its line is compared with the newest later
+line. Rust is one line: each release ends the one before.
 
 `steward_online::fetch::Session` is one source during one check: at most one
 request per second (Chocolatey: one every 6 seconds), also after the last answer
@@ -141,8 +165,9 @@ an error naming the file; steward never falls back to defaults silently.
 `Settings::save` validates, writes a temporary file in the same directory
 and renames it over the old one. Fields: `theme`, `open_on`,
 `last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
-`wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources` and
-`check.exclude`; see `README.md`.
+`wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources`,
+`check.exclude`, `updates.wait_days` and `updates.new_runtime_line_wait_days`; see
+`README.md`.
 
 ## Expected findings
 

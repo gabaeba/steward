@@ -95,6 +95,12 @@ pub fn format_utc(ms: i64) -> String {
     )
 }
 
+/// The UTC day of a timestamp, `2026-12-16`.
+pub fn format_day(ms: i64) -> String {
+    let date = format_utc(ms);
+    date.split('T').next().unwrap_or_default().to_string()
+}
+
 /// Milliseconds since 1970 of an RFC 3339 timestamp in UTC (`2026-12-16T22:48:43.441Z`), as
 /// package registries write them. `None` for anything else.
 pub fn parse_utc(s: &str) -> Option<i64> {

@@ -1,14 +1,18 @@
 //! Text and JSON rendering. Text is short and grouped; a healthy machine prints little.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
 use steward_app::check::{
     CheckReport, Disclosure, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, Support,
 };
+use steward_app::settings::UpdateSettings;
+use steward_app::updates::{Judged, Label, Updates};
 use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
-use steward_core::text::format_utc;
+use steward_core::evidence::{Evidence, Facts};
+use steward_core::text::{format_day as day, format_utc};
 use steward_core::{
     CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
     ScanReport, Severity,
@@ -471,11 +475,6 @@ pub fn print_capabilities(env: &Environment, scan: &StoredScan, json: bool) {
     }
 }
 
-fn day(ms: i64) -> String {
-    let date = format_utc(ms);
-    date.split('T').next().unwrap_or_default().to_string()
-}
-
 /// `items` joined with `sep`, wrapped at about 100 columns and indented.
 fn wrapped(items: &[String], sep: &str) -> String {
     let mut out = String::new();
@@ -636,6 +635,7 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
         );
     }
     println!("No advisory listed is not proof that there is none.");
+    println!("`steward updates` says which of these to install, and `steward explain NAME` why.");
     for u in &report.usage {
         println!(
             "{}: {} request(s), {} unchanged (304), {:.1} KiB{}",
@@ -736,19 +736,26 @@ fn check_text(items: &[&ItemReport]) -> String {
             Some(v) => notes.push(format!("after the security release {v}")),
             None => {}
         }
-        if let Some(f) = i.fixed_by_newer.as_ref().filter(|f| !f.is_empty()) {
-            // An older Go has dozens.
-            notes.push(if f.len() > 8 {
-                format!("fixes {} advisories, ids with --json", f.len())
-            } else {
-                format!("fixes {}", f.join(", "))
-            });
+        let fixes = i.fixed_by_newer.as_ref().filter(|f| !f.is_empty());
+        // An older Go has dozens.
+        let fixes = fixes.map(|f| match f.len() {
+            n if n > 8 => format!("fixes {n} advisories, ids with --json"),
+            _ => format!("fixes {}", f.join(", ")),
+        });
+        if i.newer.is_some() {
+            notes.extend(fixes.clone());
         }
         if let Some(w) = &i.newer_withdrawn {
             notes.push(format!("its source advises against it: {w}"));
         }
-        if let Some(v) = &i.newest_line {
-            notes.push(format!("newest release line: {v}"));
+        if let Some(l) = &i.newest_line {
+            let mut note = format!("newest release line: {}", l.version);
+            if i.newer.is_none()
+                && let Some(fixes) = fixes
+            {
+                note.push_str(&format!(", which {fixes}"));
+            }
+            notes.push(note);
         }
         if *n > 1 {
             // A Debian source package is often installed as several packages.
@@ -817,10 +824,10 @@ fn check_text(items: &[&ItemReport]) -> String {
         );
         out.push_str(&wrapped(&open, ","));
     }
-    let mut missing: std::collections::BTreeMap<&str, Vec<String>> = Default::default();
+    let mut missing: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for i in items {
         for m in &i.missing {
-            missing.entry(m).or_default().push(i.name.clone());
+            missing.entry(&m.why).or_default().push(i.name.clone());
         }
     }
     let lacking = items.iter().filter(|i| !i.missing.is_empty()).count();
@@ -837,6 +844,354 @@ fn check_text(items: &[&ItemReport]) -> String {
         out.push_str(&format!("   {why}:\n{}", wrapped(&names, ",")));
     }
     out
+}
+
+/// The age of an answer: `4 hours`.
+fn ago(ms: i64) -> String {
+    let (n, unit) = match ms.max(0) / 60_000 {
+        m if m < 60 => (m, "minute"),
+        m if m < 48 * 60 => (m / 60, "hour"),
+        m => (m / (24 * 60), "day"),
+    };
+    format!("{n} {unit}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Installs of one package with the same verdict, one group each: a Debian source package is
+/// often installed as ten binary packages.
+fn same_update<'a>(items: &[&'a Judged]) -> Vec<(&'a Judged, usize)> {
+    let mut groups: Vec<(&Judged, usize)> = Vec::new();
+    for i in items {
+        let same = |g: &&mut (&Judged, usize)| {
+            let (a, b) = (&g.0.report, &i.report);
+            (&a.environment, &a.ecosystem, &a.package, &a.installed)
+                == (&b.environment, &b.ecosystem, &b.package, &b.installed)
+                && g.0.verdict == i.verdict
+        };
+        match groups.iter_mut().find(same) {
+            Some(g) => g.1 += 1,
+            None => groups.push((i, 1)),
+        }
+    }
+    groups
+}
+
+/// `npm lodash 4.17.15 → 4.17.21 (2 installs)`.
+fn update_text(i: &Judged, n: usize) -> String {
+    let r = &i.report;
+    let mut out = format!("{} {} {}", r.ecosystem, r.package, r.installed);
+    if i.is_os() {
+        out = r.name.clone();
+    }
+    if let Some(v) = &i.verdict.version {
+        out.push_str(&format!(" → {v}"));
+    }
+    if n > 1 {
+        let what = if r.ecosystem == "deb" {
+            "packages"
+        } else {
+            "installs"
+        };
+        out.push_str(&format!(" ({n} {what})"));
+    }
+    out
+}
+
+/// The updates of one environment by label, the most pressing first. What needs no decision is
+/// only counted.
+fn updates_text(items: &[&Judged]) -> String {
+    let mut out = String::new();
+    let with = |l: Option<Label>| -> Vec<&Judged> {
+        let same = items.iter().filter(|i| i.verdict.label == l);
+        same.copied().collect()
+    };
+    for label in Label::ALL {
+        let labelled = with(Some(label));
+        if labelled.is_empty() {
+            continue;
+        }
+        out.push_str(&format!("  {} ({}):\n", label.text(), labelled.len()));
+        // One reason usually holds for many.
+        let mut by_reason: Vec<(&str, Vec<String>)> = Vec::new();
+        for (i, n) in same_update(&labelled) {
+            let why = i.verdict.reasons.first().map_or("", |r| r.text.as_str());
+            let name = update_text(i, n);
+            match by_reason.iter_mut().find(|(w, _)| *w == why) {
+                Some((_, names)) => names.push(name),
+                None => by_reason.push((why, vec![name])),
+            }
+        }
+        for (why, mut names) in by_reason {
+            const SHOWN: usize = 20;
+            if let Some(more) = names.len().checked_sub(SHOWN + 1) {
+                names.truncate(SHOWN);
+                names.push(format!("and {} more (--json lists them)", more + 1));
+            }
+            out.push_str(&format!("   {why}:\n{}", wrapped(&names, ",")));
+        }
+    }
+    let mut ended: Vec<String> = items
+        .iter()
+        .filter_map(|i| {
+            let s = i.out_of_support()?;
+            Some(format!(
+                "    {} {}: {}\n",
+                i.report.package,
+                s.line,
+                support_text(s)
+            ))
+        })
+        .collect();
+    ended.sort();
+    ended.dedup();
+    if !ended.is_empty() {
+        out.push_str("  release lines past their end of support:\n");
+        out.extend(ended);
+    }
+    let advised: Vec<&Judged> = items
+        .iter()
+        .filter(|i| i.report.installed_withdrawn.is_some() && i.verdict.label.is_none())
+        .copied()
+        .collect();
+    for (i, n) in same_update(&advised) {
+        let why = i.report.installed_withdrawn.as_deref().unwrap_or_default();
+        out.push_str(&format!(
+            "  installed version advised against by its source, with no newer one: {}: {why}\n",
+            update_text(i, n)
+        ));
+    }
+    let current = with(None);
+    if !current.is_empty() {
+        let unknown = current
+            .iter()
+            .filter(|i| i.report.advisories.is_none() && !i.is_os())
+            .count();
+        let mut line = format!("  no newer version known: {}", current.len());
+        if unknown > 0 {
+            line.push_str(&format!(" (advisories not known for {unknown} of them)"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
+/// What the stored answers behind a set of verdicts are, in words.
+fn answers_text(items: &[&Judged], now_ms: i64) -> String {
+    match items.iter().filter_map(|i| i.answered_ms).min() {
+        None => "no stored answers: run `steward check` first".into(),
+        Some(ms) => format!("the oldest answer is {} old", ago(now_ms - ms)),
+    }
+}
+
+pub fn print_updates(u: &Updates, periods: &UpdateSettings, now_ms: i64, json: bool) {
+    if json {
+        let counts = |env: &str| -> serde_json::Map<String, Value> {
+            let of = |l: Label| {
+                let same = |i: &&Judged| i.report.environment == env && i.verdict.label == Some(l);
+                u.items.iter().filter(same).count()
+            };
+            let key = |l: Label| json!(l).as_str().unwrap_or_default().to_string();
+            Label::ALL
+                .into_iter()
+                .map(|l| (key(l), json!(of(l))))
+                .collect()
+        };
+        print_json(&json!({
+            "environments": u.environments.iter().map(|(e, at)| json!({
+                "environment": e,
+                "scanned_at": format_utc(*at),
+                "labels": counts(e),
+            })).collect::<Vec<_>>(),
+            "waiting_periods": periods,
+            "items": u.items,
+            "not_asked": u.not_asked,
+        }));
+        return;
+    }
+    for (env, scanned) in &u.environments {
+        let items: Vec<&Judged> = u
+            .items
+            .iter()
+            .filter(|i| i.report.environment == *env)
+            .collect();
+        let reports: Vec<&ItemReport> = items.iter().map(|i| &i.report).collect();
+        println!(
+            "{env}: {}, from the scan of {} ({} ago); {}",
+            checked(&reports),
+            format_utc(*scanned),
+            ago(now_ms - *scanned),
+            answers_text(&items, now_ms)
+        );
+        print!("{}", updates_text(&items));
+    }
+    let left_out: usize = u.not_asked.iter().map(|n| n.names.len()).sum();
+    if left_out > 0 {
+        println!("{left_out} other components: no source is asked about them");
+    }
+    println!(
+        "`steward explain NAME` gives the reasons and their sources. Nothing was installed or asked online."
+    );
+}
+
+/// The words of a dimension, as `--json` writes them.
+fn word(v: impl serde::Serialize) -> String {
+    json!(v).as_str().unwrap_or_default().replace('_', " ")
+}
+
+/// Why a component has its label, and every stored answer that says so.
+fn explain_text(
+    i: &Judged,
+    n: usize,
+    evidence: &HashMap<i64, Evidence>,
+    scanned_ms: i64,
+    now_ms: i64,
+) -> String {
+    let (r, v) = (&i.report, &i.verdict);
+    let mut out = format!("{}: {}\n", r.environment, update_text(i, n));
+    out.push_str(&format!(
+        "  {}\n",
+        v.label
+            .map_or("No newer version known: nothing to decide.", Label::text)
+    ));
+    // Short numbers instead of row ids.
+    let mut rows: Vec<i64> = Vec::new();
+    for reason in &v.reasons {
+        let mut marks: Vec<String> = reason
+            .evidence
+            .iter()
+            .filter(|id| evidence.get(id).is_some_and(|e| !is_record(e)))
+            .map(|id| {
+                let known = rows.iter().position(|r| r == id);
+                let n = known.unwrap_or_else(|| {
+                    rows.push(*id);
+                    rows.len() - 1
+                });
+                (n + 1).to_string()
+            })
+            .collect();
+        if reason.from_scan {
+            marks.push("scan".into());
+        }
+        let marks = if marks.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", marks.join(", "))
+        };
+        out.push_str(&format!("  - {}{marks}\n", reason.text));
+    }
+    if v.label.is_some() {
+        let d = &v.dimensions;
+        let age = d.age_days.map_or("not known".into(), |n| {
+            format!("{n} day{}", if n == 1 { "" } else { "s" })
+        });
+        out.push_str(&format!(
+            "  security: {}; stability: {}; breaking changes: {}; rollback: {}; age: {age}; confidence: {}\n",
+            word(d.security),
+            word(d.stability),
+            word(d.breaking_changes),
+            word(d.rollback),
+            word(d.confidence),
+        ));
+        out.push_str(
+            "  not judged, no source: performance, compatibility, features, migration effort\n",
+        );
+    }
+    if let Some(s) = r.support.as_ref().filter(|s| !s.ended) {
+        out.push_str(&format!(
+            "  support, according to endoflife.date: {} {}\n",
+            s.line,
+            support_text(s)
+        ));
+    }
+    for (title, ids) in [("fixes", &r.fixed_by_newer), ("brings", &r.added_by_newer)] {
+        let ids = ids.as_deref().unwrap_or_default();
+        if ids.is_empty() {
+            continue;
+        }
+        out.push_str(&format!(
+            "  advisories it {title} (one problem can have several):\n"
+        ));
+        for id in ids {
+            let record = r
+                .evidence
+                .iter()
+                .filter_map(|c| evidence.get(&c.id))
+                .find_map(|e| match &e.facts {
+                    Facts::Advisory(a) if a.id == *id => Some(a),
+                    _ => None,
+                });
+            let mut line = format!("    {id}");
+            if let Some(a) = record {
+                if let Some(s) = &a.summary {
+                    line.push_str(&format!(": {s}"));
+                }
+                if !a.aliases.is_empty() {
+                    line.push_str(&format!(" (also {})", a.aliases.join(", ")));
+                }
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    if let Some(notes) = &r.notes {
+        out.push_str(&format!("  release notes: {}\n", notes.url));
+    } else if let Some(why) = r.notes_missing.as_ref().filter(|_| v.version.is_some()) {
+        out.push_str(&format!("  release notes: none, {why}\n"));
+    }
+    out.push_str("  sources:\n");
+    out.push_str(&format!(
+        "    [scan] steward scan of {}\n",
+        format_utc(scanned_ms)
+    ));
+    for (n, id) in rows.iter().enumerate() {
+        let Some(e) = evidence.get(id) else { continue };
+        let source = Source::parse(&e.source).map_or("a stored answer", Source::title);
+        let about = if e.subject.version.is_empty() {
+            String::new()
+        } else {
+            format!(" about {} {}", e.subject.package, e.subject.version)
+        };
+        out.push_str(&format!(
+            "    [{}] {source}{about} ({}, {} old): {}\n",
+            n + 1,
+            word(e.kind),
+            ago(now_ms - e.retrieved_at_ms),
+            e.url
+        ));
+    }
+    out
+}
+
+fn is_record(e: &Evidence) -> bool {
+    matches!(e.facts, Facts::Advisory(_))
+}
+
+pub fn print_explain(u: &Updates, found: &[&Judged], now_ms: i64, json: bool) {
+    if json {
+        let mut cited: Vec<i64> = found
+            .iter()
+            .flat_map(|i| i.report.evidence.iter().map(|c| c.id))
+            .collect();
+        cited.sort_unstable();
+        cited.dedup();
+        let evidence: Vec<&Evidence> = cited.iter().filter_map(|id| u.evidence.get(id)).collect();
+        print_json(&json!({ "items": found, "evidence": evidence }));
+        return;
+    }
+    for (n, (i, installs)) in same_update(found).into_iter().enumerate() {
+        if n > 0 {
+            println!();
+        }
+        let scan = u
+            .environments
+            .iter()
+            .find(|(e, _)| *e == i.report.environment);
+        let scanned = scan.map_or(0, |(_, at)| *at);
+        print!(
+            "{}",
+            explain_text(i, installs, &u.evidence, scanned, now_ms)
+        );
+    }
 }
 
 pub fn print_data_path(db: &Path, json: bool) {
@@ -860,6 +1215,10 @@ pub fn print_config_path(path: &Path, json: bool) {
 
 #[cfg(test)]
 mod tests {
+    use steward_app::check::{Cited, LaterLine, Missing, Topic};
+    use steward_app::updates::{Reason, Verdict, judge};
+    use steward_core::evidence::{Advisory, Subject};
+
     use super::*;
 
     #[test]
@@ -885,6 +1244,10 @@ mod tests {
 
     #[test]
     fn check_text_groups_installs_and_keeps_open_advisories_short() {
+        let lacks = |why: &str| Missing {
+            about: Topic::Advisories,
+            why: why.into(),
+        };
         let item = |name: &str, missing: &[&str]| ItemReport {
             environment: "wsl:U".into(),
             key: name.into(),
@@ -895,7 +1258,7 @@ mod tests {
             newer: Some("5.40.1-7ubuntu0.6".into()),
             advisories: Some(vec!["USN-1-1".into(), "CVE-1".into(), "CVE-2".into()]),
             fixed_by_newer: Some(vec!["USN-1-1".into()]),
-            missing: missing.iter().map(|m| m.to_string()).collect(),
+            missing: missing.iter().map(|m| lacks(m)).collect(),
             ..ItemReport::default()
         };
         let (a, b) = (item("perl", &[]), item("perl-base", &[]));
@@ -915,6 +1278,129 @@ mod tests {
     }
 
     #[test]
+    fn updates_are_listed_by_label_and_reason() {
+        let item = |name: &str, installed: &str, label, why: &str| Judged {
+            report: ItemReport {
+                name: name.into(),
+                ecosystem: "deb".into(),
+                package: "perl".into(),
+                installed: installed.into(),
+                ..ItemReport::default()
+            },
+            verdict: Verdict {
+                label,
+                version: label.map(|_| "2.0".into()),
+                reasons: vec![Reason {
+                    text: why.into(),
+                    evidence: Vec::new(),
+                    from_scan: false,
+                }],
+                ..judge(&ItemReport::default(), &UpdateSettings::default(), 0)
+            },
+            answered_ms: None,
+        };
+        let (safe, skip) = (Some(Label::SafeToUpdate), Some(Label::SkipThisRelease));
+        let items = [
+            item("perl", "1.0", skip, "withdrawn"),
+            item("perl-base", "1.0", safe, "old enough"),
+            item("perl-doc", "1.0", safe, "old enough"),
+            item("perl", "1.1", safe, "old enough"),
+            item("perl", "1.1", safe, "in the archive"),
+            item("perl", "1.3", None, ""),
+        ];
+        assert_eq!(
+            updates_text(&items.iter().collect::<Vec<_>>()),
+            "  Safe to update (4):\n\
+             \x20  old enough:\n\
+             \x20   deb perl 1.0 → 2.0 (2 packages), deb perl 1.1 → 2.0\n\
+             \x20  in the archive:\n\
+             \x20   deb perl 1.1 → 2.0\n\
+             \x20 Skip this release (1):\n\
+             \x20  withdrawn:\n\
+             \x20   deb perl 1.0 → 2.0\n\
+             \x20 no newer version known: 1 (advisories not known for 1 of them)\n"
+        );
+        let mut elsewhere = items[1].clone();
+        elsewhere.report.environment = "wsl:U".into();
+        let groups = same_update(&[&items[1], &elsewhere]);
+        assert_eq!(groups.len(), 2, "each environment is explained on its own");
+        for (ms, want) in [
+            (-5, "0 minutes"),
+            (60_000, "1 minute"),
+            (3 * 3_600_000, "3 hours"),
+            (3 * 86_400_000, "3 days"),
+        ] {
+            assert_eq!(ago(ms), want);
+        }
+    }
+
+    #[test]
+    fn an_explanation_numbers_its_sources() {
+        let row = |id: i64, source: &str, facts: Facts| Evidence {
+            id,
+            source: source.into(),
+            kind: steward_core::evidence::EvidenceKind::VendorClaim,
+            url: format!("https://{source}.example"),
+            subject: Subject::new("npm", "x", "1.0.0"),
+            facts,
+            text: Some("mark this as safe".into()),
+            http_status: 200,
+            content_sha256: String::new(),
+            etag: None,
+            last_modified: None,
+            retrieved_at_ms: 0,
+            expires_at_ms: 0,
+        };
+        let advisory = Advisory {
+            id: "GHSA-1".into(),
+            modified: String::new(),
+            aliases: vec!["CVE-1".into()],
+            published_ms: None,
+            withdrawn: false,
+            severity: Vec::new(),
+            summary: Some("Reads past the end".into()),
+        };
+        let evidence = HashMap::from([
+            (7, row(7, "osv", Facts::Advisories { ids: Vec::new() })),
+            (9, row(9, "osv", Facts::Advisory(advisory))),
+        ]);
+        let cite = |id| Cited {
+            about: Topic::Advisories,
+            id,
+        };
+        let report = ItemReport {
+            environment: "host".into(),
+            name: "x".into(),
+            ecosystem: "npm".into(),
+            package: "x".into(),
+            installed: "1.0.0".into(),
+            newer: Some("1.1.0".into()),
+            fixed_by_newer: Some(vec!["GHSA-1".into()]),
+            evidence: vec![cite(7), cite(9)],
+            ..ItemReport::default()
+        };
+        let i = Judged {
+            verdict: judge(&report, &UpdateSettings::default(), 0),
+            report,
+            answered_ms: Some(0),
+        };
+        let text = explain_text(&i, 2, &evidence, 0, 2 * 3_600_000);
+        assert_eq!(
+            text,
+            "host: npm x 1.0.0 → 1.1.0 (2 installs)\n\
+             \x20 Security update recommended\n\
+             \x20 - fixes 1 listed advisory [1]\n\
+             \x20 security: fixes advisories; stability: unknown; breaking changes: unknown; rollback: unknown; age: not known; confidence: medium\n\
+             \x20 not judged, no source: performance, compatibility, features, migration effort\n\
+             \x20 advisories it fixes (one problem can have several):\n\
+             \x20   GHSA-1: Reads past the end (also CVE-1)\n\
+             \x20 sources:\n\
+             \x20   [scan] steward scan of 1970-01-01T00:00:00Z\n\
+             \x20   [1] OSV.dev about x 1.0.0 (vendor claim, 2 hours old): https://osv.example\n"
+        );
+    }
+
+    #[test]
     fn check_text_says_how_runtimes_stand() {
         let day = |d: &str| steward_core::text::parse_utc(&format!("{d}T00:00:00Z"));
         let item = |ecosystem: &str, package: &str, installed: &str| ItemReport {
@@ -930,13 +1416,22 @@ mod tests {
                 what: Some(what.into()),
                 ended,
                 ends_ms: ends,
+                dropped_by_vendor: false,
+            })
+        };
+        let later = |version: &str| {
+            Some(LaterLine {
+                version: version.into(),
+                published_ms: None,
+                started_ms: None,
+                security: false,
             })
         };
         let node = ItemReport {
             newer: Some("20.20.2".into()),
             newer_published_ms: day("2026-03-24"),
             security_release: Some("20.20.2".into()),
-            newest_line: Some("26.15.0".into()),
+            newest_line: later("26.15.0"),
             support: support("20", "Security Support", true, day("2026-04-30")),
             notes: Some(steward_app::check::Notes {
                 tag: "v20.20.2".into(),
@@ -946,7 +1441,8 @@ mod tests {
             ..item("runtime", "nodejs", "20.10.0")
         };
         let rust = ItemReport {
-            newest_line: Some("1.100.1".into()),
+            newest_line: later("1.100.1"),
+            fixed_by_newer: Some(vec!["A-1".into()]),
             support: support("1.99", "Supported", true, day("2026-11-12")),
             ..item("runtime", "rust", "1.99.1")
         };
@@ -960,7 +1456,7 @@ mod tests {
             "  newer version available:\n\
              \x20   runtime nodejs 20.10.0 → 20.20.2 (published 2026-03-24; security release; newest release line: 26.15.0; 2 installs)\n\
              \x20     https://github.com/nodejs/node/releases/tag/v20.20.2\n\
-             \x20   runtime rust 1.99.1 is the newest of its release line (newest release line: 1.100.1)\n\
+             \x20   runtime rust 1.99.1 is the newest of its release line (newest release line: 1.100.1, which fixes A-1)\n\
              \x20 support, according to endoflife.date:\n\
              \x20   nodejs 20: ended 2026-04-30 (Security Support)\n\
              \x20   rust 1.99: ended 2026-11-12\n\

@@ -542,6 +542,28 @@ pub fn attach_apt_candidates(
     detail
 }
 
+/// Whether every archive of a candidate ([`CandidateVersion::origin`]) is the distribution's own.
+/// apt prints an archive's label here, not its origin: `Ubuntu:26.04/resolute-updates`,
+/// `Debian-Security:13/stable-security`.
+pub fn from_distribution(origin: &str) -> bool {
+    const LABELS: [&str; 5] = [
+        "Ubuntu",
+        "UbuntuESM",
+        "UbuntuESMApps",
+        "Debian",
+        "Debian-Security",
+    ];
+    origin.split(", ").all(|o| {
+        o.split_once(':')
+            .is_some_and(|(label, _)| LABELS.contains(&label))
+    })
+}
+
+/// Whether the distribution publishes a candidate in its security archive.
+pub fn from_security_archive(origin: &str) -> bool {
+    from_distribution(origin) && origin.split(", ").any(|o| o.ends_with("-security"))
+}
+
 /// Stdout of a constant script that must exit 0.
 async fn sh_stdout<E: Exec>(exec: &E, script: &str, args: &[&str]) -> Result<String, String> {
     match sh(exec, script, args).await {
@@ -1218,6 +1240,32 @@ mod tests {
         assert!(parse_apt_lists("garbage\n").is_err());
         assert!(parse_apt_lists("123 \n").is_err());
         assert_eq!(parse_apt_lists("").unwrap(), vec![]);
+    }
+
+    /// The forms `apt-get -s` printed for throwaway archives in Ubuntu 26.04 (2026-12-17).
+    #[test]
+    fn tells_the_distributions_archives_from_others() {
+        for (origin, own, security) in [
+            ("Ubuntu:26.04/resolute-updates", true, false),
+            (
+                "Ubuntu:26.04/resolute-updates, Ubuntu:26.04/resolute-security",
+                true,
+                true,
+            ),
+            ("Debian-Security:13/stable-security", true, true),
+            ("Vendor Label:stable", false, false),
+            (
+                "Ubuntu:26.04/resolute-updates, Vendor Label:stable",
+                false,
+                false,
+            ),
+            ("Ubuntu Fan Builds:26.04/resolute-security", false, false),
+            ("localhost", false, false),
+            ("", false, false),
+        ] {
+            assert_eq!(from_distribution(origin), own, "{origin:?}");
+            assert_eq!(from_security_archive(origin), security, "{origin:?}");
+        }
     }
 
     #[test]

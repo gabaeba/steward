@@ -108,6 +108,37 @@ pub fn is_prerelease(scheme: Scheme, v: &str) -> Option<bool> {
     }
 }
 
+/// Whether `to` is a new major version after `from`: the first number of `from` that is not
+/// zero, or one before it, changed (Cargo's caret rule, so 0.22 to 0.37 counts). `None` where a
+/// scheme's numbers do not say, or one does not parse.
+pub fn is_major(scheme: Scheme, from: &str, to: &str) -> Option<bool> {
+    let differ = |a: &[&str], b: &[&str]| {
+        let at = |v: &[&str], i: usize| {
+            v.get(i)
+                .map_or("", |n| n.trim_start_matches('0'))
+                .to_string()
+        };
+        let first = (0..a.len()).find(|i| !at(a, *i).is_empty());
+        // Nothing but zeros promises nothing, so any other version counts.
+        first.is_none_or(|first| (0..=first).any(|i| at(a, i) != at(b, i)))
+    };
+    match scheme {
+        Scheme::Semver => Some(differ(&parse_semver(from)?.core, &parse_semver(to)?.core)),
+        Scheme::Go => Some(differ(&parse_go(from)?.core, &parse_go(to)?.core)),
+        Scheme::Pep440 => {
+            let (a, b) = (parse_pep440(from)?, parse_pep440(to)?);
+            let numbers = |v: &Pep440| v.release.iter().map(|n| n.0.clone()).collect::<Vec<_>>();
+            let (x, y) = (numbers(&a), numbers(&b));
+            let (x, y): (Vec<&str>, Vec<&str>) = (
+                x.iter().map(|n| n.as_str()).collect(),
+                y.iter().map(|n| n.as_str()).collect(),
+            );
+            Some(a.epoch != b.epoch || differ(&x, &y))
+        }
+        Scheme::Debian | Scheme::Rpm | Scheme::Dotted => None,
+    }
+}
+
 /// Compares two ASCII digit strings as unbounded integers.
 fn cmp_digits(a: &str, b: &str) -> Ordering {
     let (a, b) = (a.trim_start_matches('0'), b.trim_start_matches('0'));
@@ -673,6 +704,34 @@ mod tests {
             (Scheme::Debian, "1.0~rc1", None),
         ] {
             assert_eq!(is_prerelease(scheme, v), want, "{v}");
+        }
+    }
+
+    #[test]
+    fn a_major_version_changes_the_first_number_that_is_not_zero() {
+        for (scheme, from, to, want) in [
+            (Scheme::Semver, "10.2.3", "12.2.3", Some(true)),
+            (Scheme::Semver, "4.1.0", "4.3.0", Some(false)),
+            (Scheme::Semver, "0.22.0", "0.37.0", Some(true)),
+            (Scheme::Semver, "0.5.2", "0.5.9", Some(false)),
+            (Scheme::Semver, "0.5.2", "1.0.0", Some(true)),
+            (Scheme::Semver, "0.0.3", "0.0.4", Some(true)),
+            (Scheme::Pep440, "2.31", "2.32.5", Some(false)),
+            (Scheme::Pep440, "25.1", "26.0", Some(true)),
+            (Scheme::Pep440, "0.17.7", "0.18", Some(true)),
+            (Scheme::Pep440, "1.0", "1!1.0", Some(true)),
+            (Scheme::Go, "v0.23.0", "v0.25.0", Some(true)),
+            (
+                Scheme::Go,
+                "v0.0.0-20260421061609-735122571a9d",
+                "v0.0.0-20261201054837-595392bec4fc",
+                Some(true),
+            ),
+            (Scheme::Debian, "2.6.10+dfsg-1", "3.0-1", None),
+            (Scheme::Dotted, "24.9.0", "26.6.0", None),
+            (Scheme::Semver, "latest", "1.0.0", None),
+        ] {
+            assert_eq!(is_major(scheme, from, to), want, "{from} to {to}");
         }
     }
 

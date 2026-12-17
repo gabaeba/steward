@@ -488,6 +488,85 @@ information"; Go has no release notes on GitHub; Windows and macOS apps have no
 support dates; GraalVM, PyPy and the Java builds besides Oracle's were tested
 only with output written by hand.
 
+## Phase 2, M6: classification and explanations (2026-12-17)
+
+`steward updates` gives every update one of the brief's seven labels and `steward
+explain` says why, both from the store alone (ADR-021). Waiting periods of 7 and 30
+days in the settings. Database schema v7. `cargo update` at the start took
+`sqlite-wasm-rs` 0.7.1; second versions of `skrifa` and `read-fonts` stayed out. No
+new dependency.
+
+The owner answered three questions about the rules first (ADR-021), with numbers from
+the stored database of M5b: 43 apt packages with updates, 37 of which would have read
+"Insufficient information" for want of a release date, and 520 of 564 stored answers
+that expire after an hour.
+
+The labels expected for that database were written down before the rules were coded.
+The first run gave the same count in every cell:
+
+| Environment | Security | Safe | Caution | Wait | Skip | Migration | Insufficient | No update |
+|---|---|---|---|---|---|---|---|---|
+| host (48 components) | 5 | 1 | 2 | 2 | 0 | 0 | 20 | 18 |
+| wsl:Ubuntu-26.04 (701) | 15 | 30 | 4 | 0 | 0 | 0 | 0 | 652 |
+
+A new scan and a real check at 14:08 UTC the same day, from PowerShell, release build
+(20 requests, 10 answered 304, 29.3 s):
+
+| Environment | Security | Safe | Caution | Wait | Skip | Migration | Insufficient | No update |
+|---|---|---|---|---|---|---|---|---|
+| host (48) | 5 | 1 | 2 | 2 | 0 | 0 | 20 | 18 |
+| wsl:Ubuntu-26.04 (701) | 10 | 25 | 4 | 0 | 0 | 0 | 0 | 662 |
+
+Between the two, Ubuntu's own `unattended-upgrade` had installed 13 packages: exactly
+the 13 that the morning's data labels "Security update recommended". 7 of them had no
+listed advisory and were recognized by the security archive alone.
+
+Found on the way and fixed:
+
+- A vendor's version of a distribution package sorts above every fixed version, so
+  OSV would have said that it fixes everything. `apt-get -s` prints an archive's label,
+  not its origin; a throwaway apt configuration showed the forms.
+- A fresh-context review found no name sent that the list lacks and no flaw in the
+  migration, but 14 defects, most of them explanations that claimed more than the
+  answers: "advisories it does not fix" when that was not known, a Node.js security
+  release of a later line called unmarked, "no newer line is known" for Windows. 13
+  were fixed; the last is the owner's decision that a vendor's mark is enough, now
+  written down. The second look found that one fix had added two new defects, also
+  fixed. Those last fixes were not reviewed again.
+- 48 rules were broken on purpose, one at a time. Each made a test fail, after three
+  tests that were too weak were tightened.
+
+Tested:
+
+- Gates: Windows 212 tests passed, 2 ignored, `cargo deny` clean; Ubuntu-26.04 212
+  passed, 1 ignored; the aarch64 cross build passes. macOS: not built.
+- The real v6 database opens as v7 with its scans and 556 of its 564 answers; only
+  endoflife.date's 8 are asked for again. Until then the labels that rest on them read
+  "Insufficient information: not asked yet".
+- No network at all (`unshare -rn` inside Ubuntu-26.04, Linux build): the same label
+  for each of the 701 components as on Windows.
+- Timing, computer reserved, 10 runs each, whole process:
+
+  | Command | Median |
+  |---|---|
+  | `steward updates`, host (48 components) | 20 ms |
+  | `steward updates`, host and Ubuntu-26.04 (749 components) | 30 ms |
+  | `steward explain node`, both | 29 ms |
+  | First open of the v6 database, migration included | 25 ms |
+
+- The GUI automation script passes on this build (schema v7, new settings).
+- `steward` is 9.4 MiB, 9.7 MiB with M5b.
+
+Known limits: the age of apt's own index is shown but not judged, so on a system that
+never refreshes it "no newer version known" can be old news; a package whose source
+version differs from its binary version (34 here) gets "Insufficient information" for
+an update outside the security archive, because apt does not say the new source
+version; an archive that labels itself `Ubuntu` is taken for Ubuntu's; Debian's
+backports are not recognized as the distribution's; on this PC no component is
+withdrawn, at the end of its line or at the newest of a supported line, so "Skip this
+release", "Manual migration required" and the 30 days were seen only in tests;
+performance, compatibility, features and migration effort have no source.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

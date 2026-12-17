@@ -9,6 +9,8 @@ use steward_core::{Component, OsInfo, ecosystem};
 use steward_discovery::tools;
 use steward_online::Source;
 
+use crate::check::Topic;
+
 /// An installed runtime or operating system as endoflife.date knows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Product {
@@ -21,6 +23,9 @@ pub struct Product {
     /// How its versions compare. `None`: the listed releases are numbered differently from the
     /// installed version.
     pub scheme: Option<Scheme>,
+    /// Every release ends the one before, so a later line is an ordinary update. True for
+    /// Rust, whose lines are its minor versions.
+    pub one_line: bool,
 }
 
 impl Product {
@@ -30,6 +35,17 @@ impl Product {
             version: version.to_string(),
             releases: None,
             scheme: Some(Scheme::Dotted),
+            one_line: false,
+        }
+    }
+
+    /// What a source is asked for: its versions, or only how long they are supported.
+    pub fn topic(&self, source: Source) -> Topic {
+        let only_support = self.releases.is_some() || self.scheme.is_none();
+        if source == Source::EndOfLife && only_support {
+            Topic::Support
+        } else {
+            Topic::Versions
         }
     }
 
@@ -71,6 +87,7 @@ pub fn runtime(c: &Component) -> Option<Result<Product, String>> {
     let rust = || {
         Some(Ok(Product {
             scheme: Some(Scheme::Semver),
+            one_line: true,
             ..Product::new("rust", version)
         }))
     };

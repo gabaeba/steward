@@ -10,6 +10,8 @@ use steward_online::Source;
 /// Valid range of `history.scans_per_environment`. Two scans are the least a diff needs.
 pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 2..=1000;
 
+const MAX_WAIT_DAYS: u32 = 365;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -24,6 +26,7 @@ pub struct Settings {
     pub wsl: WslSettings,
     pub history: History,
     pub check: CheckSettings,
+    pub updates: UpdateSettings,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -101,6 +104,26 @@ pub struct CheckSettings {
     pub exclude: Vec<String>,
 }
 
+/// How long to let a release settle before it is called safe, in days. Security updates do not
+/// wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateSettings {
+    /// From the day a version was released.
+    pub wait_days: u32,
+    /// A new release line of a runtime (Node.js 26, Python 3.15), from the day it started.
+    pub new_runtime_line_wait_days: u32,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            wait_days: 7,
+            new_runtime_line_wait_days: 30,
+        }
+    }
+}
+
 /// `config.json` in the platform's configuration directory for steward.
 pub fn default_path() -> Result<PathBuf> {
     Ok(directories::ProjectDirs::from("", "", "steward")
@@ -165,6 +188,17 @@ impl Settings {
                 HISTORY_RANGE.end()
             );
         }
+        for (name, days) in [
+            ("wait_days", self.updates.wait_days),
+            (
+                "new_runtime_line_wait_days",
+                self.updates.new_runtime_line_wait_days,
+            ),
+        ] {
+            if days > MAX_WAIT_DAYS {
+                bail!("updates.{name} must be at most {MAX_WAIT_DAYS}, not {days}");
+            }
+        }
         for id in &self.check.disabled_sources {
             if Source::parse(id).is_none() {
                 let known: Vec<&str> = Source::ALL.iter().map(|s| s.id()).collect();
@@ -207,6 +241,7 @@ mod tests {
                 "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
                 "history": { "scans_per_environment": 50 },
                 "check": { "disabled_sources": [], "exclude": [] },
+                "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
             })
         );
     }
@@ -252,6 +287,8 @@ mod tests {
             ),
             ("{\"check\":{\"exclude\":[\"@acme/*/x\"]}}", "check.exclude"),
             ("{\"check\":{\"exclude\":[\"\"]}}", "check.exclude"),
+            ("{\"updates\":{\"wait_days\":366}}", "updates.wait_days"),
+            ("{\"updates\":{\"wait_days\":-1}}", "invalid settings file"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = format!("{:#}", Settings::load(&path).unwrap_err());

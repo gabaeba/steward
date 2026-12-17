@@ -96,6 +96,15 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - Scans of Linux hosts and WSL distros tell the distribution's own dpkg
   packages from a vendor's or local ones, from the package lists already on
   disk (`origins.apt`).
+- `steward updates [--env ...]` gives every available update one of seven labels
+  (security update recommended, manual migration required, safe to update, update
+  with caution, wait for further validation, skip this release, insufficient
+  information), and `steward explain <name or key>` says why, citing each stored
+  answer. Both work offline from the latest scan and the answers of `steward
+  check`, for 7 days.
+- Settings `updates.wait_days` (7) and `updates.new_runtime_line_wait_days` (30):
+  how long a release has to be out before it is called safe. Security updates do
+  not wait.
 - Settings `check.disabled_sources` and `check.exclude` turn sources off and
   keep package names from being sent.
 
@@ -125,6 +134,13 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   endoflife.date; the next check asks for them again. steward upgrades an older
   database automatically the first time it opens it; a steward built before this
   change refuses the upgraded file.
+- `steward check --json`: entries of `missing` and `evidence` say what they are about
+  (`versions`, `comparison`, `release_date`, `advisories`, `support`, `release_notes`), and
+  `newest_line` is an object with the version and its dates. Newer Rust releases are
+  reported as `newer`, not as a later release line.
+- `steward check` no longer asks OSV.dev about an apt candidate from an archive that
+  is not the distribution's. When a runtime is the newest of its release line, it
+  asks about the newest later release.
 - Packages that did not come from their public registry or distribution have
   no `ecosystem` in `--json` output: linked npm packages, pnpm packages when
   pnpm does not name the registry (pnpm 12 never does), editable pip installs, uv tools and pipx applications installed from a path, a URL or
