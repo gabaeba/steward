@@ -25,7 +25,25 @@ cargo test --workspace --locked
 
 On Windows: 59 tests pass and 2 are ignored (opt-in). On Linux and macOS
 the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty, so 59 should pass and 1 be ignored.
+real-WSL file is empty: 59 pass and 1 is ignored (measured in Ubuntu-26.04 on
+WSL2, 2026-12-16).
+
+## Linux gates from Windows
+
+The Linux gates and the aarch64 cross build can run in a WSL distro with
+rustup, `gcc-aarch64-linux-gnu` and `libc6-dev-arm64-cross`. Clone the
+repository into the Linux filesystem (`git clone /mnt/d/steward ~/steward`)
+rather than building under `/mnt`, then run the gates there, and:
+
+```sh
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
+CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
+cargo build --workspace --locked --target aarch64-unknown-linux-gnu
+```
+
+Inside WSL the CLI smoke test scans the distro itself, which steward stores
+as `wsl:<distro>`; it proves the Linux build in a WSL userland, not on
+native Linux hardware.
 
 ## Opt-in tests
 

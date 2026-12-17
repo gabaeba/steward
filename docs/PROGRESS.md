@@ -21,12 +21,47 @@ promote to `main` until they accept a first version (ADR-016).
 
 Pending:
 
-- Confirm the aarch64 Linux cross build on the next CI run (the first
-  promotion, or a manual run the owner approves).
+- Confirm the aarch64 Linux cross build in CI on the next run (the first
+  promotion, or a manual run the owner approves). It builds locally (below).
 - First release: version and timing are the owner's call (ADR-016, ADR-017).
 - Branch protection: unavailable for this private repository on GitHub Free
   (API returns HTTP 403 "Upgrade to GitHub Pro or make this repository
   public"). Not retried.
+
+## Phase 1 validation on Linux (2026-12-16)
+
+Owner's decision 2 of the Phase 2 plan. In Ubuntu-26.04 on WSL2 (this PC):
+rustup 1.29.3 user install without shell rc changes, rustc 1.100.1,
+`gcc-aarch64-linux-gnu` 15.2.0 and `libc6-dev-arm64-cross` 2.43 from apt.
+The repository is cloned into the Linux filesystem from the Windows
+checkout and the gates run there.
+
+| Command | Result |
+|---|---|
+| `cargo fmt --all --check` | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
+| `cargo test --workspace --locked` | pass after two fixes below: 59 passed, 1 ignored |
+| `cargo build --workspace --locked` | pass |
+| `cargo build --workspace --locked --target aarch64-unknown-linux-gnu` (linker and `CC` set to `aarch64-linux-gnu-gcc`, as in CI) | pass: `steward` is an ELF 64-bit ARM aarch64 executable; not run (no arm64 machine) |
+
+`cargo deny check` was not repeated there: it checks the same dependency
+graph for all five targets and passes on Windows.
+
+The first test run inside WSL failed twice, both fixed on `develop`:
+
+- `steward scan` stores its own distro as `wsl:Ubuntu-26.04` when it runs
+  inside WSL, but read commands defaulted to `--env host` and failed with
+  "unknown environment". They now default to the environment steward runs
+  in.
+- The locate-script test assumed `/mnt/c/Windows` does not exist, which is
+  false inside WSL.
+
+Real scan with the Linux release build running inside Ubuntu-26.04 (two
+runs): 0.22 s and 0.30 s wall, 79 MiB peak RSS; 15 tools, apt and snap,
+647 dpkg packages (625 before plus the cross-compiler packages); 42 Windows
+PATH dirs under `/mnt` skipped; the corepack `yarn` shim under nvm tried to
+download Yarn and was refused by the guard environment, so it is listed as
+"not counted (probe failed)".
 
 ## Phase 2 preparation (2026-12-16)
 
@@ -47,7 +82,8 @@ An earlier run on the primary display measured 406 ms over 30 s, but the
 window had taken focus and received clicks that were not scripted, so it is
 not used.
 
-macOS and Linux runs are the owner's (steps in the spike README).
+macOS and Linux runs are the owner's (steps in the spike README); not
+reported yet on 2026-12-16.
 
 Also done before Phase 2 code:
 
@@ -55,9 +91,9 @@ Also done before Phase 2 code:
   `deny.toml`, `rust-version = 1.100`.
 - Clickable UI mockup of the main screens, built from a real scan of this PC
   (private claude.ai artifact: https://claude.ai/artifact/3FB3zKSCweck7KdRrrXDQQ).
-- Phase 2 milestone plan in `ROADMAP.md`, proposed ADR-019 to ADR-023, and
-  the network design in `SECURITY.md`. Waiting for the owner's approval and
-  the decisions listed in the plan; no Phase 2 code yet.
+- Phase 2 milestone plan in `ROADMAP.md`, ADR-019 to ADR-023, and the
+  network design in `SECURITY.md`. The owner approved the plan and answered
+  its decisions on 2026-12-16 (`ROADMAP.md`).
 
 ## Local validation on the development PC
 

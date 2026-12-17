@@ -84,8 +84,9 @@ CI OS.
 
 ## ADR-012: GUI toolkit (Phase 2)
 
-Status: proposed. The Windows spike passed; macOS and Linux wait for the
-owner's runs, and adding GPUI waits for decision 4 of the Phase 2 plan.
+Status: proposed. The Windows spike passed. The owner accepted the MPL-2.0
+exceptions on 2026-12-16 (decision 4 of the Phase 2 plan); the macOS and Linux
+runs were not reported yet on that date, and M4 waits for them.
 
 GPUI 0.3.0 (crates.io, 2026-12-09, Apache-2.0, pre-1.0, no MSRV promise: it
 tracks the latest stable Rust) is the proposed GUI toolkit, pinned with `=`. The
@@ -159,7 +160,9 @@ to `main` as v0.1.0: "let's not promote until I'm satisfied with a v1".
 `main` stays at the bootstrap commit, so CI does not run and the aarch64
 Linux cross-build fix from ADR-014 stays unverified until the first
 promotion. The owner names the first release's version when the time comes
-(see ADR-017). Until then the local gates are the only check, plus manual CI
+(see ADR-017); on 2026-12-16 they decided it will be a 0.x version, not
+1.0.0. The aarch64 cross build was confirmed locally in Ubuntu-26.04 on the
+same day, but not yet in CI. Until then the local gates are the only check, plus manual CI
 runs the owner approves one at a time.
 
 ## ADR-017: Versioning, changelog and tags
@@ -217,7 +220,7 @@ runs the owner approves one at a time.
 
 ## ADR-019: Offline scans, explicit online checks
 
-Status: proposed (Phase 2 plan).
+Status: accepted with the Phase 2 plan (owner, 2026-12-16).
 
 steward learns "latest version" in two separate ways:
 
@@ -235,8 +238,9 @@ own indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
 `snap refresh --list`), because they write the manager's state and give
 steward no control over rate limits, caching or what is disclosed. winget is
 the open case: no documented public API answers "latest version of a winget
-package", so the owner decides in M3 whether a check may run `winget`
-(decision 5 in the Phase 2 plan).
+package", so in M3 steward measures whether `winget list` touches the
+network and the owner decides with that evidence (decision 5 in the Phase 2
+plan).
 
 Package listing uses structured output where the manager has it (`--json`,
 `--format=json`, `--json=v2`, `--limit-output`) and documented commands in
@@ -244,7 +248,7 @@ preference to reading undocumented files.
 
 ## ADR-020: Package identity and version schemes
 
-Status: proposed (Phase 2, M1).
+Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M1.
 
 A package is identified by environment, ecosystem (npm, crates.io, PyPI, Go,
 Debian, RPM, Homebrew, Chocolatey, Scoop, winget, Windows registry, macOS
@@ -257,8 +261,9 @@ judgment (brief section 15).
 
 ## ADR-021: Evidence and update classification
 
-Status: proposed (Phase 2, M5 and M6). Rules are a draft to refine against
-real data.
+Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5 and
+M6. The rules are a draft to refine against real data. The seven labels are
+the brief's, verbatim (owner, 2026-12-16).
 
 Evidence rows record kind (observed fact, vendor claim, community report,
 inference, unverified hypothesis), subject (ecosystem, package, version),
@@ -286,7 +291,7 @@ used. Each installation is judged on its own.
 
 ## ADR-022: Online sources, budgets and the HTTP client
 
-Status: proposed (Phase 2, M5).
+Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5.
 
 Sources are free, need no account, and are used through documented APIs:
 endoflife.date, OSV.dev, the crates.io sparse index, the npm registry, PyPI's
@@ -295,12 +300,14 @@ JSON API, the Go module proxy and Go release list, the Node.js release index
 community feed and GitHub releases (anonymous, at most 30 requests per
 check). Budgets and caching are in `SECURITY.md`. The HTTP client crate is
 chosen in M5 by the number of crates it adds and the binary size, with
-rustls and no OpenSSL (ADR-018). Whether checks send per-item queries or
-download whole advisory databases is the owner's decision 3.
+rustls and no OpenSSL (ADR-018). Checks send per-item queries: package names
+and versions go to the source that serves their ecosystem, and the dry run
+always lists them first (owner's decision 3, 2026-12-16). GitHub stays
+anonymous (decision 6).
 
 ## ADR-023: GUI crates
 
-Status: proposed (Phase 2, M4).
+Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4.
 
 Scan orchestration moves from `steward-cli` into a library crate
 (`steward-app`): open the store, scan, save, diff. `steward-cli` and a new
@@ -308,5 +315,9 @@ Scan orchestration moves from `steward-cli` into a library crate
 `steward-gui` depends on GPUI pinned with `=` (ADR-012). In CI the Linux job
 installs GPUI's system libraries, and the aarch64 cross build excludes
 `steward-gui` because it would need arm64 builds of those libraries.
-Adding GPUI needs the owner's approval of its MPL-2.0 dependencies
-(decision 4).
+The owner accepted GPUI's MPL-2.0 dependencies on 2026-12-16 (decision 4).
+
+Owner answers on the mockup (2026-12-16): the environment selector lives in
+the sidebar; the GUI opens on "All environments"; online checks run only on
+request for now; the brief's seven labels are kept verbatim; sections of
+later phases are visible but disabled.

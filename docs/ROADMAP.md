@@ -15,7 +15,8 @@ for the phase list and sections 5 to 19 for what each feature must do.
 | Milestone | Status |
 |---|---|
 | Repository, Cargo workspace, four crates | done |
-| CI workflow (Linux, Windows, macOS; cross-compile; advisories) | first run passed except the aarch64 Linux cross build; fix not yet re-run (no CI until the first release, ADR-016) |
+| CI workflow (Linux, Windows, macOS; cross-compile; advisories) | first run passed except the aarch64 Linux cross build; the fixed step builds locally in Ubuntu-26.04 (2026-12-16) but has not re-run in CI (no CI until the first release, ADR-016) |
+| Local Linux validation | done 2026-12-16 in Ubuntu-26.04 on WSL2: fmt, clippy, test, build and the aarch64 cross build pass |
 | Docs (README, AGENTS, architecture, security, decisions, testing, platform support, progress) | done |
 | Platform abstraction (`Exec`, host and WSL runners, fixture runner) | done |
 | Machine and environment identity | done |
@@ -34,7 +35,7 @@ Not in Phase 1: package listing for winget, scoop, choco, brew, npm-global
 and cargo-install; services, drivers, startup items; MSIX/Store apps;
 `.wslconfig` validation.
 
-## Phase 2: Software intelligence (plan, awaiting the owner's approval)
+## Phase 2: Software intelligence (approved by the owner on 2026-12-16, in progress)
 
 Goal: answer "should I update this?" for what Phase 1 finds, with evidence,
 and show it in a native GUI. Brief sections 5, 5.1, 6 and 16. Nothing is
@@ -46,16 +47,25 @@ commits on `develop`. Measured numbers go to `PROGRESS.md`. macOS and Linux
 host runs are the owner's; until then those platforms stay at the levels
 `PLATFORM_SUPPORT.md` can prove.
 
-### Decisions needed from the owner
+### Owner decisions (answered 2026-12-16)
 
-| # | Decision | Needed before | Default if unanswered |
-|---|---|---|---|
-| 1 | What "a v1" means (ADR-016): first release numbered 0.x, or 1.0.0 | first release | 0.x |
-| 2 | Start Phase 2 code while the aarch64 cross-build fix is unverified (brief section 22 gates Phase 2 on a validated Phase 1), run one manual CI on `develop`, or let me install Rust and the arm64 cross compiler in Ubuntu-26.04 to check it locally | M1 | wait |
-| 3 | Online checks send package names and versions to each ecosystem's source, or download whole OSV advisory databases (no disclosure; per ecosystem, measured 2026-12-16: crates.io 4 MB, Go 13 MB, PyPI 39 MB, Debian 93 MB, npm 225 MB, Ubuntu 956 MB), or a mix: download the small ones, query the large ones | M5 | per-item queries, after a dry run |
-| 4 | Accept `deny.toml` exceptions for GPUI's two MPL-2.0 crates. Neither is linked into steward: `cbindgen` runs only when building on a Mac, and `dwrote` is not compiled for any steward target (ADR-012) | M4 | do not add GPUI |
-| 5 | winget latest versions: may a check run `winget` itself (it refreshes its own source cache and writes logs)? Asked with measurements in M3 | M3 | no |
-| 6 | GitHub API stays anonymous (60 requests per hour) | M5 | anonymous |
+| # | Decision | Answer |
+|---|---|---|
+| 1 | What "a v1" means (ADR-016) | The first release is 0.x. The owner names the version when they want a release. |
+| 2 | How to validate Phase 1 before Phase 2 code | Install rustup (user-level) and `gcc-aarch64-linux-gnu` with `libc6-dev-arm64-cross` in Ubuntu-26.04, run the Linux gates and the aarch64 cross build there. Done 2026-12-16; results in `PROGRESS.md`. |
+| 3 | Online checks: per-item queries or whole OSV databases (measured 2026-12-16: crates.io 4 MB, Go 13 MB, PyPI 39 MB, Debian 93 MB, npm 225 MB, Ubuntu 956 MB) | Per-item queries: package names and versions go to each source, always shown first by the dry run. |
+| 4 | `deny.toml` exceptions for GPUI's two MPL-2.0 crates, `dwrote` and `cbindgen` (ADR-012) | Accepted. Added with GPUI in M4. |
+| 5 | winget latest versions: may a check run `winget` itself? | Measure in M3 whether `winget list` touches the network, then ask the owner with the evidence. |
+| 6 | GitHub API | Stays anonymous (60 requests per hour). |
+
+Answers on the clickable mockup (ADR-023): environment selector in the
+sidebar; the GUI opens on "All environments"; online checks run only on
+request for now; the brief's seven update labels are kept verbatim; sections
+of later phases are visible but disabled.
+
+GPUI on the owner's macOS and Linux machines: not reported yet (2026-12-16).
+M4 waits for those results; if GPUI fails on either, M4 stops and the iced
+fallback is proposed with the same measurements (ADR-012).
 
 ### Milestones
 

@@ -26,6 +26,15 @@ Evidence so far (2026-12-16):
   `gcc-aarch64-linux-gnu` without `libc6-dev-arm64-cross`, so bundled SQLite
   had no target headers. The workflow now installs that package; the fix has
   not run in CI yet.
+- Ubuntu 26.04.1 LTS on WSL2, Linux build of steward (2026-12-16): fmt,
+  clippy `-D warnings`, 59 tests (1 ignored) and build pass locally, and a
+  real scan with steward running inside the distro reports it as
+  `wsl:Ubuntu-26.04` with 647 dpkg packages. This is a Linux userland on
+  Microsoft's WSL kernel, not native Linux hardware.
+- `aarch64-unknown-linux-gnu`: compiled locally in that distro with the CI
+  workflow's cross toolchain (2026-12-16); never run. Level 2.
+- GPUI spike (ADR-012): passed on Windows 11; macOS and Linux runs not
+  reported yet (2026-12-16). There is no steward GUI yet.
 - On each CI runner the CLI smoke test scans the real host twice and asserts
   that `identity`, `resources`, `os` and `tools` report `available`, that an
   OS name was read, and that every command returns valid JSON. It does not
@@ -44,8 +53,8 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `tools` | 4 Real env (PATH walk, WindowsApps aliases) | 4 Real env (locate script, `/mnt` skipped, nvm) | 4 Real env (CI smoke: `available`; script test passed) | 4 Real env (CI smoke: `available`; script test passed) |
 | `apps.registry` | 4 Real env (114 apps of 359 keys) | – | – | – |
 | `apps.bundles` | – | – | – | 3 Fixtures (ran in CI smoke, output not checked) |
-| `packages.dpkg` | – | 4 Real env (625 packages) | 3 Fixtures (recorded; ran in CI smoke, output not checked) | – |
-| `packages.snap` | – | 4 Real env (0 snaps) | 3 Fixtures (synthesized) | – |
+| `packages.dpkg` | – | 4 Real env (625 packages) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (647 packages); native Linux: ran in CI smoke, output not checked | – |
+| `packages.snap` | – | 4 Real env (0 snaps) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (0 snaps) | – |
 | `packages.rpm`, `.pacman`, `.flatpak` | – | 4 Real env as "unavailable" only | 3 Fixtures (synthesized) | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
 | Store, diff, findings, CLI | 4 Real env | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |

@@ -28,7 +28,7 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start`. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
-| steward ↔ public data sources over HTTPS (Phase 2, planned) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
+| steward ↔ public data sources over HTTPS (Phase 2, from M5) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
 ## Threats
@@ -48,8 +48,8 @@ nothing it does not have to, and keep what it learns local.
 
 ## Network access (Phase 2)
 
-Status: proposed with the Phase 2 plan (ADR-019, ADR-022). It must be
-approved before any fetch code is written. Phase 1 has no network code. Sections marked (owner) wait for the owner's decision.
+Status: approved by the owner with the Phase 2 plan on 2026-12-16 (ADR-019,
+ADR-022). Fetch code arrives in M5; until then steward has no network code.
 
 ### When steward goes online
 
@@ -65,15 +65,16 @@ approved before any fetch code is written. Phase 1 has no network code. Sections
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
   `snap refresh --list`) are not run by a scan or a check (ADR-019). winget
-  is the one open case (decision 5 of the Phase 2 plan).
+  is the one open case: M3 measures whether `winget list` touches the
+  network, and the owner decides with that evidence (decision 5).
 
 ### What is sent
 
 - Package names, versions and ecosystems, to the source that serves that
   ecosystem: for example npm package names to the npm registry and crate
-  names to the crates.io index. The dry run lists them first. (owner:
-  per-item queries versus downloading whole advisory databases, which sends
-  nothing but costs 4 MB to 956 MB per ecosystem)
+  names to the crates.io index. The dry run always lists them first. The
+  owner chose these per-item queries over downloading whole advisory
+  databases (4 MB to 956 MB per ecosystem) on 2026-12-16.
 - A generic `User-Agent: steward/<version>`. No user name, host name,
   machine id, repository URL, e-mail address, token or cookie. Sources whose
   terms require contact details in the User-Agent (the crates.io web API,
