@@ -52,7 +52,7 @@ host runs are the owner's; until then those platforms stay at the levels
 |---|---|---|---|
 | 1 | What "a v1" means (ADR-016): first release numbered 0.x, or 1.0.0 | first release | 0.x |
 | 2 | Start Phase 2 code while the aarch64 cross-build fix is unverified (brief section 22 gates Phase 2 on a validated Phase 1), run one manual CI on `develop`, or let me install Rust and the arm64 cross compiler in Ubuntu-26.04 to check it locally | M1 | wait |
-| 3 | Online checks send package names and versions to each ecosystem's source, or download whole advisory databases (no disclosure, 100 MB to 1 GB each) | M5 | per-item queries, after a dry run |
+| 3 | Online checks send package names and versions to each ecosystem's source, or download whole OSV advisory databases (no disclosure; per ecosystem, measured 2026-12-16: crates.io 4 MB, Go 13 MB, PyPI 39 MB, Debian 93 MB, npm 225 MB, Ubuntu 956 MB), or a mix: download the small ones, query the large ones | M5 | per-item queries, after a dry run |
 | 4 | Accept `deny.toml` exceptions for GPUI's two MPL-2.0 crates. Neither is linked into steward: `cbindgen` runs only when building on a Mac, and `dwrote` is not compiled for any steward target (ADR-012) | M4 | do not add GPUI |
 | 5 | winget latest versions: may a check run `winget` itself (it refreshes its own source cache and writes logs)? Asked with measurements in M3 | M3 | no |
 | 6 | GitHub API stays anonymous (60 requests per hour) | M5 | anonymous |

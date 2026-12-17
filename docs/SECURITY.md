@@ -73,7 +73,7 @@ approved before any fetch code is written. Phase 1 has no network code. Sections
   ecosystem: for example npm package names to the npm registry and crate
   names to the crates.io index. The dry run lists them first. (owner:
   per-item queries versus downloading whole advisory databases, which sends
-  nothing but costs hundreds of MB)
+  nothing but costs 4 MB to 956 MB per ecosystem)
 - A generic `User-Agent: steward/<version>`. No user name, host name,
   machine id, repository URL, e-mail address, token or cookie. Sources whose
   terms require contact details in the User-Agent (the crates.io web API,
