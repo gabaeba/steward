@@ -53,11 +53,12 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `tools` | 4 Real env (PATH walk, WindowsApps aliases) | 4 Real env (locate script, `/mnt` skipped, nvm) | 4 Real env (CI smoke: `available`; script test passed) | 4 Real env (CI smoke: `available`; script test passed) |
 | `apps.registry` | 4 Real env (114 apps of 359 keys) | – | – | – |
 | `apps.bundles` | – | – | – | 3 Fixtures (ran in CI smoke, output not checked) |
-| `packages.dpkg` | – | 4 Real env (625 packages) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (647 packages); native Linux: ran in CI smoke, output not checked | – |
+| `packages.dpkg` | – | 4 Real env (625 packages; source package and version since M1) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (647 packages); native Linux: ran in CI smoke, output not checked | – |
 | `packages.snap` | – | 4 Real env (0 snaps) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only (0 snaps) | – |
-| `packages.rpm`, `.pacman`, `.flatpak` | – | 4 Real env as "unavailable" only | 3 Fixtures (synthesized) | – |
+| `packages.rpm`, `.pacman`, `.flatpak` | – | 4 Real env as "unavailable" only | 3 Fixtures (synthesized; the M1 rpm query format with the epoch has not run on a real rpm system) | – |
 | `wsl.distros` | 4 Real env (UTF-16LE output, Lxss registry) | – | 2 Compiled, reports unsupported | 2 Compiled, reports unsupported |
-| Store, diff, findings, CLI | 4 Real env | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
+| Store, diff, findings, CLI | 4 Real env (schema v2 migration of a real v1 database, M1) | 4 Real env | 4 Real env (CI smoke) | 4 Real env (CI smoke) |
+| Version comparison (`core::version`) | 3 Fixtures (pure code, no OS dependency; checked against dpkg, Python `packaging` and npm `semver` on Ubuntu 26.04) | same | same | same |
 
 "Script test" is `locate_script_skips_drive_mounts_only_when_asked`, which
 runs the real locate script with `/bin/sh`; it is compiled only on unix and

@@ -1,10 +1,11 @@
 //! Scan-to-scan change detection for one environment.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CapabilityStatus, Component, ComponentKind, ScanReport};
+use crate::{CapabilityStatus, Component, ComponentKind, ScanReport, version};
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Changes {
@@ -39,6 +40,43 @@ pub struct VersionChange {
     pub source: String,
     pub from: Option<String>,
     pub to: Option<String>,
+    pub direction: Direction,
+}
+
+/// How `to` relates to `from` under the component's version scheme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Upgrade,
+    Downgrade,
+    /// Different spelling of the same version (`1.0` and `1.0.0` under the dotted scheme).
+    Equivalent,
+    /// No scheme, different schemes, or a version that does not parse.
+    Unknown,
+}
+
+impl Direction {
+    pub fn of(from: &Component, to: &Component) -> Self {
+        let ordering = match (from.scheme, to.scheme, &from.version, &to.version) {
+            (Some(a), Some(b), Some(x), Some(y)) if a == b => version::compare(a, x, y),
+            _ => None,
+        };
+        match ordering {
+            Some(Ordering::Less) => Self::Upgrade,
+            Some(Ordering::Greater) => Self::Downgrade,
+            Some(Ordering::Equal) => Self::Equivalent,
+            None => Self::Unknown,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upgrade => "upgrade",
+            Self::Downgrade => "downgrade",
+            Self::Equivalent => "equivalent",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +144,7 @@ pub fn diff(prev: &ScanReport, cur: &ScanReport) -> Changes {
                     source: n.source.clone(),
                     from: o.version.clone(),
                     to: n.version.clone(),
+                    direction: Direction::of(o, n),
                 }),
                 Some(_) => {}
             }
@@ -135,6 +174,10 @@ mod tests {
             location: None,
             canonical: None,
             publisher: None,
+            ecosystem: None,
+            package_id: None,
+            package_version: None,
+            scheme: Some(version::Scheme::Debian),
         }
     }
 
@@ -199,6 +242,7 @@ mod tests {
             (d.changed[0].from.as_deref(), d.changed[0].to.as_deref()),
             (Some("1"), Some("2"))
         );
+        assert_eq!(d.changed[0].direction, Direction::Upgrade);
         let os = d.os.expect("os change");
         assert!(os.from.contains("build 1") && os.to.contains("build 2"));
         assert!(d.not_compared.is_empty());
@@ -241,6 +285,26 @@ mod tests {
             d.not_compared[0].reason,
             "absent in previous scan, available in current scan"
         );
+    }
+
+    #[test]
+    fn direction_needs_one_scheme_on_both_sides() {
+        let dir = |a: Component, b: Component| Direction::of(&a, &b);
+        let deb = |v: &str| comp("packages.dpkg", "p", v);
+        assert_eq!(dir(deb("1:1.0"), deb("2.0")), Direction::Downgrade);
+        assert_eq!(dir(deb("1.0~rc1"), deb("1.0")), Direction::Upgrade);
+        assert_eq!(dir(deb("1.0"), deb("1.0-0")), Direction::Equivalent);
+        assert_eq!(dir(deb("1.0"), deb("a1.0")), Direction::Unknown);
+        let dotted = |v: &str| Component {
+            scheme: Some(version::Scheme::Dotted),
+            ..deb(v)
+        };
+        assert_eq!(dir(deb("1.0"), dotted("2.0")), Direction::Unknown);
+        let none = Component {
+            scheme: None,
+            ..deb("2.0")
+        };
+        assert_eq!(dir(deb("1.0"), none), Direction::Unknown);
     }
 
     #[test]

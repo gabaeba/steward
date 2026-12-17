@@ -111,7 +111,7 @@ The GUI shell (M4) comes before the network work so the owner can run it on
 macOS and Linux while M5 and M6 are built, and before any recommendation
 screen, as asked.
 
-#### M1. Versions and package identity
+#### M1. Versions and package identity (done 2026-12-16)
 
 Scope:
 

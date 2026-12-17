@@ -313,7 +313,9 @@ async fn unreachable_distro_reports_failures() {
 #[tokio::test]
 async fn control_characters_in_tool_output_are_stripped() {
     let exec = FixtureExec::new(|program, args| match program {
-        "/usr/bin/dpkg-query" => ok("ev\u{1b}[2Jil\t1.0\u{9b}31m\u{202e}\tamd64\tii \n"),
+        "/usr/bin/dpkg-query" => {
+            ok("ev\u{1b}[2Jil\t1.0\u{9b}31m\u{202e}\tamd64\tii \tsr\u{1b}c\t0.9\u{7}\n")
+        }
         _ => ubuntu(program, args),
     });
     let r = scan(&exec).await;
@@ -327,11 +329,21 @@ async fn control_characters_in_tool_output_are_stripped() {
         ("dpkg:ev[2Jil:amd64", "ev[2Jil")
     );
     assert_eq!(pkg.version.as_deref(), Some("1.031m"));
+    assert_eq!(
+        (pkg.package_id.as_deref(), pkg.package_version.as_deref()),
+        (Some("src"), Some("0.9"))
+    );
     for c in &r.components {
-        for s in [&c.version, &c.location, &c.publisher]
-            .into_iter()
-            .flatten()
-            .chain([&c.key, &c.name])
+        for s in [
+            &c.version,
+            &c.location,
+            &c.publisher,
+            &c.package_id,
+            &c.package_version,
+        ]
+        .into_iter()
+        .flatten()
+        .chain([&c.key, &c.name])
         {
             assert!(!s.chars().any(char::is_control), "{s:?}");
         }

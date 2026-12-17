@@ -2,6 +2,7 @@
 
 use futures_util::{StreamExt, stream};
 use steward_core::text::{extract_last_version_on_first_line, extract_version};
+use steward_core::version::Scheme;
 use steward_core::{Component, ComponentKind};
 
 use crate::exec::{Exec, sh};
@@ -184,6 +185,11 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
                     canonical: (c.canonical != c.path).then(|| c.canonical.clone()),
                     location: Some(c.path),
                     publisher: None,
+                    ecosystem: None,
+                    package_id: None,
+                    package_version: None,
+                    // Suffixed outputs (`1.8.0_501`, `2.47.1.windows.2`) stay incomparable.
+                    scheme: Some(Scheme::Dotted),
                 });
             }
             Ok(o) => out.failures.push(format!("{} ({})", c.path, o.failure())),

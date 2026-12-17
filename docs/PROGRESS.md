@@ -95,6 +95,45 @@ Also done before Phase 2 code:
   network design in `SECURITY.md`. The owner approved the plan and answered
   its decisions on 2026-12-16 (`ROADMAP.md`).
 
+## Phase 2, M1: versions and package identity (2026-12-16)
+
+Done on `develop`. `cargo update` at the start of the milestone only added a
+second `windows-sys` (0.101.0) next to 0.61.2; the crates that wanted it also
+accept 0.61.2, so it was pinned back and `Cargo.lock` did not change.
+
+- Version comparison for SemVer, PEP 440, Debian, RPM, Go modules and dotted
+  numbers in `steward-core`; schema v2 with package identity; direction of
+  version changes in `steward changes`.
+- Ordered test lists: semver 26, pep440 24, debian 25, rpm 26 plus rpm EVR
+  21, go 22, dotted 20 cases, every pair checked. External oracles on Ubuntu
+  26.04 agreed with every pair they could check: `dpkg --compare-versions`
+  (dpkg 1.23.7, 311 checks), Python `packaging` (302), npm's `semver` 7.7.4
+  (316 for SemVer, 212 for Go). Skipped: pairs with a number larger than
+  JavaScript's safe integer, and the Go `vX` shorthands. No rpm or Windows
+  oracle was run.
+- Gates: Windows 72 tests passed, 2 ignored; Ubuntu-26.04 (WSL2) the same
+  count with 1 ignored; aarch64 cross build passes; `steward-discovery`
+  type-checks for `aarch64-apple-darwin`.
+- A fresh-context review of the migration and comparators found no data
+  loss or panic. Its findings were fixed: rpm versions without a release now
+  have a total order, migration takes the write lock before reading the
+  schema version (a test opening one v1 file from four threads failed 2 of 5
+  runs without it, 0 of 5 with it), an empty dpkg source field leaves the
+  package id unknown, and PEP 440 accepts `1.0a-` as packaging does.
+
+Real migration on this PC: a v1 database written by the Phase 1 binary
+(commit 67fe36b) from real scans of the host and Ubuntu-26.04 (4 scans, 1,590
+components) was copied and opened with the M1 release build.
+
+| Check | Result |
+|---|---|
+| First open (migration included), whole process | 209 ms |
+| Second open | 23 ms |
+| Scans and components after | 4 and 1,590, unchanged per source |
+| Backfill | 228 registry apps with ecosystem, package id and `dotted`; 1,294 dpkg rows with `deb` and `debian` (no source package: v1 did not record it); 68 tools with `dotted` |
+| Phase 1 binary on the migrated file | refused: "database schema version 2 is newer than this steward supports (1); upgrade steward", exit code 1 |
+| Next real scan (host and Ubuntu-26.04) | "no changes" in both environments; `bsdutils` now records source package `util-linux` and source version `2.41.3-3ubuntu2.4` |
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use steward_core::version::Scheme;
 use steward_core::{
-    Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, OsInfo, PathEntry,
+    Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, OsInfo, PathEntry, ecosystem,
 };
 
 use crate::exec::{Exec, sh};
@@ -194,12 +195,15 @@ pub fn parse_df(text: &str) -> Option<DiskInfo> {
     })
 }
 
+/// A package whose ecosystem id is its name. Pacman, flatpak and snap versions have no
+/// comparison scheme yet (`scheme` is `None`).
 fn package(
     source: &str,
+    ecosystem: &str,
+    scheme: Option<Scheme>,
     key: String,
     name: &str,
     version: &str,
-    publisher: Option<String>,
 ) -> Component {
     Component {
         key,
@@ -210,7 +214,11 @@ fn package(
         install_hint: None,
         location: None,
         canonical: None,
-        publisher,
+        publisher: None,
+        ecosystem: Some(ecosystem.to_string()),
+        package_id: Some(name.to_string()),
+        package_version: None,
+        scheme,
     }
 }
 
@@ -236,25 +244,35 @@ fn parse_lines(
     }
 }
 
+/// The source package and its version follow the binary fields: Debian and Ubuntu
+/// advisories name source packages and source versions.
 pub const DPKG_ARGS: &[&str] = &[
     "-W",
     "-f",
-    "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\n",
+    "${Package}\t${Version}\t${Architecture}\t${db:Status-Abbrev}\t${source:Package}\t${source:Version}\n",
 ];
 
 /// Installed (`ii`) packages from dpkg-query.
 pub fn parse_dpkg(text: &str) -> Result<Vec<Component>, String> {
     parse_lines(text, |l| {
         match l.split('\t').collect::<Vec<_>>().as_slice() {
-            [name, version, arch, status] if !name.is_empty() => {
+            [name, version, arch, status, src, src_version] if !name.is_empty() => {
                 Some((status.trim() == "ii").then(|| {
-                    package(
+                    let mut c = package(
                         "packages.dpkg",
+                        ecosystem::DEB,
+                        Some(Scheme::Debian),
                         format!("dpkg:{name}:{arch}"),
                         name,
                         version,
-                        None,
-                    )
+                    );
+                    // dpkg too old for `source:Package` prints it empty: unknown, not the
+                    // binary name, which would match the wrong advisories.
+                    c.package_id = (!src.is_empty()).then(|| src.to_string());
+                    if !src_version.is_empty() && src_version != version {
+                        c.package_version = Some(src_version.to_string());
+                    }
+                    c
                 }))
             }
             _ => None,
@@ -262,10 +280,11 @@ pub fn parse_dpkg(text: &str) -> Result<Vec<Component>, String> {
     })
 }
 
+/// The epoch is printed only when the package has one (`%|EPOCH?{...}|`).
 pub const RPM_ARGS: &[&str] = &[
     "-qa",
     "--queryformat",
-    "%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\n",
+    "%{NAME}\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\t%{ARCH}\n",
 ];
 
 pub fn parse_rpm(text: &str) -> Result<Vec<Component>, String> {
@@ -273,10 +292,11 @@ pub fn parse_rpm(text: &str) -> Result<Vec<Component>, String> {
         match l.split('\t').collect::<Vec<_>>().as_slice() {
             [name, version, arch] if !name.is_empty() => Some(Some(package(
                 "packages.rpm",
+                ecosystem::RPM,
+                Some(Scheme::Rpm),
                 format!("rpm:{name}:{arch}"),
                 name,
                 version,
-                None,
             ))),
             _ => None,
         }
@@ -288,10 +308,11 @@ pub fn parse_pacman(text: &str) -> Result<Vec<Component>, String> {
         match l.split_whitespace().collect::<Vec<_>>().as_slice() {
             [name, version] if version.contains('-') => Some(Some(package(
                 "packages.pacman",
+                ecosystem::PACMAN,
+                None,
                 format!("pacman:{name}"),
                 name,
                 version,
-                None,
             ))),
             _ => None,
         }
@@ -307,13 +328,17 @@ pub const FLATPAK_ARGS: &[&str] = &[
 pub fn parse_flatpak(text: &str) -> Result<Vec<Component>, String> {
     parse_lines(text, |l| {
         match l.split('\t').collect::<Vec<_>>().as_slice() {
-            [app, version, branch, origin] if app.contains('.') => Some(Some(package(
-                "packages.flatpak",
-                format!("flatpak:{app}//{branch}"),
-                app,
-                version,
-                (!origin.is_empty()).then(|| format!("remote {origin}")),
-            ))),
+            [app, version, branch, origin] if app.contains('.') => Some(Some(Component {
+                publisher: (!origin.is_empty()).then(|| format!("remote {origin}")),
+                ..package(
+                    "packages.flatpak",
+                    ecosystem::FLATPAK,
+                    None,
+                    format!("flatpak:{app}//{branch}"),
+                    app,
+                    version,
+                )
+            })),
             _ => None,
         }
     })
@@ -330,14 +355,18 @@ pub fn parse_snap(text: &str) -> Result<Vec<Component>, String> {
             [name, version, rev, _tracking, publisher, ..]
                 if rev.bytes().all(|b| b.is_ascii_digit()) =>
             {
-                Some(Some(package(
-                    "packages.snap",
-                    format!("snap:{name}"),
-                    name,
-                    version,
-                    Some(publisher.trim_end_matches(['*', '✓', '✪']).to_string())
+                Some(Some(Component {
+                    publisher: Some(publisher.trim_end_matches(['*', '✓', '✪']).to_string())
                         .filter(|p| p != "-"),
-                )))
+                    ..package(
+                        "packages.snap",
+                        ecosystem::SNAP,
+                        None,
+                        format!("snap:{name}"),
+                        name,
+                        version,
+                    )
+                }))
             }
             _ => None,
         }
@@ -676,10 +705,37 @@ mod tests {
             pkgs.iter()
                 .all(|p| p.key.starts_with("dpkg:") && p.version.is_some())
         );
-        let mixed = "a\t1.0\tamd64\tii \nb\t2.0\tamd64\trc \n";
+        let src = pkgs.iter().find(|p| p.name == "bsdutils").unwrap();
+        assert_eq!(
+            (
+                src.version.as_deref(),
+                src.package_id.as_deref(),
+                src.package_version.as_deref()
+            ),
+            (
+                Some("1:2.41.3-3ubuntu2.4"),
+                Some("util-linux"),
+                Some("2.41.3-3ubuntu2.4")
+            )
+        );
+        let same = pkgs.iter().find(|p| p.name == "bash").unwrap();
+        assert_eq!(same.package_id.as_deref(), Some("bash"));
+        assert_eq!(same.package_version, None, "same as the binary version");
+        assert!(pkgs.iter().all(|p| p.scheme == Some(Scheme::Debian)));
+        let mixed = "a\t1.0\tamd64\tii \ta\t1.0\nb\t2.0\tamd64\trc \tb\t2.0\n";
         let pkgs = parse_dpkg(mixed).unwrap();
         assert_eq!(pkgs.len(), 1);
         assert_eq!(pkgs[0].key, "dpkg:a:amd64");
+        let old_dpkg = parse_dpkg("a\t1.0\tamd64\tii \t\t\n").unwrap();
+        assert_eq!(
+            (
+                old_dpkg[0].package_id.as_deref(),
+                old_dpkg[0].package_version.as_deref()
+            ),
+            (None, None)
+        );
+        // The Phase 1 four-field format is no longer recognized.
+        assert!(parse_dpkg("a\t1.0\tamd64\tii \n").is_err());
         assert!(parse_dpkg("<html>not dpkg</html>\n").is_err());
         assert_eq!(parse_dpkg("").unwrap(), vec![]);
     }
@@ -689,6 +745,9 @@ mod tests {
         let rpm = parse_rpm(&fixture("unix/rpm-qa.txt")).unwrap();
         assert_eq!(rpm[0].key, "rpm:bash:x86_64");
         assert_eq!(rpm[0].version.as_deref(), Some("5.2.32-1.fc41"));
+        let epoch = rpm.iter().find(|p| p.name == "openssl-libs").unwrap();
+        assert_eq!(epoch.version.as_deref(), Some("1:3.2.2-9.fc41"));
+        assert!(rpm.iter().all(|p| p.scheme == Some(Scheme::Rpm)));
 
         let pac = parse_pacman(&fixture("unix/pacman-Q.txt")).unwrap();
         assert_eq!(pac[0].key, "pacman:bash");

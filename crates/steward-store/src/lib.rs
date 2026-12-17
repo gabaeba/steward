@@ -4,14 +4,17 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use steward_core::text::now_ms;
+use steward_core::version::Scheme;
 use steward_core::{Component, ComponentKind, EnvKind, Environment, Machine, ScanReport};
 
 /// Scans kept per environment; older ones are deleted with their components.
 pub const RETENTION: usize = 50;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    // v1 (Phase 1).
+    r#"
 CREATE TABLE machines (
     id TEXT PRIMARY KEY,
     hostname TEXT,
@@ -53,7 +56,27 @@ CREATE TABLE components (
     publisher TEXT,
     PRIMARY KEY (scan_id, key)
 );
-"#];
+"#,
+    // v2 (Phase 2, M1): package identity and version scheme (ADR-020). Rows written by v1
+    // get what can be derived from their source; Debian source packages and macOS bundle
+    // ids were not recorded, so those stay NULL until the next scan.
+    r#"
+ALTER TABLE components ADD COLUMN ecosystem TEXT;
+ALTER TABLE components ADD COLUMN package_id TEXT;
+ALTER TABLE components ADD COLUMN package_version TEXT;
+ALTER TABLE components ADD COLUMN scheme TEXT;
+UPDATE components SET ecosystem = 'deb', scheme = 'debian' WHERE source = 'packages.dpkg';
+UPDATE components SET ecosystem = 'rpm', package_id = name, scheme = 'rpm' WHERE source = 'packages.rpm';
+UPDATE components SET ecosystem = 'pacman', package_id = name WHERE source = 'packages.pacman';
+UPDATE components SET ecosystem = 'flatpak', package_id = name WHERE source = 'packages.flatpak';
+UPDATE components SET ecosystem = 'snap', package_id = name WHERE source = 'packages.snap';
+UPDATE components SET ecosystem = 'windows-registry', scheme = 'dotted',
+    package_id = substr(key, instr(substr(key, 5), ':') + 5)
+    WHERE source = 'apps.registry' AND key LIKE 'reg:%:%';
+UPDATE components SET ecosystem = 'macos-bundle', scheme = 'dotted' WHERE source = 'apps.bundles';
+UPDATE components SET scheme = 'dotted' WHERE source = 'tools';
+"#,
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -102,7 +125,7 @@ impl Store {
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
-        migrate(&mut conn)?;
+        migrate(&mut conn, MIGRATIONS)?;
         Ok(Self { conn })
     }
 
@@ -170,8 +193,9 @@ impl Store {
             // Keys are unique per scan; if discovery ever repeats one, the first wins.
             let mut stmt = tx.prepare(
                 "INSERT OR IGNORE INTO components
-                 (scan_id, key, kind, name, version, source, install_hint, location, canonical, publisher)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (scan_id, key, kind, name, version, source, install_hint, location, canonical,
+                  publisher, ecosystem, package_id, package_version, scheme)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for c in &report.components {
                 stmt.execute(params![
@@ -184,7 +208,11 @@ impl Store {
                     c.install_hint,
                     c.location,
                     c.canonical,
-                    c.publisher
+                    c.publisher,
+                    c.ecosystem,
+                    c.package_id,
+                    c.package_version,
+                    c.scheme.map(Scheme::as_str),
                 ])?;
             }
         }
@@ -293,39 +321,36 @@ impl Store {
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
-            "SELECT key, kind, name, version, source, install_hint, location, canonical, publisher
+            "SELECT key, kind, name, version, source, install_hint, location, canonical, publisher,
+                    ecosystem, package_id, package_version, scheme
              FROM components WHERE scan_id = ?1 ORDER BY rowid",
         )?;
+        // Inner `Err` carries an unknown kind, reported as corruption below.
         let rows = stmt.query_map(params![scan_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, Option<String>>(8)?,
-            ))
+            let kind: String = r.get(1)?;
+            let Some(kind) = ComponentKind::parse(&kind) else {
+                return Ok(Err(kind));
+            };
+            let scheme: Option<String> = r.get(12)?;
+            Ok(Ok(Component {
+                key: r.get(0)?,
+                kind,
+                name: r.get(2)?,
+                version: r.get(3)?,
+                source: r.get(4)?,
+                install_hint: r.get(5)?,
+                location: r.get(6)?,
+                canonical: r.get(7)?,
+                publisher: r.get(8)?,
+                ecosystem: r.get(9)?,
+                package_id: r.get(10)?,
+                package_version: r.get(11)?,
+                // A scheme this steward does not know reads as "never compared".
+                scheme: scheme.as_deref().and_then(Scheme::parse),
+            }))
         })?;
-        rows.map(|row| {
-            let (key, kind, name, version, source, install_hint, location, canonical, publisher) =
-                row?;
-            Ok(Component {
-                key,
-                kind: ComponentKind::parse(&kind)
-                    .ok_or_else(|| StoreError::Corrupt(format!("component kind {kind:?}")))?,
-                name,
-                version,
-                source,
-                install_hint,
-                location,
-                canonical,
-                publisher,
-            })
-        })
-        .collect()
+        rows.map(|row| row?.map_err(|kind| StoreError::Corrupt(format!("component kind {kind:?}"))))
+            .collect()
     }
 }
 
@@ -362,23 +387,32 @@ fn upsert_environment(conn: &Connection, env: &Environment) -> Result<()> {
     Ok(())
 }
 
-fn migrate(conn: &mut Connection) -> Result<()> {
-    let supported = MIGRATIONS.len() as i64;
-    let found: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if found > supported {
-        return Err(StoreError::TooNew { found, supported });
+/// Applies `migrations[user_version..]`, one transaction each. Takes the list as an argument
+/// so tests can run an older steward's list against a newer file.
+fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
+    let supported = migrations.len() as i64;
+    let version = |c: &Connection| -> Result<i64> {
+        let found: i64 = c.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if found > supported {
+            return Err(StoreError::TooNew { found, supported });
+        }
+        Ok(found)
+    };
+    if version(conn)? == supported {
+        return Ok(());
     }
-    for (i, sql) in MIGRATIONS
-        .iter()
-        .enumerate()
-        .skip(usize::try_from(found).unwrap_or(0))
-    {
-        let tx = conn.transaction()?;
+    loop {
+        // Take the write lock before reading the version, so two processes opening the same
+        // old file never both apply a step: the second waits, then sees the new version.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let found = version(&tx)?;
+        let Some(sql) = usize::try_from(found).ok().and_then(|i| migrations.get(i)) else {
+            return Ok(());
+        };
         tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        tx.pragma_update(None, "user_version", found + 1)?;
         tx.commit()?;
     }
-    Ok(())
 }
 
 fn create_private_dir(dir: &Path) -> std::io::Result<()> {
@@ -395,4 +429,24 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v1_code_refuses_a_v2_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steward.db");
+        drop(Store::open(&path).unwrap());
+        let mut conn = Connection::open(&path).unwrap();
+        match migrate(&mut conn, &MIGRATIONS[..1]) {
+            Err(StoreError::TooNew {
+                found: 2,
+                supported: 1,
+            }) => {}
+            other => panic!("expected TooNew 2 > 1, got {other:?}"),
+        }
+    }
 }

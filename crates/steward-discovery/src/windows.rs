@@ -2,7 +2,8 @@
 //! Pure filters are compiled everywhere so fixtures test them on every OS.
 
 use serde::Deserialize;
-use steward_core::{Component, ComponentKind};
+use steward_core::version::Scheme;
+use steward_core::{Component, ComponentKind, ecosystem};
 
 pub const APPS_SOURCE: &str = "apps.registry";
 
@@ -48,6 +49,10 @@ pub fn app_component(e: UninstallEntry) -> Component {
         location: nonempty(e.install_location),
         canonical: None,
         publisher: nonempty(e.publisher),
+        ecosystem: Some(ecosystem::WINDOWS_REGISTRY.to_string()),
+        package_id: Some(e.key),
+        package_version: None,
+        scheme: Some(Scheme::Dotted),
     }
 }
 
@@ -407,6 +412,8 @@ mod tests {
         let names: Vec<&str> = kept.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["7-Zip 24.09 (x64)", "Git", "Example User App"]);
         assert_eq!(kept[1].key, "reg:HKLM:Git_is1");
+        assert_eq!(kept[1].package_id.as_deref(), Some("Git_is1"));
+        assert_eq!(kept[1].ecosystem.as_deref(), Some("windows-registry"));
         assert_eq!(kept[1].version.as_deref(), Some("2.55.0.3"));
         assert_eq!(
             kept[1].publisher.as_deref(),

@@ -222,6 +222,10 @@ mod tests {
             location: Some(loc.into()),
             canonical: None,
             publisher: None,
+            ecosystem: None,
+            package_id: None,
+            package_version: None,
+            scheme: Some(crate::version::Scheme::Dotted),
         }
     }
 

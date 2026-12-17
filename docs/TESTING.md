@@ -9,23 +9,25 @@ cargo test --workspace --locked
 | Area | Where | Kind |
 |---|---|---|
 | Version extraction, sanitizing, timestamps | `steward-core/src/text.rs` | unit |
-| Diff (added, removed, version, OS, not-compared sources) | `steward-core/src/diff.rs` | unit |
+| Version ordering per scheme (SemVer, PEP 440, Debian, RPM and RPM EVR, Go modules, dotted): at least 20 strictly increasing cases each, checked pairwise, plus equal and rejected versions | `steward-core/src/version.rs`, lists in `steward-core/tests/fixtures/versions/` | fixtures |
+| Diff (added, removed, version with direction, OS, not-compared sources) | `steward-core/src/diff.rs` | unit |
 | Diagnostics (disk thresholds and dedupe, PATH, multiple installs marked on/not on PATH, Windows-style paths case-insensitive) | `steward-core/src/findings.rs` | unit |
 | `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection | `steward-discovery/src/wsl.rs` | fixtures |
 | os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision | `steward-discovery/src/unix.rs` | fixtures |
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
 | Java, Go, Python, Node version outputs; install hints; dedupe; tool names safe for argv | `steward-discovery/src/tools.rs` | fixtures |
 | Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
-| `Info.plist` XML and binary | `steward-discovery/src/macos.rs` | fixtures |
+| `Info.plist` XML and binary, bundle identifier | `steward-discovery/src/macos.rs` | fixtures |
 | ioreg UUID, machine id hashing | `steward-discovery/src/identity.rs` | fixtures |
 | WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
 | Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
-| Fresh migration, idempotent reopen, newer schema refused, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
+| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v2 with every scan intact and identity backfilled per source, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
+| v1 code refuses a v2 database | `steward-store/src/lib.rs` | temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 59 tests pass and 2 are ignored (opt-in). On Linux and macOS
+On Windows: 72 tests pass and 2 are ignored (opt-in). On Linux and macOS
 the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty: 59 pass and 1 is ignored (measured in Ubuntu-26.04 on
+real-WSL file is empty: 72 pass and 1 is ignored (measured in Ubuntu-26.04 on
 WSL2, 2026-12-16).
 
 ## Linux gates from Windows

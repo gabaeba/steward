@@ -22,11 +22,16 @@ What a scan collects today:
   node, npm, python, java, git, docker, winget, brew, apt, ...), each
   confirmed by running its version command.
 - Installed apps: Windows uninstall registry keys, macOS `.app` bundles.
-- Linux packages: dpkg, rpm, pacman, flatpak, snap.
+- Linux packages: dpkg (with each package's source package, which security
+  advisories use), rpm, pacman, flatpak, snap.
 - WSL (from Windows): distro list with state and disk size, and, only when
   you ask, the tools and packages inside a running distro.
 - Basic diagnostics: low disk space, missing PATH entries, tools installed
   more than once.
+
+`steward changes` marks version changes as upgrades or downgrades using each
+ecosystem's own version rules (SemVer, PEP 440, Debian, RPM, Go modules,
+dotted numbers); a version those rules cannot read is never compared.
 
 Platform coverage differs by OS; [docs/PLATFORM_SUPPORT.md](docs/PLATFORM_SUPPORT.md)
 says exactly what has been tested where.
@@ -69,7 +74,9 @@ an empty `probe-cwd` folder in the default data folder above (even when
 `--db` points elsewhere); version probes run there so project files cannot
 change their behaviour. `data delete --yes` removes it if it is empty.
 
-The 50 most recent scans per environment are kept. To delete everything:
+A newer steward upgrades the database file the first time it opens it; an
+older steward refuses a file a newer one has upgraded. The 50 most recent
+scans per environment are kept. To delete everything:
 
 ```sh
 steward data delete --yes

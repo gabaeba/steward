@@ -161,9 +161,9 @@ to `main` as v0.1.0: "let's not promote until I'm satisfied with a v1".
 Linux cross-build fix from ADR-014 stays unverified until the first
 promotion. The owner names the first release's version when the time comes
 (see ADR-017); on 2026-12-16 they decided it will be a 0.x version, not
-1.0.0. The aarch64 cross build was confirmed locally in Ubuntu-26.04 on the
-same day, but not yet in CI. Until then the local gates are the only check, plus manual CI
-runs the owner approves one at a time.
+1.0.0. Until the first promotion the local gates are the only check, plus
+manual CI runs the owner approves one at a time. The aarch64 cross build was
+confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
 
 ## ADR-017: Versioning, changelog and tags
 
@@ -258,6 +258,33 @@ numeric). Comparison is a pure function per scheme; versions from different
 or unknown schemes are "incomparable", and an incomparable pair never
 produces an update. Version comparison is deterministic code, never an AI
 judgment (brief section 15).
+
+Decided while building M1 (2026-12-16):
+
+- The comparators are written in `steward-core` without new dependencies.
+  Each follows its reference: semver.org section 11, PEP 440 with
+  packaging's sort key, dpkg's `verrevcmp`, rpm's `rpmvercmp` (with `~` and
+  `^`), and `golang.org/x/mod/semver`. Their ordered test lists were
+  checked pairwise against `dpkg --compare-versions`, Python `packaging`
+  and npm's `semver` on Ubuntu 26.04 (all agreed). No rpm was available, so
+  the rpm list comes from rpm's own test table.
+- Ecosystem ids are strings (`deb`, `rpm`, `pacman`, `flatpak`, `snap`,
+  `windows-registry`, `macos-bundle`; M2 adds the language ecosystems), so an
+  older steward can read a row with a newer id. Schemes are a closed enum; an
+  unknown stored scheme reads as none.
+- For dpkg the package id is the source package and `package_version` holds
+  the source version when it differs, because Debian and Ubuntu advisories
+  name source packages and source versions. Measured on Ubuntu 26.04 in WSL:
+  513 of 647 installed packages have a different source name and 34 a
+  different source version (for example `bsdutils 1:2.41.3-3ubuntu2.4` from
+  `util-linux 2.41.3-3ubuntu2.4`).
+- rpm versions are printed with their epoch (`%|EPOCH?{%{EPOCH}:}|`) so they
+  compare correctly with candidates. The rpm query format has not run on a
+  real rpm system yet.
+- Pacman (alpm's `vercmp` differs from rpm: `1.0a` sorts before `1.0`),
+  flatpak and snap get no scheme in M1. Tools, Windows apps and macOS
+  bundles use `dotted`; a version with a suffix (`1.8.0_501`,
+  `2.47.1.windows.2`) stays incomparable rather than guessed.
 
 ## ADR-021: Evidence and update classification
 

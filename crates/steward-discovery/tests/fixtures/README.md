@@ -23,8 +23,8 @@ generated in the documented format, because no such system was available.
 | `unix/os-release-ubuntu-26.04.txt` | recorded: `/etc/os-release`, Ubuntu 26.04.1 LTS (WSL2) |
 | `unix/uname-wsl.txt` | recorded: `uname -srm`, WSL2 kernel 6.18 |
 | `unix/df-root-wsl.txt` | recorded: `df -kP /`, Ubuntu 26.04 on WSL2 |
-| `unix/dpkg-query.txt` | recorded: `dpkg-query -W -f ...`, 12-line excerpt of base packages, Ubuntu 26.04 |
-| `unix/rpm-qa.txt` | synthesized: `rpm -qa --queryformat` format, Fedora-style versions |
+| `unix/dpkg-query.txt` | recorded: `dpkg-query -W -f ...` with the source package and source version fields (M1), 13 base packages, Ubuntu 26.04 |
+| `unix/rpm-qa.txt` | synthesized: `rpm -qa --queryformat` format, Fedora-style versions, one with an epoch |
 | `unix/pacman-Q.txt` | synthesized: `pacman -Q` format |
 | `unix/flatpak-list.txt` | synthesized: `flatpak list --app --columns=...` format |
 | `unix/snap-list.txt` | synthesized: `snap list` format |

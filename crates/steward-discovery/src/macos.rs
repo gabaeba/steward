@@ -4,6 +4,8 @@
 pub struct BundleInfo {
     pub name: String,
     pub version: Option<String>,
+    /// `CFBundleIdentifier`.
+    pub id: Option<String>,
 }
 
 /// Reads an `Info.plist` (XML or binary).
@@ -20,6 +22,7 @@ pub fn parse_info_plist(bytes: &[u8]) -> Option<BundleInfo> {
     Some(BundleInfo {
         name: s("CFBundleDisplayName").or_else(|| s("CFBundleName"))?,
         version: s("CFBundleShortVersionString").or_else(|| s("CFBundleVersion")),
+        id: s("CFBundleIdentifier"),
     })
 }
 
@@ -31,7 +34,8 @@ mod imp {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
-    use steward_core::{Capability, CapabilityStatus, Component, ComponentKind};
+    use steward_core::version::Scheme;
+    use steward_core::{Capability, CapabilityStatus, Component, ComponentKind, ecosystem};
 
     use super::parse_info_plist;
 
@@ -86,6 +90,10 @@ mod imp {
                 location: Some(path),
                 canonical: None,
                 publisher: None,
+                ecosystem: Some(ecosystem::MACOS_BUNDLE.to_string()),
+                package_id: info.id,
+                package_version: None,
+                scheme: Some(Scheme::Dotted),
             });
         }
         let mut cap = Capability::new(APPS_SOURCE, CapabilityStatus::Available).items(out.len());
@@ -118,13 +126,14 @@ mod tests {
             xml,
             BundleInfo {
                 name: "Example App".into(),
-                version: Some("2.4.1".into())
+                version: Some("2.4.1".into()),
+                id: Some("com.example.app".into()),
             }
         );
         let bin = parse_info_plist(&fixture("Info-binary.plist")).unwrap();
         assert_eq!(
-            (bin.name.as_str(), bin.version.as_deref()),
-            ("Binary Tool", Some("7.0"))
+            (bin.name.as_str(), bin.version.as_deref(), bin.id.as_deref()),
+            ("Binary Tool", Some("7.0"), Some("org.example.binary"))
         );
         assert!(parse_info_plist(b"not a plist").is_none());
         assert!(parse_info_plist(b"<?xml version=\"1.0\"?><plist><array/></plist>").is_none());

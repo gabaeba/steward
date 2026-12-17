@@ -25,3 +25,19 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   scan-to-scan change detection.
 - Diagnostics for low disk space, missing PATH entries and tools installed
   more than once.
+- `steward changes` marks each version change as an upgrade, a downgrade or
+  an equivalent spelling, using the version rules of the component's
+  ecosystem (SemVer, PEP 440, Debian, RPM, Go modules, dotted numbers).
+  Versions those rules cannot read are never compared.
+- Components carry `ecosystem`, `package_id`, `package_version` and `scheme`
+  in `--json` output. Debian and Ubuntu packages record their source package
+  and source version, which security advisories use.
+
+### Changed
+
+- The database moves to schema version 2. steward upgrades an older database
+  automatically the first time it opens it; a steward built before this
+  change refuses the upgraded file.
+- rpm package versions include the epoch when the package has one. On rpm
+  systems the first scan after this change reports a version change, marked
+  as an upgrade, for those packages, although nothing was installed.

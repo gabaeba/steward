@@ -195,6 +195,20 @@ impl ComponentKind {
     }
 }
 
+/// Ecosystem ids stored with components (ADR-020).
+pub mod ecosystem {
+    /// dpkg packages (Debian, Ubuntu). The package id is the source package.
+    pub const DEB: &str = "deb";
+    pub const RPM: &str = "rpm";
+    pub const PACMAN: &str = "pacman";
+    pub const FLATPAK: &str = "flatpak";
+    pub const SNAP: &str = "snap";
+    /// The package id is the uninstall registry subkey.
+    pub const WINDOWS_REGISTRY: &str = "windows-registry";
+    /// The package id is `CFBundleIdentifier`.
+    pub const MACOS_BUNDLE: &str = "macos-bundle";
+}
+
 /// One installed thing. `key` identifies the install across scans of the same environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Component {
@@ -210,6 +224,15 @@ pub struct Component {
     /// Path with links resolved, when it differs from `location`.
     pub canonical: Option<String>,
     pub publisher: Option<String>,
+    /// One of [`ecosystem`]; `None` for tools found on the search path.
+    pub ecosystem: Option<String>,
+    /// The ecosystem's own id for the package (ADR-020).
+    pub package_id: Option<String>,
+    /// Version of `package_id` when it differs from `version`: the Debian source version,
+    /// which advisories use. `None` means `version` applies.
+    pub package_version: Option<String>,
+    /// How versions compare; `None` means they are never compared.
+    pub scheme: Option<version::Scheme>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -313,6 +336,9 @@ impl ScanReport {
                 &mut c.location,
                 &mut c.canonical,
                 &mut c.publisher,
+                &mut c.ecosystem,
+                &mut c.package_id,
+                &mut c.package_version,
             ] {
                 *f = clean_opt(f.take());
             }

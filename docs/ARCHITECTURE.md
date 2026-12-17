@@ -10,7 +10,7 @@ steward-cli ──► steward-discovery ──► steward-core
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps) | do IO or depend on an OS |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries | know about platforms |
 | `steward-cli` | argument parsing, runtime, orchestration of a scan, text/JSON output | contain discovery logic |
@@ -100,13 +100,35 @@ Keys identify an install across scans of one environment:
 - packages: `dpkg:<name>:<arch>`, `rpm:<name>:<arch>`, `pacman:<name>`,
   `flatpak:<app>//<branch>`, `snap:<name>`
 
+### Package identity and version schemes (ADR-020)
+
+Besides its key, each component carries:
+
+| Source | `ecosystem` | `package_id` | `package_version` | `scheme` |
+|---|---|---|---|---|
+| `tools` | – | – | – | `dotted` |
+| `apps.registry` | `windows-registry` | uninstall subkey | – | `dotted` |
+| `apps.bundles` | `macos-bundle` | `CFBundleIdentifier` | – | `dotted` |
+| `packages.dpkg` | `deb` | source package | source version, when it differs from the binary version | `debian` |
+| `packages.rpm` | `rpm` | name | – | `rpm` (version printed with the epoch when there is one) |
+| `packages.pacman`, `.flatpak`, `.snap` | `pacman`, `flatpak`, `snap` | name or app id | – | none yet |
+
+`core::version::compare(scheme, a, b)` orders two versions of one scheme
+(`semver`, `pep440`, `debian`, `rpm`, `go`, `dotted`) and returns `None` when
+either does not parse. A component without a scheme, or two components with
+different schemes, are never compared. Digit runs compare by length after
+leading zeros are stripped, so long date-stamped versions cannot overflow.
+
 ## Change detection (`core::diff`)
 
 Per environment, latest vs previous scan. A source (capability with an item
 count) is compared only when it was `available` in both scans; otherwise it
 is reported as "not compared" with both statuses, so a failed adapter never
 looks like everything was uninstalled. Reports added, removed, version
-changes and OS display-string changes.
+changes and OS display-string changes. Each version change has a direction:
+`upgrade`, `downgrade`, `equivalent` (same version, different spelling) or
+`unknown` (no shared scheme, or a version that does not parse). Identity
+fields (`ecosystem`, `package_id`, ...) are not compared.
 
 ## Diagnostics (`core::findings`)
 
@@ -129,8 +151,14 @@ At most one finding per check:
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text) and `components` (`PRIMARY KEY (scan_id, key)`,
 `ON DELETE CASCADE`). Migrations are an ordered SQL list tracked with
-`PRAGMA user_version`; a database with a newer version is refused. WAL
-journal, foreign keys on, 5 s busy timeout, parameterized SQL only.
+`PRAGMA user_version`, one transaction each; a database with a newer version
+is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
+only.
+
+| Version | Change |
+|---|---|
+| 1 | Phase 1 tables. |
+| 2 | `components` gains `ecosystem`, `package_id`, `package_version` and `scheme`. Existing rows are filled from their source; Debian source packages and macOS bundle ids were not recorded in v1 and stay empty until the next scan. A stored scheme this steward does not know reads as none. |
 
 ## Environments
 

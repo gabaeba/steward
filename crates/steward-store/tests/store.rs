@@ -2,7 +2,8 @@
 
 use std::time::Instant;
 
-use steward_core::diff::diff;
+use steward_core::diff::{Direction, diff};
+use steward_core::version::Scheme;
 use steward_core::{
     Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, Environment, Finding,
     Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
@@ -34,6 +35,10 @@ fn component(i: usize, version: &str) -> Component {
         location: Some(format!("/usr/lib/pkg{i}")),
         canonical: None,
         publisher: Some("Example".into()),
+        ecosystem: Some("deb".into()),
+        package_id: Some(format!("src{i}")),
+        package_version: Some("0.9".into()),
+        scheme: Some(Scheme::Debian),
     }
 }
 
@@ -87,7 +92,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -102,7 +107,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 1);
+    assert_eq!(store.schema_version().unwrap(), 2);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -119,11 +124,172 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 1,
+            supported: 2,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
+}
+
+/// A v1 database (tests/fixtures/v1.sql) opens as v2 with every scan intact, and each
+/// component gets what its v1 source implies.
+#[test]
+fn v1_database_migrates_to_v2() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let sql = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.sql"),
+    )
+    .unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&sql)
+        .unwrap();
+
+    let mut store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 2);
+    let host = store.find_environment("host").unwrap().unwrap();
+    let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
+    assert_eq!(wsl.attributes["state"], "Running");
+    let host_scans = store.recent_scans(&host, 10).unwrap();
+    let wsl_scans = store.recent_scans(&wsl, 10).unwrap();
+    assert_eq!((host_scans.len(), wsl_scans.len()), (2, 1));
+    assert_eq!(host_scans[1].report.findings.len(), 1);
+    assert_eq!(
+        wsl_scans[0].report.resources.wsl_vhdx_bytes,
+        Some(76603719680)
+    );
+
+    let by_key = |key: &str| {
+        wsl_scans[0]
+            .report
+            .components
+            .iter()
+            .chain(&host_scans[0].report.components)
+            .find(|c| c.key == key)
+            .unwrap_or_else(|| panic!("{key}"))
+            .clone()
+    };
+    let identity = |key: &str| {
+        let c = by_key(key);
+        (c.ecosystem, c.package_id, c.package_version, c.scheme)
+    };
+    let s = |v: &str| Some(v.to_string());
+    // Source package names were not recorded by v1.
+    assert_eq!(
+        identity("dpkg:bsdutils:amd64"),
+        (s("deb"), None, None, Some(Scheme::Debian))
+    );
+    assert_eq!(
+        identity("rpm:bash:x86_64"),
+        (s("rpm"), s("bash"), None, Some(Scheme::Rpm))
+    );
+    assert_eq!(
+        identity("pacman:bash"),
+        (s("pacman"), s("bash"), None, None)
+    );
+    assert_eq!(
+        identity("flatpak:org.mozilla.firefox//stable"),
+        (s("flatpak"), s("org.mozilla.firefox"), None, None)
+    );
+    assert_eq!(
+        identity("snap:firefox"),
+        (s("snap"), s("firefox"), None, None)
+    );
+    assert_eq!(
+        identity("bundle:/Applications/Example.app"),
+        (s("macos-bundle"), None, None, Some(Scheme::Dotted))
+    );
+    assert_eq!(
+        identity("reg:HKLM:Git_is1"),
+        (
+            s("windows-registry"),
+            s("Git_is1"),
+            None,
+            Some(Scheme::Dotted)
+        )
+    );
+    assert_eq!(
+        identity("reg:HKLM32:7-Zip"),
+        (
+            s("windows-registry"),
+            s("7-Zip"),
+            None,
+            Some(Scheme::Dotted)
+        )
+    );
+    assert_eq!(
+        identity(r"tool:git:C:\Program Files\Git\cmd\git.exe"),
+        (None, None, None, Some(Scheme::Dotted))
+    );
+
+    // Scans written by v1 diff with direction; the git tool version has a suffix.
+    let d = diff(&host_scans[1].report, &host_scans[0].report);
+    let dirs: Vec<(&str, Direction)> = d
+        .changed
+        .iter()
+        .map(|c| (c.name.as_str(), c.direction))
+        .collect();
+    assert_eq!(
+        dirs,
+        [("Git", Direction::Upgrade), ("git", Direction::Unknown)]
+    );
+
+    // A v2 scan with the same data as the last v1 scan reports no changes: identity
+    // fields are not compared.
+    let mut next = host_scans[0].report.clone();
+    next.started_at_ms += 1;
+    for c in &mut next.components {
+        c.package_version = Some("x".into());
+    }
+    store.save_scan(&next).unwrap();
+    let latest = store.recent_scans(&host, 2).unwrap();
+    assert!(diff(&latest[1].report, &latest[0].report).is_empty());
+
+    drop(store);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 2);
+}
+
+/// Several processes opening the same v1 file at once: each migration step runs once and
+/// every open succeeds (the step takes the write lock before reading the version).
+#[test]
+fn concurrent_opens_migrate_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let sql = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.sql"),
+    )
+    .unwrap();
+    let setup = rusqlite::Connection::open(&path).unwrap();
+    setup.execute_batch(&sql).unwrap();
+    // Every file a v1 steward wrote is already in WAL mode (set on its first open).
+    setup.pragma_update(None, "journal_mode", "WAL").unwrap();
+    drop(setup);
+    let opened: Vec<_> = (0..4)
+        .map(|_| {
+            let path = path.clone();
+            std::thread::spawn(move || Store::open(&path).map(|s| s.schema_version().unwrap()))
+        })
+        .collect();
+    for t in opened {
+        assert_eq!(t.join().unwrap().unwrap(), 2);
+    }
+}
+
+#[test]
+fn unknown_stored_scheme_reads_as_never_compared() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::host("m1");
+    store.save_scan(&report(&env, 1, "1", 1)).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE components SET scheme = 'from-the-future'", [])
+        .unwrap();
+    let back = store.recent_scans(&env, 1).unwrap();
+    assert_eq!(back[0].report.components[0].scheme, None);
 }
 
 #[test]

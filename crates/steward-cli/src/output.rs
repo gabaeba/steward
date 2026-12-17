@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use steward_core::diff::Changes;
+use steward_core::diff::{Changes, Direction};
 use steward_core::text::format_utc;
 use steward_core::{
     CapabilityStatus, Component, ComponentKind, Environment, OsInfo, ScanReport, Severity,
@@ -330,8 +330,12 @@ pub fn print_changes(
     if !c.changed.is_empty() {
         println!("  version changed ({}):", c.changed.len());
         for x in &c.changed {
+            let direction = match x.direction {
+                Direction::Unknown => String::new(),
+                d => format!(" ({})", d.as_str()),
+            };
             println!(
-                "    {} {}: {} → {}",
+                "    {} {}: {} → {}{direction}",
                 x.kind.as_str(),
                 x.name,
                 x.from.as_deref().unwrap_or("?"),
