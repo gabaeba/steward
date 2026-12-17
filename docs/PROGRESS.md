@@ -28,6 +28,27 @@ Pending:
   (API returns HTTP 403 "Upgrade to GitHub Pro or make this repository
   public"). Not retried.
 
+## Phase 2 preparation (2026-12-16)
+
+GPUI spike (`spikes/gpui-window/`, ADR-012), Windows 11 Pro 26H2, rustc
+1.100.1, release build:
+
+| Measure | Result |
+|---|---|
+| Clean release build | 143 s |
+| Packages in the spike lockfile | 641 |
+| Executable | 12.2 MiB |
+| Start to window handle | 0.73 s |
+| Idle, window open, 30 s | 406 ms CPU, 51.5 MiB working set, 47 threads |
+| UI Automation invoke of the button | found as `Button` "Count clicks", counter went 7 → 9 |
+| Close | exit code 0 |
+
+macOS and Linux runs are the owner's (steps in the spike README).
+
+Phase 1 issue seen in a fresh scan: `git` is reported as installed twice on
+Windows, but `C:\Program Files\Git\cmd\git.exe` is Git for Windows' launcher
+for `mingw64\bin\git.exe`, the same install. Fix planned in Phase 2, M1.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

@@ -1,5 +1,5 @@
 # Build output
-/target/
+target/
 
 # Local data: never commit scan databases or diagnostics
 *.db

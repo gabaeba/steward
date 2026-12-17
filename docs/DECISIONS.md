@@ -82,14 +82,43 @@ The `plist` crate is a macOS-only dependency for the binary and a
 dev-dependency for tests, so the XML and binary plist fixtures run on every
 CI OS.
 
-## ADR-012: GUI toolkit (Phase 2), provisional
+## ADR-012: GUI toolkit (Phase 2)
 
-Status: proposed. GPUI 0.3.0 was published on crates.io on 2026-12-09 as a
-standalone Apache-2.0 crate; secondary reports list Windows, macOS and Linux
-as first-class; the API is pre-1.0 and expected to churn. GPUI is the
-provisional choice for Phase 2, gated on a spike that builds and renders on
-all three OSes. Fallbacks: iced (Elm-style, MIT) and Slint (licensing needs
-review before use). No GUI code in Phase 1.
+Status: accepted for Windows; macOS and Linux pending the owner's runs.
+
+GPUI 0.3.0 (crates.io, 2026-12-09, Apache-2.0, pre-1.0, no MSRV promise: it
+tracks the latest stable Rust) is the GUI toolkit, pinned with `=`. The
+spike in `spikes/gpui-window/` (outside the workspace) opens one window with
+text and an accessible button.
+
+Measured on 2026-12-16, Windows 11 Pro 26H2, i7-12700K, RTX 3080, rustc
+1.100.1, release build:
+
+| Check | Result |
+|---|---|
+| Clean release build, all dependencies | 143 s |
+| Packages in the spike's `Cargo.lock` (all targets) | 641 |
+| Executable size | 12.2 MiB |
+| Process start to window handle | 0.73 s |
+| Idle with the window open, 30 s | 406 ms CPU (about 1.4 % of one core), 51.5 MiB working set, 47 threads |
+| Renders text and a styled button | yes (screenshot, not committed) |
+| Input | button clicks counted |
+| Accessibility | Windows UI Automation finds the button as a focusable `Button` named "Count clicks" and invokes it (AccessKit) |
+| Close window | process exits with code 0 |
+| `cargo deny` (repo `deny.toml`) | sources and bans pass; licenses fail only on two MPL-2.0 crates, `dwrote` and `cbindgen` |
+
+GPUI documents AccessKit accessibility (UI Automation, macOS accessibility,
+AT-SPI) and has a system-notification API. It has no tray or menu-bar icon
+API; that needs a separate crate when the brief's tray integration is
+scheduled. Linux needs the `wayland` and/or `x11` features (neither is a
+default), `libxkbcommon`, a C++ compiler and a Vulkan driver; macOS needs
+full Xcode for the `metal` shader compiler (or the `runtime_shaders`
+feature) and the `font-kit` feature for text.
+
+Not yet verified: macOS and Linux builds and rendering (steps in
+`spikes/gpui-window/README.md`), the idle CPU of a real screen, and screen
+readers. Fallback stays iced (MIT); it would be measured the same way if
+GPUI fails on macOS or Linux.
 
 ## ADR-013: No license yet
 
@@ -116,3 +145,4 @@ Tradeoff: a cross-platform break (macOS or Linux only) is found after the
 promotion rather than before it. It is fixed on `develop` and promoted again;
 a manual CI run on `develop` before promoting avoids that at the cost of one
 extra run.
+

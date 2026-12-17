@@ -1,0 +1,19 @@
+[package]
+name = "gpui-window-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the steward workspace, so GPUI's dependency tree
+# stays out of the main Cargo.lock, the gates and the CI cross build.
+[workspace]
+
+[dependencies]
+gpui = "=0.3.0"
+# font-kit: text on macOS. wayland, x11: Linux backends (neither is a default).
+# The features do nothing on other platforms (https://gpui.rs/docs/installation/).
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+[features]
+# macOS without the `metal` build tool: compile shaders when the window opens.
+runtime_shaders = ["gpui_platform/runtime_shaders"]
