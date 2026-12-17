@@ -70,6 +70,7 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | `packages.pipx` | 4 Real env as "unavailable" only | 4 Real env (1 application; test tools installed for this) | 3 Fixtures (recorded in WSL) | 3 Fixtures (type-checked only; not shown offline on macOS yet) |
 | Origin of language packages (no ecosystem for local and private ones, M5) | 4 Real env (nothing local installed; every package kept its ecosystem) | 4 Real env (same); throwaway linked npm, pnpm, editable pip, uv, pipx and Go installs lose it, as recorded | 3 Fixtures | 3 Fixtures (type-checked only) |
 | `packages.choco` | 4 Real env (27 packages) | – | – | – |
+| `origins.choco` | 4 Real env (the community repository only; other sources only in synthesized output) | – | – | – |
 | `packages.winget` | reported as not run, by design (owner decision 5) | – | – | – |
 | `candidates.apt` | – | 4 Real env (55 candidates, dated) | 3 Fixtures (recorded in WSL; ran in the CLI smoke test inside WSL, output not checked) | – |
 | `origins.apt` | – | 4 Real env (689 of 689 packages from the distribution; a vendor archive and a local package only in a recorded, simulated apt configuration) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only | – |

@@ -905,3 +905,52 @@ async fn choco_lists_packages_through_the_probed_choco() {
         (CapabilityStatus::Unavailable, Some("choco not found"))
     );
 }
+
+/// With any source besides the community repository a package may be a company's own, and
+/// Chocolatey does not say which.
+#[tokio::test]
+async fn choco_packages_are_public_only_when_every_source_is() {
+    const CHOCO: &str = r"C:\ProgramData\chocolatey\bin\choco.exe";
+    let tools = [tool("choco", CHOCO)];
+    let community = fixture("windows/choco-source-list.txt");
+    let with = |more: &str| [community.clone(), more.as_bytes().to_vec()].concat();
+    for (sources, status, public) in [
+        (community.clone(), CapabilityStatus::Available, true),
+        (
+            with("corp|https://nuget.example.corp/|False|svc|||False|False|False\r\n"),
+            CapabilityStatus::Available,
+            false,
+        ),
+        (
+            with("old|\\\\fileserver\\choco|True|||0|False|False|False\r\n"),
+            CapabilityStatus::Available,
+            false,
+        ),
+        (
+            b"evil|https://community.chocolatey.org.example.com/api/v2/|False|||0|False|False|False"
+                .to_vec(),
+            CapabilityStatus::Available,
+            false,
+        ),
+        (Vec::new(), CapabilityStatus::Available, false),
+        (with("svc-user:secret"), CapabilityStatus::Failed, true),
+    ] {
+        let shown = String::from_utf8_lossy(&sources).into_owned();
+        let exec = FixtureExec::new(move |_, args| match args {
+            ["list", ..] => ok(fixture("windows/choco-list.txt")),
+            ["source", "list", "--limit-output"] => ok(sources.clone()),
+            _ => Err(ExecError::NotFound),
+        });
+        let (_, mut comps) = windows::list_choco(&exec, &tools).await;
+        let cap = windows::choco_origins(&exec, &tools, &mut comps).await;
+        assert_eq!((cap.id.as_str(), cap.status), ("origins.choco", status));
+        assert!(
+            comps.iter().all(|c| c.ecosystem.is_some() == public),
+            "{shown}"
+        );
+        let detail = cap.detail.unwrap();
+        for private in ["example", "svc", "fileserver"] {
+            assert!(!detail.contains(private), "{detail}");
+        }
+    }
+}

@@ -213,6 +213,7 @@ only as positional arguments.
 | `packages.dpkg`, `.rpm`, `.pacman`, `.flatpak`, `.snap` | – | – | dpkg, rpm, pacman, flatpak, snap | same |
 | `packages.npm`, `.pnpm`, `.cargo`, `.pip`, `.uv`, `.go`, `.rustup` | manager run directly | manager run with its own dir first on PATH | same as macOS | same as macOS |
 | `packages.choco` | first probed `choco`: `choco list --limit-output` | – | – | – |
+| `origins.choco` | `choco source list --limit-output` | – | – | – |
 | `packages.winget` | never run; `unavailable` with the reason (or "winget not found") | – | – | – |
 | `candidates.apt` | – | – | `apt-get -s` simulation + list file dates, when dpkg listed packages | same |
 | `origins.apt` | – | – | `apt-cache policy`, when dpkg listed packages | same |
@@ -295,6 +296,13 @@ after another.
   lines. Empty output is zero packages; a line without exactly one `|`, or a
   non-zero exit, fails the source. Each run appends to Chocolatey's own log
   (see `SECURITY.md`).
+- `origins.choco` runs `choco source list --limit-output`, which reads
+  Chocolatey's configuration (no socket from its process tree in two runs,
+  identical output with dead proxies, 2026-12-17). When any source besides the
+  community repository is configured, disabled ones included, Chocolatey packages
+  get no `ecosystem`: Chocolatey does not record where a package came from. The
+  detail counts the other sources and never names them. Until a scan has this
+  capability, `steward check` does not ask about Chocolatey packages.
 - `packages.winget` never runs winget. Measured on 2026-12-16, `winget list`
   refreshes its source index over the network when the index is older than
   15 minutes, so the capability is `unavailable` with that reason: the owner
@@ -387,7 +395,7 @@ Besides its key, each component carries:
 | `packages.pip`, `.pipx`, `.uv` | `pypi`; none for editable installs, paths and URLs | PEP 503 normalized name | – | `pep440` |
 | `packages.go` | `go`; none for local builds and private modules | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
 | `packages.rustup` | `rustup` | toolchain name | – | `semver` |
-| `packages.choco` | `chocolatey` | package name | – | `dotted` |
+| `packages.choco` | `chocolatey`; none when another source is configured | package name | – | `dotted` |
 
 `core::version::compare(scheme, a, b)` orders two versions of one scheme
 (`semver`, `pep440`, `debian`, `rpm`, `go`, `dotted`) and returns `None` when

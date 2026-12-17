@@ -186,7 +186,7 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
                         .map(str::to_string),
                     canonical: (c.canonical != c.path).then(|| c.canonical.clone()),
                     location: Some(c.path),
-                    publisher: None,
+                    publisher: vendor(spec.id, &text).map(str::to_string),
                     ecosystem: None,
                     package_id: None,
                     package_version: None,
@@ -200,6 +200,29 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
         }
     }
     out
+}
+
+/// Whose build of Java or Python this is, from its version output: the support dates of one are
+/// not those of another. An unknown build of Java stays unknown; for Python only the
+/// implementations besides CPython are named.
+fn vendor(tool: &str, text: &str) -> Option<&'static str> {
+    const PYTHONS: &[(&str, &str)] = &[("PyPy", "PyPy"), ("GraalPy", "GraalPy")];
+    const JAVAS: &[(&str, &str)] = &[
+        // Before Oracle's other one, whose first words it repeats.
+        ("GraalVM", "GraalVM"),
+        ("Java(TM) SE Runtime Environment", "Oracle"),
+        ("Runtime Environment Temurin-", "Eclipse Temurin"),
+        ("Runtime Environment Microsoft-", "Microsoft"),
+        ("Runtime Environment Corretto-", "Amazon Corretto"),
+        ("Runtime Environment Zulu", "Azul Zulu"),
+    ];
+    let marks = match tool {
+        "java" => JAVAS,
+        "python" | "python3" => PYTHONS,
+        _ => return None,
+    };
+    let found = marks.iter().find(|(mark, _)| text.contains(mark))?;
+    Some(found.1)
 }
 
 /// Install method inferred from the path alone. Checks the discovered path first (a snap or
@@ -380,5 +403,21 @@ mod tests {
                 "{file}"
             );
         }
+        assert_eq!(
+            vendor("java", &fixture("java-oracle8.stderr.txt")),
+            Some("Oracle")
+        );
+        assert_eq!(
+            vendor("java", &fixture("java-openjdk.stderr.txt")),
+            Some("Eclipse Temurin")
+        );
+        let distro = "openjdk version \"21.0.5\" 2024-10-15\nOpenJDK Runtime Environment (build 21.0.5+11-Ubuntu-1)\n";
+        assert_eq!(vendor("java", distro), None);
+        let graal = "java version \"24.0.1\" 2025-04-15\nJava(TM) SE Runtime Environment Oracle GraalVM 24.0.1+9.1 (build 24.0.1+9-jvmci-b01)\n";
+        assert_eq!(vendor("java", graal), Some("GraalVM"), "not Oracle's JDK");
+        let pypy =
+            "Python 3.11.13 (413c9b7f57f5, Jul 03 2025, 18:03:12)\n[PyPy 7.3.20 with GCC 13.3.1]\n";
+        assert_eq!(vendor("python3", pypy), Some("PyPy"));
+        assert_eq!(vendor("python", &fixture("python.stdout.txt")), None);
     }
 }

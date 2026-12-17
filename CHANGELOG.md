@@ -79,6 +79,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   which advisories a newer version fixes. It prints every host, name and
   version it sends and asks before the first request; `--dry-run` stops there,
   and `--yes` sends without asking, as scripts need.
+- Scans record whose build of Java is installed (`publisher`) and whether
+  Chocolatey uses any source besides its community repository
+  (`origins.choco`). If it does, no Chocolatey package name is ever sent.
 - Answers of online checks are stored with their source, time and content
   hash, reused for an hour, revalidated afterwards, and included in `steward
   data export` under `"evidence"`.

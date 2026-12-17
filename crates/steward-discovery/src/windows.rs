@@ -10,9 +10,17 @@ use crate::langpkg;
 
 pub const APPS_SOURCE: &str = "apps.registry";
 pub const CHOCO_SOURCE: &str = "packages.choco";
+/// Says whether Chocolatey packages can come from anywhere but the community repository.
+pub const CHOCO_ORIGINS: &str = "origins.choco";
 pub const WINGET_SOURCE: &str = "packages.winget";
 /// Chocolatey 2.x lists local packages only.
 pub const CHOCO_ARGS: &[&str] = &["list", "--limit-output"];
+/// Reads Chocolatey's configuration; shown to work offline (2026-12-17).
+pub const CHOCO_SOURCES_ARGS: &[&str] = &["source", "list", "--limit-output"];
+const CHOCO_COMMUNITY: [&str; 2] = [
+    "https://community.chocolatey.org/api/v2",
+    "https://chocolatey.org/api/v2",
+];
 /// Why steward does not run `winget list` (ROADMAP M3, Phase 2 owner decision 5).
 pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16), so steward never runs it (owner decision, 2026-12-16)";
 
@@ -52,6 +60,57 @@ pub async fn list_choco<E: Exec>(exec: &E, tools: &[Component]) -> (Capability, 
         .and_then(|s| parse_choco(&s));
     l.add(choco, r);
     l.finish(CHOCO_SOURCE, t)
+}
+
+/// `choco source list --limit-output`: one `name|address|disabled|user|...` line per source.
+/// Returns (the community repository is configured, number of other sources).
+fn parse_choco_sources(text: &str) -> Result<(bool, usize), String> {
+    let (mut community, mut others) = (false, 0);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut fields = line.split('|');
+        let (Some(_), Some(address), Some("True" | "False")) =
+            (fields.next(), fields.next(), fields.next())
+        else {
+            // Not the line itself: it can hold a user name or an internal address.
+            return Err("unrecognized line in the source list".into());
+        };
+        let address = address.trim_end_matches('/').to_ascii_lowercase();
+        if CHOCO_COMMUNITY.contains(&address.as_str()) {
+            community = true;
+        } else {
+            others += 1;
+        }
+    }
+    Ok((community, others))
+}
+
+/// Chocolatey does not record where a package came from. Only when the community repository is
+/// the one source configured, a disabled one included, do its packages count as public;
+/// otherwise they lose their ecosystem, so an online check never sends their names.
+pub async fn choco_origins<E: Exec>(
+    exec: &E,
+    tools: &[Component],
+    components: &mut [Component],
+) -> Capability {
+    let t = std::time::Instant::now();
+    let cap = |status| Capability::new(CHOCO_ORIGINS, status);
+    let Some(choco) = langpkg::installs(tools, "choco").first().copied() else {
+        return cap(CapabilityStatus::Unavailable).detail("choco not found");
+    };
+    let sources = langpkg::stdout(exec, false, choco, CHOCO_SOURCES_ARGS)
+        .await
+        .and_then(|s| parse_choco_sources(&s));
+    let detail = match sources {
+        Err(e) => return cap(CapabilityStatus::Failed).detail(e).took(t),
+        Ok((true, 0)) => "the community repository is the only source".to_string(),
+        Ok((_, others)) => {
+            for c in components.iter_mut().filter(|c| c.source == CHOCO_SOURCE) {
+                c.ecosystem = None;
+            }
+            format!("{others} source(s) besides the community repository: packages can be private")
+        }
+    };
+    cap(CapabilityStatus::Available).detail(detail).took(t)
 }
 
 /// winget is never run to list packages; the capability says why, or that it is missing.
@@ -417,7 +476,8 @@ mod imp {
         );
         let (lang_caps, lang_comps) =
             crate::langpkg::discover(exec, &probed.components, false).await;
-        let (choco_cap, choco_comps) = list_choco(exec, &probed.components).await;
+        let (choco_cap, mut choco_comps) = list_choco(exec, &probed.components).await;
+        let choco_origins = choco_origins(exec, &probed.components, &mut choco_comps).await;
         let winget_cap = winget_capability(&probed.components);
         p.components = probed.components;
         p.path_entries = entries;
@@ -452,6 +512,7 @@ mod imp {
         p.capabilities.extend(lang_caps);
         p.components.extend(lang_comps);
         p.capabilities.push(choco_cap);
+        p.capabilities.push(choco_origins);
         p.components.extend(choco_comps);
         p.capabilities.push(winget_cap);
 

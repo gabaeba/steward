@@ -58,3 +58,4 @@ generated in the documented format, because no such system was available.
 | `unix/apt-lists-stat.txt` | recorded: the `stat -c '%Y %n'` loop over `/var/lib/apt/lists/*Release`, same distro and time |
 | `unix/dpkg-query-upgradable.txt` | recorded: `dpkg-query -W -f ...` (M1 format) for the 55 packages the simulation upgrades, same distro and time |
 | `windows/choco-list.txt` | recorded: `choco list --limit-output`, Chocolatey 2.4.3, Windows 11 (CRLF line ends) |
+| `windows/choco-source-list.txt` | recorded: `choco source list --limit-output`, same Chocolatey, only the community repository configured |
