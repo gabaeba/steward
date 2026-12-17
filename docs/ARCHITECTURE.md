@@ -1,18 +1,20 @@
 # Architecture
 
-A modular monolith: five crates with one-way dependencies. `steward-cli`
-builds the `steward` binary; the `steward-gui` binary (M4 part B) will use
-`steward-app` the same way.
+A modular monolith: six crates with one-way dependencies. `steward-cli`
+builds the `steward` binary and `steward-gui` the `steward-gui` binary; both
+go through `steward-app`.
 
 ```
-steward-cli ──► steward-app ──► steward-discovery ──► steward-core
-                     │                                    ▲
-                     └────────► steward-store ────────────┘
+steward-cli ─┐
+             ├─► steward-app ──► steward-discovery ──► steward-core
+steward-gui ─┘        │                                    ▲
+                      └────────► steward-store ────────────┘
 ```
 
 `steward-cli` also uses `steward-core` and `steward-store` types and
 `steward_discovery::local_selector` directly, for printing and the default
-`--env`.
+`--env`. `steward-gui` uses the same types, and
+`steward_discovery::wsl::Disposition` to say which distros a scan skipped.
 
 | Crate | Owns | Must not |
 |---|---|---|
@@ -21,6 +23,7 @@ steward-cli ──► steward-app ──► steward-discovery ──► steward-
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks | know about platforms |
 | `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
+| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network |
 
 ## Scan flow
 
@@ -76,6 +79,52 @@ summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
 findings. `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
+
+## Desktop window (`steward-gui`)
+
+One GPUI window, one root view (`view::Root`). Every control sends a `Msg`
+to `Root::handle`, from a click, Enter or Space on the focused control, or
+the accessibility "click" action (UI Automation Invoke, Toggle or Select).
+What the pages show is computed in `model`, which has no GPUI types and is
+unit-tested: the overview answers, the attention list, inventory filtering,
+sorting and kind counts, the change groups, the environment cards, and the
+mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`.
+
+Threads and data flow:
+
+- The UI thread renders and handles input. It reads the settings file once
+  before the window opens and saves it on each change (`Settings::save`, a
+  few hundred bytes); everything else runs elsewhere.
+- Store reads (`model::load`: every environment, its two latest scans, the
+  diff and the expected marks), mark/unmark, export and data deletion run
+  on GPUI's background executor. Results come back to the view through
+  `cx.spawn_in`, which updates the view on the UI thread.
+- A scan runs `steward_app::scan` on a new `steward-scan` thread with its
+  own multi-thread tokio runtime, like the CLI, and sends the result back
+  through a oneshot channel. Scan now is disabled while it runs and shows
+  the elapsed seconds.
+- The window reads the store when it opens and after each scan, mark,
+  unmark and deletion. Nothing polls.
+- Before a scan, when `wsl.stopped` is `ask` and `wsl.scan` is `selected`,
+  each selected distro the store last saw as Stopped gets a native prompt
+  ("Start <distro> to scan it?"). Declined distros are left out of the scan;
+  `allow_start` is set only when the user answered yes.
+
+Views: Overview, Environments, Inventory (a virtualized `uniform_list`, so
+only the visible rows are built), Changes, Health and Settings, plus an
+empty state when there is no database. The environment selector in the
+sidebar ("All environments", the host, then the WSL distributions) filters
+every page. Searching switches to Inventory. Light and dark palettes come
+from the approved mockup; "System" follows `window.appearance()` and
+changes with it.
+
+Accessibility: each control is focusable, in Tab order, with an AccessKit
+role and a unique accessible name ("Section Inventory", "Environment
+wsl:Ubuntu-26.04", "Theme Dark", "Mark tools.multiple_installations as
+expected (host)"). Sections are tabs, environment and option choices are
+radio buttons, toggles are switches, and the text fields expose their value.
+`crates/steward-gui/tests/ui-automation.ps1` drives them on Windows
+(`docs/TESTING.md`).
 
 Each adapter returns a `Capability { id, status, detail, item_count, duration_ms }`
 with status `available | unavailable | unsupported | failed | skipped`.

@@ -28,7 +28,8 @@ nothing it does not have to, and keep what it learns local.
 - Settings (`config.json`, ADR-024) cannot make steward start a stopped WSL
   distro on its own. `wsl.stopped` is `skip` or `ask`: the GUI asks first,
   the CLI skips the distro. Starting one always needs an explicit request
-  (`--allow-start`, or the user's answer in the GUI), as ADR-007 requires.
+  (`--allow-start`, or the user's answer in the GUI), as ADR-007 requires,
+  and the approval names each distro: approving one never starts another.
 
 ## Trust boundaries
 
@@ -37,6 +38,7 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
+| Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, exports and deletes. It never uses the network and loads no remote content. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans is drawn as plain text, never interpreted. |
 | steward ↔ public data sources over HTTPS (Phase 2, from M5) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
@@ -176,6 +178,9 @@ and cannot change a classification or start an action.
   Both happen for the Phase 1 version probes (`choco --version`,
   `winget --version`) and for the Chocolatey listing alike. steward never
   runs `winget list`.
+- The desktop window is exposed to the platform's accessibility API, as any
+  desktop app is: a program running as the same user can read it and press
+  its buttons. Deleting data still needs the native confirmation prompt.
 - apt-get runs only as a simulation (`-s`) with its binary caches disabled
   (`-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`), so it installs
   nothing and writes no cache, even when the distro's default user is root.

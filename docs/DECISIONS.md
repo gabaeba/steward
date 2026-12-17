@@ -62,6 +62,11 @@ setting starts a stopped distro by itself: `wsl.stopped` is `skip` or `ask`.
 With `ask` the GUI asks the user before starting the distro, and that answer
 is the explicit request; the CLI never prompts, so it skips the distro and
 says to pass `--allow-start`, which stays the CLI's only way to start one.
+Approval is per distro: the scan carries the names the user approved
+(`--allow-start` approves the distros that scan names; the GUI, each one the
+user said yes to), and `wsl::plan` starts a stopped distro only when its name
+is on that list. A distro that stopped after the GUI asked is skipped, not
+started.
 
 ## ADR-008: Probe unix tools with their own directory first on PATH
 

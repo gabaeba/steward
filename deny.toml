@@ -44,6 +44,11 @@ exceptions = [
     # MPL-2.0 is file-level copyleft: fine unmodified, but each crate is listed on purpose.
     # option-ext: via directories (data dir lookup).
     { allow = ["MPL-2.0"], crate = "option-ext" },
+    # GPUI's two MPL-2.0 crates, accepted by the owner (ADR-012, Phase 2 decision 4).
+    # cbindgen: build tool, runs only when building on macOS; not linked into steward.
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+    # dwrote: Windows dependency of zed-font-kit, which GPUI uses only on Linux; never compiled.
+    { allow = ["MPL-2.0"], crate = "dwrote" },
 ]
 
 [licenses.private]

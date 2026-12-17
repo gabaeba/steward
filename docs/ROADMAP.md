@@ -195,7 +195,7 @@ Acceptance:
   file.
 - Candidate versions always show "as of <date>".
 
-#### M4. GUI shell on existing data (in progress: part A, shared app crate, settings, expected findings and export, done 2026-12-16)
+#### M4. GUI shell on existing data (done 2026-12-17 on Windows, with Linux checked under WSLg; the owner tests macOS)
 
 Scope:
 

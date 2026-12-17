@@ -137,13 +137,14 @@ pub enum Disposition {
 }
 
 /// Decides which distros to scan. Explicit names win; `all_running` adds running distros
-/// except Docker Desktop's. A stopped distro is never started without `allow_start`.
+/// except Docker Desktop's. A stopped distro is started only when it is named and also listed
+/// in `allow_start` (the user approved starting that distro).
 /// `distros` is `None` when enumeration failed: nothing is scanned, since no state is known.
 pub fn plan(
     distros: Option<&[WslDistro]>,
     selected: &[String],
     all_running: bool,
-    allow_start: bool,
+    allow_start: &[String],
 ) -> Vec<(String, Disposition)> {
     let Some(distros) = distros else {
         return selected
@@ -156,7 +157,8 @@ pub fn plan(
         .map(|d| {
             let named = selected.iter().any(|s| s.eq_ignore_ascii_case(&d.name));
             let disposition = if named {
-                if d.running() || (d.stopped() && allow_start) {
+                let approved = allow_start.iter().any(|a| a.eq_ignore_ascii_case(&d.name));
+                if d.running() || (d.stopped() && approved) {
                     Disposition::Scan
                 } else if d.stopped() {
                     Disposition::SkippedStopped
@@ -342,7 +344,7 @@ mod tests {
                 "Nope".into(),
             ],
             false,
-            false,
+            &[],
         );
         assert_eq!(
             p,
@@ -353,8 +355,21 @@ mod tests {
                 ("Nope".into(), NotFound)
             ]
         );
-        let p = plan(Some(&distros), &["Debian".into()], false, true);
+        let p = plan(
+            Some(&distros),
+            &["Debian".into()],
+            false,
+            &["debian".into()],
+        );
         assert_eq!(p[2], ("Debian".into(), Scan));
+        // Approval is per distro: approving Debian never starts docker-desktop.
+        let p = plan(
+            Some(&distros),
+            &["Debian".into(), "docker-desktop".into()],
+            false,
+            &["Debian".into()],
+        );
+        assert_eq!((p[1].1, p[2].1), (SkippedStopped, Scan), "{p:?}");
     }
 
     #[test]
@@ -365,7 +380,7 @@ mod tests {
             Some(&distros),
             &["Ubuntu-26.04".into(), "Debian".into()],
             true,
-            true,
+            &["Ubuntu-26.04".into(), "Debian".into()],
         );
         assert!(
             p.iter().all(|(_, x)| *x == Disposition::SkippedBusy),
@@ -376,11 +391,11 @@ mod tests {
     #[test]
     fn failed_enumeration_is_not_reported_as_not_found() {
         use Disposition::*;
-        let p = plan(None, &["Ubuntu-26.04".into()], true, true);
+        let p = plan(None, &["Ubuntu-26.04".into()], true, &[]);
         assert_eq!(p, [("Ubuntu-26.04".into(), ListUnavailable)]);
-        assert!(plan(None, &[], true, true).is_empty());
+        assert!(plan(None, &[], true, &[]).is_empty());
         assert_eq!(
-            plan(Some(&[]), &["Ubuntu".into()], false, false),
+            plan(Some(&[]), &["Ubuntu".into()], false, &[]),
             [("Ubuntu".into(), NotFound)]
         );
     }
@@ -393,12 +408,12 @@ mod tests {
             d("Debian", "Stopped"),
         ];
         use Disposition::*;
-        let p = plan(Some(&distros), &[], true, false);
+        let p = plan(Some(&distros), &[], true, &[]);
         assert_eq!(
             p.iter().map(|(_, x)| *x).collect::<Vec<_>>(),
             [Scan, NotSelected, NotSelected]
         );
-        let p = plan(Some(&distros), &["docker-desktop".into()], true, false);
+        let p = plan(Some(&distros), &["docker-desktop".into()], true, &[]);
         assert_eq!(p[1].1, Scan);
     }
 }

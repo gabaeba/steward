@@ -29,13 +29,14 @@ cargo test --workspace --locked
 | Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000 named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines and marks; data deletion | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
 | Update candidates in the simulated Ubuntu (55 attached to a recorded dpkg listing; base packages with 52 unmatched), apt-get failing or printing garbage, no dpkg packages, no apt-get; `/etc/wsl.conf` present, with issues, missing (exit 3), unreadable; Chocolatey listing through the probed `choco`, failing and missing | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Candidate text in `steward inventory` | `steward-cli/src/output.rs` | unit |
+| Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding | `steward-gui/src/model.rs` | unit, temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 115 tests pass and 2 are ignored (opt-in), measured 2026-12-16
-after M4 part A.
+On Windows: 127 tests pass and 2 are ignored (opt-in), measured 2026-12-17
+after M4 part B (12 of them in `steward-gui`).
 On Linux and macOS the PATH-walk test is Windows-only, the locate-script test
-is unix-only and the real-WSL file is empty: 115 pass and 1 is ignored
-(Ubuntu-26.04 on WSL2, 2026-12-16, after M4 part A).
+is unix-only and the real-WSL file is empty: 127 pass and 1 is ignored
+(Ubuntu-26.04 on WSL2, 2026-12-17, after M4 part B).
 
 ## Linux gates from Windows
 
@@ -47,8 +48,12 @@ rather than building under `/mnt`, then run the gates there, and:
 ```sh
 CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc \
 CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc \
-cargo build --workspace --locked --target aarch64-unknown-linux-gnu
+cargo build --workspace --locked --target aarch64-unknown-linux-gnu --exclude steward-gui
 ```
+
+The Linux gates now build `steward-gui` too, so the distro also needs
+GPUI's libraries (`sudo apt-get install pkg-config libfontconfig-dev
+libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev`).
 
 Inside WSL the CLI smoke test scans the distro itself, which steward stores
 as `wsl:<distro>`; it proves the Linux build in a WSL userland, not on
@@ -72,6 +77,45 @@ run and more than 15 s on another. Wait for the distro to be `Running` or
 `wsl.distros` capability as failed and marks the distro "not scanned: the WSL
 distro list could not be read", never "not found", and never starts it.
 
+## Desktop window (manual, Windows)
+
+`crates/steward-gui/tests/ui-automation.ps1` drives the release window
+through Windows UI Automation, as the GPUI spike's check did. `cargo test`
+does not run it. It needs Windows PowerShell 5.1 and the release binaries:
+
+```powershell
+cargo build --release -p steward-cli -p steward-gui
+powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1
+powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -NoScan   # empty state
+```
+
+It creates a temporary database and settings file, fills the database with
+one scan by the release CLI (host only; WSL distros are listed, never
+started), starts `steward-gui --display 1 --no-activate` on them, and then:
+
+- lists every control with an Invoke, Toggle, SelectionItem or Value
+  pattern, with its name and control type, on each page it visits, and
+  fails on a control without a name or two controls with the same name;
+- selects each section and checks the page heading and the selected state,
+  then each environment;
+- marks the first finding on Health as expected and unmarks it;
+- selects each theme in Settings and checks the settings file;
+- types `git` into "Search everything" through the Value pattern and checks
+  that Inventory opens;
+- invokes every remaining control: each Overview answer, each Kind filter,
+  each column sort in both directions, each Open on and Stopped WSL distros
+  choice (checked in the settings file), each toggle on and off, History to
+  keep (10, checked in the settings file, then back), Export data and Delete
+  all steward data (each must open a dialog, which the script closes, and
+  the database must survive), and Scan now (waits until the button is enabled
+  again). Open folder is listed but not invoked: it opens the system file
+  manager on the owner's screen;
+- closes the window and checks the exit code is 0.
+
+It exits with 1 on any failure. `-Display` picks another display (default
+1, the second display on the owner's PC). The window opens without taking
+focus.
+
 ## Fixtures
 
 Parsers are pure functions; their inputs live in
@@ -91,9 +135,12 @@ check before a promotion unless the workflow is started by hand
 `develop` and promoted again.
 
 `.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
-ubuntu-latest, windows-latest and macos-latest; `cargo check` (not build) for
-`x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build on Linux with
-`gcc-aarch64-linux-gnu`; `cargo deny check` (advisories, licenses, bans, sources). The CLI smoke test
+ubuntu-latest, windows-latest and macos-latest, with GPUI's libraries
+installed first on Linux (`pkg-config libfontconfig-dev libwayland-dev
+libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev`); `cargo check` (not
+build) for `x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build
+on Linux with `gcc-aarch64-linux-gnu`, without `steward-gui` (it would need
+arm64 builds of GPUI's libraries); `cargo deny check` (advisories, licenses, bans, sources). The CLI smoke test
 runs a real read-only scan on each runner.
 
 ## Supply chain

@@ -171,7 +171,10 @@ fn main() -> Result<()> {
                 opts.wsl = wsl;
                 opts.all_running_wsl = all_running_wsl;
             }
-            opts.allow_start = allow_start;
+            // --allow-start approves starting the distros this scan names, and only those.
+            if allow_start {
+                opts.allow_start = opts.wsl.clone();
+            }
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?;

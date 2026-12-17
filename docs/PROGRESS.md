@@ -279,6 +279,57 @@ Tested:
   theme value stopped the scan with "invalid settings file <path>", exit
   code 1.
 
+## Phase 2, M4 part B: the GUI (2026-12-17)
+
+`steward-gui` on GPUI 0.3.0 (pinned with `=`): the mockup's top bar,
+sidebar environment selector (opens on "All environments"), Overview,
+Environments, Inventory (kind filter, search, column sort), Changes, Health
+(mark as expected) and Settings (theme, open on, scanning, stopped distros,
+history, export, delete), later-phase sections visible but disabled. Scans
+and store reads run off the UI thread. `deny.toml` gains the two MPL-2.0
+exceptions the owner approved; CI installs GPUI's Linux libraries and the
+aarch64 cross build excludes the GUI. `Cargo.lock` grows from 132 to 680
+packages.
+
+Review fix: starting stopped WSL distros is approved per distro. The GUI had
+passed one yes/no for the whole scan, so approving one distro could have
+started another that stopped after the prompt; `wsl::plan` now takes the
+names the user approved, and `--allow-start` approves the distros that scan
+names.
+
+Tested:
+
+- Gates: Windows 127 tests passed, 2 ignored, `cargo deny` clean (28
+  duplicate-version warnings from GPUI, allowed); Ubuntu-26.04 127 passed, 1
+  ignored, with the GUI compiled for Linux; aarch64 cross build without the
+  GUI passes. The macOS type-check of the GUI cannot run on this PC.
+- UI Automation (`crates/steward-gui/tests/ui-automation.ps1`, release
+  build, second display, no focus taken): every control has a unique
+  accessible name; every control except Open folder was invoked (sections,
+  environments, Overview answers, kind filters, sorts both ways, mark and
+  unmark, themes, open on, stopped distros, toggles on and off, history,
+  search, Export and Delete each opening a dialog that was cancelled, Scan
+  now), the settings file followed, the database survived the cancelled
+  delete, and closing exited with code 0.
+- Keyboard: Tab order, Ctrl+K and Enter/Space were not tested with real
+  keystrokes, which would take focus from the owner's screen.
+- Measured on this PC (computer reserved, no other heavy work), release
+  build, real data (3 environments), second display:
+
+  | Measure | Result |
+  |---|---|
+  | Executable | 17.1 MiB |
+  | Process start to window, 5 runs | 667, 685, 717, 746, 1020 ms |
+  | Idle, window open, untouched, 30 s | 406 ms CPU (1.35 % of one core) |
+  | Working set / private bytes after 35 s | 55.9 MiB / 70.2 MiB |
+
+  Budgets until M8: window within 1.5 s, idle below 2 % of one core,
+  working set below 100 MiB, on this PC.
+- Linux: the window ("steward (Ubuntu-26.04)", 1200×780) opened under WSLg
+  in Ubuntu-26.04 after a real scan inside the distro; hardware Vulkan is not
+  available there, so it renders in software; content not checked.
+- macOS: not built here; the owner tests it on their Mac.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

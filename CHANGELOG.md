@@ -63,9 +63,22 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   `"expected_findings"` in `--json`.
 - `steward data export [--output FILE] [--force]` writes every environment,
   its retained scans and its expected findings as one JSON document.
+- `steward-gui`, a desktop window over the same local data (GPUI 0.3.0):
+  overview answers and "Needs your attention", environments with the host
+  apart from its WSL distros, inventory with kind filter, column sort and
+  search, changes since the previous scan, health with "Mark as expected",
+  Scan now, and settings (theme, the view to open on, scan on launch, WSL
+  distros to scan, stopped distros, history to keep, export and deletion of
+  all data). Keyboard and screen-reader accessible; light and dark themes.
+  Flags `--db`, `--config`, `--display N` and `--no-activate`. It never uses
+  the network.
 
 ### Changed
 
+- Building the whole workspace also builds `steward-gui`, which needs
+  GPUI's platform tools: Linux libraries and a Vulkan driver, full Xcode on
+  macOS (or `--features runtime_shaders`). `cargo build -p steward-cli`
+  builds the CLI alone, as before.
 - The database moves to schema version 2. steward upgrades an older database
   automatically the first time it opens it; a steward built before this
   change refuses the upgraded file.

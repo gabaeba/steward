@@ -11,7 +11,9 @@ local SQLite file, sends nothing anywhere and needs no account or LLM.
 
 Phase 1 (foundation) is on `develop`, not yet released to `main`: a
 **read-only** discovery CLI with local history and scan-to-scan change
-detection. It never installs, updates or removes anything. See
+detection. Phase 2 is in progress and adds a desktop window, `steward-gui`,
+over the same data (see [Desktop window](#desktop-window)). Neither
+installs, updates or removes anything. See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -52,6 +54,9 @@ says exactly what has been tested where.
 ## Quickstart
 
 Requires Rust 1.100 or newer (`rust-version` in `Cargo.toml`).
+`cargo build --release` also builds the desktop window, which needs the
+platform tools listed under [Desktop window](#desktop-window); to build only
+the CLI, use `cargo build --release -p steward-cli`.
 
 ```sh
 cargo build --release
@@ -80,10 +85,65 @@ holds only while the finding's items stay the same; a new item (another
 duplicate install, another missing PATH entry, a changed version) shows the
 finding again. `health --unexpect <finding-id>` removes the mark.
 
+## Desktop window
+
+`steward-gui` shows the same local data as the CLI in one window: an
+overview that answers "is my machine healthy, is anything urgent, is
+anything using too many resources, which environment is affected", the
+environments (the host apart from its WSL distros), the inventory with
+filter, sort and search, the changes since the previous scan, health
+findings with "Mark as expected", and the settings. It reads the database
+through the same library as the CLI, runs the same scan (Scan now), and
+never uses the network.
+
+```sh
+cargo run --release -p steward-gui
+./target/release/steward-gui --db steward.db --config config.json   # same flags and variables as the CLI
+./target/release/steward-gui --display 1 --no-activate              # second display, without taking focus
+```
+
+`--display N` opens the window on display N of the platform's list (0 is the
+first; an index that does not exist is ignored with a warning).
+`--no-activate` opens it without taking keyboard focus. Ctrl+K moves to the
+search field and Escape clears it; Tab and Shift+Tab move between controls,
+and Enter or Space activates the focused one.
+
+Building it needs, per platform (GPUI 0.3.0, ADR-012):
+
+- Windows: Visual Studio Build Tools with "Desktop development with C++" and
+  a Windows SDK.
+- macOS: full Xcode, for the `metal` shader compiler (`xcrun --sdk macosx
+  metal --version` should print a version). Without it, build with
+  `--features runtime_shaders`, which compiles the shaders when the window
+  opens.
+- Linux: the build and runtime libraries from
+  <https://gpui.rs/docs/platforms/linux/> and a Vulkan driver for your GPU.
+  Debian or Ubuntu:
+
+  ```bash
+  sudo apt install build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev libvulkan1 mesa-vulkan-drivers
+  ```
+
+  Fedora:
+
+  ```bash
+  sudo dnf install gcc gcc-c++ pkgconf-pkg-config fontconfig-devel wayland-devel libxkbcommon-devel libxcb-devel libxkbcommon-x11-devel vulkan-loader mesa-vulkan-drivers
+  ```
+
+  Arch:
+
+  ```bash
+  sudo pacman -S --needed base-devel pkgconf fontconfig wayland libxkbcommon libxcb libxkbcommon-x11 vulkan-icd-loader
+  ```
+
+  NVIDIA's proprietary driver ships its own Vulkan driver; skip
+  `mesa-vulkan-drivers` there. GPUI uses Wayland when `WAYLAND_DISPLAY` is
+  set and X11 otherwise.
+
 ## Settings
 
-steward reads an optional JSON settings file; the GUI (in progress) will edit
-it. `steward config path` prints where it is and whether it exists, and
+steward reads an optional JSON settings file; the desktop window edits it
+(Settings) and saves each change right away. `steward config path` prints where it is and whether it exists, and
 `steward config show` prints the settings in effect, defaults included.
 
 | OS | Default location |
@@ -112,8 +172,8 @@ with an error naming the file. Fields steward does not know are ignored.
   `selected` (each name in `wsl.distros`, as `--wsl`). Flags on the command
   line replace this choice.
 - `wsl.stopped`: `skip` or `ask`. Neither starts a stopped distro by itself:
-  the GUI will ask first, and the CLI, which never asks, skips it and says to
-  pass `--allow-start`.
+  with `ask` the window asks "Start <distro> to scan it?" before a scan, and
+  the CLI, which never asks, skips it and says to pass `--allow-start`.
 - `history.scans_per_environment`: scans kept per environment, 2 to 1000.
 - `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and
   `scan_on_launch` are for the GUI; the CLI ignores them.
@@ -146,7 +206,10 @@ steward data delete --yes
 The export holds every environment with its retained scans (components,
 findings, paths) and expected findings, plus the machine's hostname and
 hardware summary. It refuses to overwrite a file unless you pass `--force`.
-`data delete` leaves the settings file in place.
+`data delete` leaves the settings file in place. In the window, Settings >
+Data and privacy has the same export (with a save dialog) and "Delete all
+steward data", which asks to confirm and then deletes the database and the
+settings file.
 
 The database is a plain SQLite file you can open with any SQLite client.
 Machine identity is stored only as a salted hash.

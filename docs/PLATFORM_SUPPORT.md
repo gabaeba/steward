@@ -35,7 +35,14 @@ Evidence so far (2026-12-16):
   workflow's cross toolchain (2026-12-16); never run. Level 2.
 - GPUI spike (ADR-012): passed on Windows 11; not run on macOS or Linux. The
   owner decided on 2026-12-16 to build the GUI on GPUI without those runs and
-  to test it on their Mac. There is no steward GUI yet.
+  to test it on their Mac.
+- `steward-gui` (M4, 2026-12-17): Windows 11 real env (UI Automation script
+  invoking every control except Open folder; startup and idle measured).
+  Linux: compiled, clippy and tests in Ubuntu-26.04, and the window opened
+  under WSLg (Wayland, software rendering) after a real scan inside the
+  distro; its content was not checked there. macOS: not compiled on this PC
+  (GPUI's build script needs Apple's `metal` tool and bundled SQLite a macOS
+  C compiler); the owner tests it on their Mac.
 - On each CI runner the CLI smoke test scans the real host twice and asserts
   that `identity`, `resources`, `os` and `tools` report `available`, that an
   OS name was read, and that every command returns valid JSON. It does not

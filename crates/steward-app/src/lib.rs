@@ -55,15 +55,16 @@ pub struct ScanOptions {
     pub wsl: Vec<String>,
     /// Also scan every running WSL distro except Docker Desktop's.
     pub all_running_wsl: bool,
-    /// Start a stopped distro named in `wsl` (ADR-007).
-    pub allow_start: bool,
+    /// Stopped distros, named in `wsl`, that may be started for this scan: the user approved
+    /// each one (ADR-007). Empty: no distro is started.
+    pub allow_start: Vec<String>,
     /// Scans kept per environment.
     pub retention: usize,
 }
 
 impl ScanOptions {
     /// The scan the settings describe. A stopped distro is never started from settings:
-    /// only an explicit request (`--allow-start`, or the user's answer in the GUI) sets
+    /// only an explicit request (`--allow-start`, or the user's answer in the GUI) fills
     /// `allow_start`.
     pub fn from_settings(s: &Settings) -> Self {
         Self {
@@ -72,7 +73,7 @@ impl ScanOptions {
                 WslScan::None | WslScan::AllRunning => Vec::new(),
             },
             all_running_wsl: s.wsl.scan == WslScan::AllRunning,
-            allow_start: false,
+            allow_start: Vec::new(),
             retention: s.history.scans_per_environment,
         }
     }
@@ -113,7 +114,7 @@ pub async fn scan(db: &Path, opts: &ScanOptions) -> Result<ScanResult> {
         host.wsl_distros.as_deref(),
         &opts.wsl,
         opts.all_running_wsl,
-        opts.allow_start,
+        &opts.allow_start,
     );
     let distros = host.wsl_distros.unwrap_or_default();
     for d in &distros {
@@ -202,14 +203,19 @@ pub fn environment_rows(store: &Store) -> Result<Vec<EnvironmentRow>> {
             rows.push((s, None, None));
             continue;
         };
-        // Scans before M3 did not record the used space.
-        let disk = r.resources.wsl_vhdx_bytes.and_then(|vhdx| {
-            let root = r.resources.disks.iter().find(|d| d.mount == "/")?;
-            Some((vhdx, root.used_bytes?))
-        });
+        let disk = wsl_disk(&r);
         rows.push((s, r.os, disk));
     }
     Ok(rows)
+}
+
+/// A WSL distro scan's virtual disk file size and the space df reports as used on its root
+/// filesystem. `None` for other scans and for scans before M3, which did not record the used
+/// space.
+pub fn wsl_disk(r: &ScanReport) -> Option<(u64, u64)> {
+    let vhdx = r.resources.wsl_vhdx_bytes?;
+    let root = r.resources.disks.iter().find(|d| d.mount == "/")?;
+    Some((vhdx, root.used_bytes?))
 }
 
 /// Findings of a scan split into those that need attention and those the user marked as
@@ -361,7 +367,7 @@ mod tests {
             ScanOptions {
                 wsl: Vec::new(),
                 all_running_wsl: false,
-                allow_start: false,
+                allow_start: Vec::new(),
                 retention: steward_store::RETENTION,
             }
         );
@@ -370,11 +376,11 @@ mod tests {
         s.wsl.stopped = settings::Stopped::Ask;
         s.history.scans_per_environment = 7;
         let o = ScanOptions::from_settings(&s);
-        assert!(o.all_running_wsl && o.wsl.is_empty() && !o.allow_start);
+        assert!(o.all_running_wsl && o.wsl.is_empty() && o.allow_start.is_empty());
         assert_eq!(o.retention, 7);
         s.wsl.scan = WslScan::Selected;
         let o = ScanOptions::from_settings(&s);
-        assert!(!o.all_running_wsl && !o.allow_start);
+        assert!(!o.all_running_wsl && o.allow_start.is_empty());
         assert_eq!(o.wsl, ["Debian"]);
     }
 
