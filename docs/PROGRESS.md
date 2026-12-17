@@ -751,7 +751,9 @@ So the switch is the cause, but it holds only in a process that has not used .NE
 Automation client, which has no such switch. The window script finds and reads every control
 through .NET. Moving only its actions to the COM client was tried and failed the same way: the
 script stopped itself at its first action. The script stays a tool for when nobody uses the
-computer. Running it while the owner works would need every read moved to the COM client too.
+computer. Running it while the owner works would need its reads moved to the COM client too, or
+its actions done by a separate process that never uses .NET's client. Whether the second way
+works is not tested: it depends on whether .NET's effect stays in its own process.
 
 Database, 52 real scans of each environment with 50 kept: 221,184 bytes after one scan of
 each, 1,691,648 after 10, 8,298,496 after 50. The answers of a full check add about
