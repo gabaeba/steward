@@ -15,6 +15,7 @@ use steward_discovery::{scan_host, scan_wsl_distro};
 use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
 
 pub mod check;
+mod products;
 pub mod settings;
 
 use settings::{Settings, WslScan};
@@ -422,7 +423,7 @@ mod tests {
             .mark_expected(&env, &finding("path.missing_entries", &["x"]))
             .unwrap();
         let doc = export(&store).unwrap();
-        assert_eq!(doc["schema_version"], 5);
+        assert_eq!(doc["schema_version"], 6);
         assert_eq!(doc["machines"][0]["hostname"], "box");
         let host = &doc["environments"][0];
         assert_eq!(host["selector"], "host");

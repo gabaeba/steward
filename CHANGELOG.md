@@ -79,11 +79,19 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   which advisories a newer version fixes. It prints every host, name and
   version it sends and asks before the first request; `--dry-run` stops there,
   and `--yes` sends without asking, as scripts need.
+- `steward check` also covers runtimes (Node.js, Go, Python, Java, Rust, .NET),
+  rustup toolchains and the operating system: the newest release of the
+  installed line and of a later one, security releases, and how long the line is
+  supported, from the Node.js release index, Go's release list and
+  endoflife.date. These are whole public lists, so no name is sent.
+- `steward check` asks Chocolatey's community repository about newer versions, at
+  most 10 packages per minute, and GitHub for the release notes of newer
+  versions, at most 30 requests per check.
 - Scans record whose build of Java is installed (`publisher`) and whether
   Chocolatey uses any source besides its community repository
   (`origins.choco`). If it does, no Chocolatey package name is ever sent.
 - Answers of online checks are stored with their source, time and content
-  hash, reused for an hour, revalidated afterwards, and included in `steward
+  hash, reused for an hour or, for slow or scarce sources, a day, revalidated afterwards, and included in `steward
   data export` under `"evidence"`.
 - Scans of Linux hosts and WSL distros tell the distribution's own dpkg
   packages from a vendor's or local ones, from the package lists already on
@@ -109,6 +117,10 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema version 5 (answers of online sources). steward
   upgrades an older database automatically the first time it opens it; a
   steward built before this change refuses the upgraded file.
+- The database moves to schema version 6, which empties the stored answers of
+  online sources. steward upgrades an older database automatically the first
+  time it opens it; a steward built before this change refuses the upgraded
+  file.
 - Packages that did not come from their public registry or distribution have
   no `ecosystem` in `--json` output: linked npm packages, pnpm packages when
   pnpm does not name the registry (pnpm 12 never does), editable pip installs, uv tools and pipx applications installed from a path, a URL or

@@ -124,6 +124,9 @@ CREATE TABLE evidence (
 -- private ones. An online check must not use them.
 ALTER TABLE scans ADD COLUMN origins_known INTEGER NOT NULL DEFAULT 0;
 "#,
+    // v6 (Phase 2, M5): registry answers also name the project's repository. Stored ones do
+    // not, and a 304 would keep them that way.
+    "DELETE FROM evidence;",
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -442,6 +445,15 @@ impl Store {
             .transpose()
     }
 
+    /// When a source last answered.
+    pub fn last_answer_ms(&self, source: &str) -> Result<Option<i64>> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(retrieved_at) FROM evidence WHERE source = ?1",
+            params![source],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Every stored answer, oldest question first.
     pub fn all_evidence(&self) -> Result<Vec<Evidence>> {
         let mut stmt = self
@@ -673,18 +685,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_code_refuses_a_v5_database() {
+    fn older_code_refuses_a_newer_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("steward.db");
         drop(Store::open(&path).unwrap());
         let mut conn = Connection::open(&path).unwrap();
-        for supported in [1, 2, 3, 4] {
+        for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 5,
+                    found: 6,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 5 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 6 > {supported}, got {other:?}"),
             }
         }
     }

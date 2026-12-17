@@ -4,7 +4,12 @@
   "version": "2.34.2",
   "summary": "Python HTTP for Humans.",
   "yanked": false,
-  "yanked_reason": null
+  "yanked_reason": null,
+  "project_urls": {
+   "Documentation": "https://requests.readthedocs.io",
+   "Source": "https://github.com/psf/requests"
+  },
+  "home_page": null
  },
  "last_serial": 37059094,
  "releases": {

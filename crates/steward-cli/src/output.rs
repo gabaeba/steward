@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use steward_app::check::{CheckReport, ItemReport, Plan};
+use steward_app::check::{
+    CheckReport, Disclosure, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, Support,
+};
 use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
 use steward_core::text::format_utc;
@@ -12,6 +14,7 @@ use steward_core::{
     ScanReport, Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
+use steward_online::Source;
 use steward_store::StoredScan;
 
 const KINDS: [ComponentKind; 4] = [
@@ -492,6 +495,42 @@ fn wrapped(items: &[String], sep: &str) -> String {
     out
 }
 
+/// What one host is sent, in a few words.
+fn sent_to(d: &Disclosure) -> String {
+    if d.document.is_some() {
+        return "one public list, the same for everybody, so no name is sent; read for".into();
+    }
+    let n = d.asks.iter().filter(|a| !a.fresh).count();
+    let s = if n == 1 { "" } else { "s" };
+    let mut out = match d.source {
+        "osv" if n == 0 => "ids of advisories to read".to_string(),
+        "osv" => format!(
+            "{n} package name{s} with versions, newer versions the\n    registries report, and ids of advisories to read"
+        ),
+        "github" => {
+            let y = if n == 1 { "y" } else { "ies" };
+            format!("{n} repositor{y}, for the release notes of newer versions")
+        }
+        _ => format!("{n} package name{s}"),
+    };
+    let source = Source::parse(d.source);
+    if let Some(max) = source.map(Source::max_requests).filter(|m| *m < u32::MAX) {
+        out.push_str(&format!(" (at most {max} requests)"));
+    }
+    let interval = source.map_or(0, |s| s.interval().as_secs());
+    if interval > 1 && n > 1 {
+        let minutes = (n as u64 * interval).div_ceil(60);
+        out.push_str(&format!(
+            ", one every {interval} seconds: up to {minutes} min"
+        ));
+    }
+    let fresh = d.asks.len() - n;
+    if fresh > 0 {
+        out.push_str(&format!("; {fresh} answered recently, not asked again"));
+    }
+    out
+}
+
 /// Everything a check sends, and what it leaves out. Printed before anything is sent.
 pub fn disclosure_text(plan: &Plan) -> String {
     let mut out = String::new();
@@ -507,21 +546,18 @@ pub fn disclosure_text(plan: &Plan) -> String {
         )),
     }
     for d in contacted {
-        let ask: Vec<_> = d.asks.iter().filter(|a| !a.fresh).collect();
+        let title = if d.title == d.host {
+            String::new()
+        } else {
+            format!(" ({})", d.title)
+        };
+        out.push_str(&format!("  {}{title}: {}\n", d.host, sent_to(d)));
+        if let Some(doc) = &d.document {
+            let products: Vec<String> = doc.used_for.iter().map(|p| p.to_string()).collect();
+            out.push_str(&wrapped(&products, ","));
+        }
         let osv = d.source == "osv";
-        let mut line = format!("  {} ({}): {} package name", d.host, d.title, ask.len());
-        if ask.len() != 1 {
-            line.push('s');
-        }
-        if osv {
-            line.push_str(" with versions, newer versions the\n    registries report, and ids of advisories to read");
-        }
-        let fresh = d.asks.len() - ask.len();
-        if fresh > 0 {
-            line.push_str(&format!("; {fresh} answered recently, not asked again"));
-        }
-        out.push_str(&line);
-        out.push('\n');
+        let ask: Vec<_> = d.asks.iter().filter(|a| !a.fresh).collect();
         let mut ecosystems: Vec<&str> = ask.iter().map(|a| a.ecosystem.as_str()).collect();
         ecosystems.dedup();
         for e in ecosystems {
@@ -588,7 +624,7 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
             .collect();
         println!(
             "{env}: {} checked, from the scan of {}",
-            plural(ComponentKind::Package, items.len()),
+            checked(&items),
             format_utc(*scanned)
         );
         print!("{}", check_text(&items));
@@ -619,7 +655,52 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
             report.advisories_unread
         );
     }
+    if report.notes_unread > 0 {
+        println!(
+            "Release notes from {} more GitHub repositories can be asked for by the next check.",
+            report.notes_unread
+        );
+    }
     println!("Done in {}.", secs(u128::from(report.duration_ms)));
+}
+
+/// `37 packages, 12 runtimes and the operating system`.
+fn checked(items: &[&ItemReport]) -> String {
+    let count = |e: &str| items.iter().filter(|i| i.ecosystem == e).count();
+    let (runtimes, os) = (count(RUNTIME), count(OPERATING_SYSTEM));
+    let mut parts = vec![plural(ComponentKind::Package, items.len() - runtimes - os)];
+    if runtimes > 0 {
+        let s = if runtimes == 1 { "" } else { "s" };
+        parts.push(format!("{runtimes} runtime{s}"));
+    }
+    if os > 0 {
+        parts.push("the operating system".into());
+    }
+    match parts.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => parts.concat(),
+    }
+}
+
+/// `ends 2028-04-30 (Security Support)`.
+fn support_text(s: &Support) -> String {
+    let mut out = match (s.ended, s.ends_ms) {
+        (true, Some(ms)) => format!("ended {}", day(ms)),
+        (true, None) => "ended".to_string(),
+        (false, Some(ms)) => format!("ends {}", day(ms)),
+        (false, None) => "supported, no end date known".to_string(),
+    };
+    // Labels that name no particular kind of support say nothing more.
+    const PLAIN: [&str; 4] = [
+        "Supported",
+        "Support Status",
+        "Service Status",
+        "End of Life",
+    ];
+    if let Some(what) = s.what.as_deref().filter(|w| !PLAIN.contains(w)) {
+        out.push_str(&format!(" ({what})"));
+    }
+    out
 }
 
 /// What a check found in one environment. Installs of one package at one version are one line:
@@ -638,7 +719,10 @@ fn check_text(items: &[&ItemReport]) -> String {
         }
     }
     let mut out = String::new();
-    let newer: Vec<_> = groups.iter().filter(|(i, _)| i.newer.is_some()).collect();
+    let newer: Vec<_> = groups
+        .iter()
+        .filter(|(i, _)| i.newer.is_some() || i.newest_line.is_some())
+        .collect();
     if !newer.is_empty() {
         out.push_str("  newer version available:\n");
     }
@@ -647,27 +731,69 @@ fn check_text(items: &[&ItemReport]) -> String {
         if let Some(ms) = i.newer_published_ms {
             notes.push(format!("published {}", day(ms)));
         }
+        match &i.security_release {
+            Some(v) if Some(v) == i.newer.as_ref() => notes.push("security release".into()),
+            Some(v) => notes.push(format!("after the security release {v}")),
+            None => {}
+        }
         if let Some(f) = i.fixed_by_newer.as_ref().filter(|f| !f.is_empty()) {
-            notes.push(format!("fixes {}", f.join(", ")));
+            // An older Go has dozens.
+            notes.push(if f.len() > 8 {
+                format!("fixes {} advisories, ids with --json", f.len())
+            } else {
+                format!("fixes {}", f.join(", "))
+            });
         }
         if let Some(w) = &i.newer_withdrawn {
             notes.push(format!("its source advises against it: {w}"));
         }
+        if let Some(v) = &i.newest_line {
+            notes.push(format!("newest release line: {v}"));
+        }
         if *n > 1 {
-            notes.push(format!("{n} packages"));
+            // A Debian source package is often installed as several packages.
+            let what = if i.ecosystem == "deb" {
+                "packages"
+            } else {
+                "installs"
+            };
+            notes.push(format!("{n} {what}"));
         }
         let notes = if notes.is_empty() {
             String::new()
         } else {
             format!(" ({})", notes.join("; "))
         };
+        let to = match &i.newer {
+            Some(v) => format!("→ {v}"),
+            None => "is the newest of its release line".into(),
+        };
         out.push_str(&format!(
-            "    {} {} {} → {}{notes}\n",
-            i.ecosystem,
-            i.package,
-            i.installed,
-            i.newer.as_deref().unwrap_or_default()
+            "    {} {} {} {to}{notes}\n",
+            i.ecosystem, i.package, i.installed
         ));
+        if let Some(n) = &i.notes {
+            out.push_str(&format!("      {}\n", n.url));
+        }
+    }
+    // One line per release line, those that ended first.
+    let mut support: Vec<(bool, String)> = Vec::new();
+    for (i, _) in &groups {
+        let Some(s) = &i.support else { continue };
+        let name = if i.ecosystem == OPERATING_SYSTEM {
+            i.name.clone()
+        } else {
+            format!("{} {}", i.package, s.line)
+        };
+        let line = (!s.ended, format!("    {name}: {}\n", support_text(s)));
+        if !support.contains(&line) {
+            support.push(line);
+        }
+    }
+    support.sort();
+    if !support.is_empty() {
+        out.push_str("  support, according to endoflife.date:\n");
+        out.extend(support.into_iter().map(|(_, line)| line));
     }
     for (i, _) in &groups {
         if let Some(w) = &i.installed_withdrawn {
@@ -767,13 +893,10 @@ mod tests {
             package: "perl".into(),
             installed: "5.40.1-7ubuntu0.5".into(),
             newer: Some("5.40.1-7ubuntu0.6".into()),
-            newer_published_ms: None,
-            newer_withdrawn: None,
-            installed_withdrawn: None,
             advisories: Some(vec!["USN-1-1".into(), "CVE-1".into(), "CVE-2".into()]),
             fixed_by_newer: Some(vec!["USN-1-1".into()]),
             missing: missing.iter().map(|m| m.to_string()).collect(),
-            evidence: Vec::new(),
+            ..ItemReport::default()
         };
         let (a, b) = (item("perl", &[]), item("perl-base", &[]));
         assert_eq!(
@@ -788,6 +911,64 @@ mod tests {
         assert_eq!(
             check_text(&[&c]),
             "  insufficient information (1):\n   OSV.dev did not answer:\n    perl\n"
+        );
+    }
+
+    #[test]
+    fn check_text_says_how_runtimes_stand() {
+        let day = |d: &str| steward_core::text::parse_utc(&format!("{d}T00:00:00Z"));
+        let item = |ecosystem: &str, package: &str, installed: &str| ItemReport {
+            name: package.into(),
+            ecosystem: ecosystem.into(),
+            package: package.into(),
+            installed: installed.into(),
+            ..ItemReport::default()
+        };
+        let support = |line: &str, what: &str, ended, ends| {
+            Some(Support {
+                line: line.into(),
+                what: Some(what.into()),
+                ended,
+                ends_ms: ends,
+            })
+        };
+        let node = ItemReport {
+            newer: Some("20.20.2".into()),
+            newer_published_ms: day("2026-03-24"),
+            security_release: Some("20.20.2".into()),
+            newest_line: Some("26.15.0".into()),
+            support: support("20", "Security Support", true, day("2026-04-30")),
+            notes: Some(steward_app::check::Notes {
+                tag: "v20.20.2".into(),
+                url: "https://github.com/nodejs/node/releases/tag/v20.20.2".into(),
+                evidence: 1,
+            }),
+            ..item("runtime", "nodejs", "20.10.0")
+        };
+        let rust = ItemReport {
+            newest_line: Some("1.100.1".into()),
+            support: support("1.99", "Supported", true, day("2026-11-12")),
+            ..item("runtime", "rust", "1.99.1")
+        };
+        let os = ItemReport {
+            name: "Windows 11 Pro 26H2".into(),
+            support: support("11-26h2-w", "Security Support", false, day("2028-10-10")),
+            ..item("os", "windows", "26H2")
+        };
+        assert_eq!(
+            check_text(&[&os, &node, &node, &rust]),
+            "  newer version available:\n\
+             \x20   runtime nodejs 20.10.0 → 20.20.2 (published 2026-03-24; security release; newest release line: 26.15.0; 2 installs)\n\
+             \x20     https://github.com/nodejs/node/releases/tag/v20.20.2\n\
+             \x20   runtime rust 1.99.1 is the newest of its release line (newest release line: 1.100.1)\n\
+             \x20 support, according to endoflife.date:\n\
+             \x20   nodejs 20: ended 2026-04-30 (Security Support)\n\
+             \x20   rust 1.99: ended 2026-11-12\n\
+             \x20   Windows 11 Pro 26H2: ends 2028-10-10 (Security Support)\n"
+        );
+        assert_eq!(
+            checked(&[&os, &node, &rust]),
+            "0 packages, 2 runtimes and the operating system"
         );
     }
 }

@@ -94,7 +94,7 @@ pub fn compare(scheme: Scheme, a: &str, b: &str) -> Option<Ordering> {
 }
 
 /// Whether `v` is a pre-release or development version; `None` when it does not parse or the
-/// scheme has no such notion.
+/// scheme has no such notion. Dotted numbers have no way to write one, so none of them is.
 pub fn is_prerelease(scheme: Scheme, v: &str) -> Option<bool> {
     match scheme {
         Scheme::Semver => Some(!parse_semver(v)?.pre.is_empty()),
@@ -103,7 +103,8 @@ pub fn is_prerelease(scheme: Scheme, v: &str) -> Option<bool> {
             let v = parse_pep440(v)?;
             Some(v.pre != Pre::Final || v.dev != Dev::None)
         }
-        Scheme::Debian | Scheme::Rpm | Scheme::Dotted => None,
+        Scheme::Dotted => parse_dotted(v).map(|_| false),
+        Scheme::Debian | Scheme::Rpm => None,
     }
 }
 

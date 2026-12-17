@@ -95,7 +95,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -110,7 +110,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -127,17 +127,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 5,
+            supported: 6,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v5 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v6 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v5() {
+fn v1_database_migrates_to_v6() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -150,7 +150,7 @@ fn v1_database_migrates_to_v5() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 5);
+    assert_eq!(store.schema_version().unwrap(), 6);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -259,7 +259,7 @@ fn v1_database_migrates_to_v5() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 5);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 6);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -284,7 +284,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 5);
+        assert_eq!(t.join().unwrap().unwrap(), 6);
     }
 }
 
@@ -561,6 +561,47 @@ fn timing_5000_component_scan() {
          load 2 scans {load:.1} ms; diff {diff_ms:.1} ms ({} changed)",
         d.changed.len()
     );
+}
+
+/// Answers stored by v5 do not say where a project is published. A 304 would keep them that
+/// way, so they go; the scans stay.
+#[test]
+fn answers_from_before_v6_are_asked_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        store.save_scan(&report(&env, 1, "1", 1)).unwrap();
+        store
+            .save_evidence(&[Evidence {
+                id: 0,
+                source: "npm".into(),
+                kind: EvidenceKind::ObservedFact,
+                url: "https://registry.npmjs.org/lodash".into(),
+                subject: Subject::new("npm", "lodash", ""),
+                facts: Facts::NotFound,
+                text: None,
+                http_status: 200,
+                content_sha256: String::new(),
+                etag: Some("\"x\"".into()),
+                last_modified: None,
+                retrieved_at_ms: 1,
+                expires_at_ms: 2,
+            }])
+            .unwrap();
+    }
+    // v6 changed no table, so this is the file a v5 steward leaves.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 5)
+        .unwrap();
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 6);
+    assert!(store.all_evidence().unwrap().is_empty());
+    let scans = store.recent_scans(&env, 9).unwrap();
+    assert!(scans.len() == 1 && scans[0].origins_known);
 }
 
 #[test]

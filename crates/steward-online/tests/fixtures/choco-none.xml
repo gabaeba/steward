@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<feed xml:base="https://community.chocolatey.org/api/v2/" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">Packages</title>
+  <id>https://community.chocolatey.org/api/v2/Packages</id>
+  <updated>2026-12-17T05:17:00Z</updated>
+  <author>
+    <name />
+  </author>
+  <link rel="self" title="Packages" href="Packages" />
+</feed>

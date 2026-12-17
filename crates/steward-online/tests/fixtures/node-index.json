@@ -1,0 +1,58 @@
+[
+ {
+  "version": "v27.0.0-alpha.0.3.0",
+  "date": "2026-12-09",
+  "npm": "12.2.3",
+  "lts": false,
+  "security": false
+ },
+ {
+  "version": "v26.15.0",
+  "date": "2026-12-07",
+  "npm": "11.21.3",
+  "lts": "Lithium",
+  "security": true
+ },
+ {
+  "version": "v25.9.0",
+  "date": "2026-03-31",
+  "npm": "11.12.1",
+  "lts": false,
+  "security": false
+ },
+ {
+  "version": "v25.8.2",
+  "date": "2026-03-24",
+  "npm": "11.11.1",
+  "lts": false,
+  "security": true
+ },
+ {
+  "version": "v24.24.0",
+  "date": "2026-12-07",
+  "npm": "11.21.3",
+  "lts": "Krypton",
+  "security": true
+ },
+ {
+  "version": "v24.19.0",
+  "date": "2026-08-03",
+  "npm": "11.17.0",
+  "lts": "Krypton",
+  "security": false
+ },
+ {
+  "version": "v20.20.2",
+  "date": "2026-03-24",
+  "npm": "10.8.2",
+  "lts": "Iron",
+  "security": true
+ },
+ {
+  "version": "v20.10.0",
+  "date": "2023-11-22",
+  "npm": "10.2.3",
+  "lts": "Iron",
+  "security": false
+ }
+]

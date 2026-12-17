@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use steward_app::check::{CheckOptions, CheckReport, ItemReport, Plan, plan, run};
-use steward_core::evidence::Facts;
+use steward_core::evidence::{EvidenceKind, Facts};
+use steward_core::text::parse_utc;
 use steward_core::version::Scheme;
 use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, Environment,
@@ -96,6 +97,9 @@ fn osv_ids(name: &str, version: &str) -> &'static [&'static str] {
         ("lodash", "4.17.21") => &["GHSA-r5fr-rjxr-66jc", "GHSA-xxjr-mmjv-4gpg"],
         ("dpkg", "1.23.7ubuntu1") => &["UBUNTU-CVE-2026-91094", "USN-1-1"],
         ("dpkg", "1.23.7ubuntu1.1") => &["UBUNTU-CVE-2026-91094"],
+        // Two of 28 and two of 15.
+        ("stdlib", "1.26.5") => &["GO-2026-5026", "GO-2026-5942"],
+        ("toolchain", "1.26.5") => &["GO-2026-6179", "GO-2026-6601"],
         _ => &[],
     }
 }
@@ -129,6 +133,24 @@ fn recorded(r: &Request) -> Result<Response, TransportError> {
                 "time":{"4.17.21":"2021-02-20T15:42:16.891Z"}}"#,
         ),
         "https://pypi.org/pypi/requests/json" => ok(fixture("pypi-requests.json")),
+        "https://nodejs.org/dist/index.json" => ok(fixture("node-index.json")),
+        // Go's list comes without validators.
+        "https://go.dev/dl/?mode=json" => Ok(Response {
+            status: 200,
+            body: fixture("go-dl.json"),
+            ..Response::default()
+        }),
+        "https://endoflife.date/api/v1/products/full" => ok(fixture("endoflife.json")),
+        url if url.contains("'7zip'") => ok(fixture("choco-7zip.xml")),
+        url if url.starts_with("https://community.chocolatey.org/") => {
+            ok(fixture("choco-none.xml"))
+        }
+        "https://api.github.com/repos/openai/codex/releases?per_page=15" => {
+            ok(fixture("github-codex.json"))
+        }
+        "https://api.github.com/repos/nodejs/node/releases/tags/v24.24.0" => {
+            ok(fixture("github-node-tag.json"))
+        }
         "https://api.osv.dev/v1/querybatch" => osv_batch(r),
         url if url.starts_with("https://api.osv.dev/v1/vulns/") => {
             let mut record: Value = serde_json::from_slice(&fixture("osv-ghsa.json")).unwrap();
@@ -231,6 +253,56 @@ fn store(dir: &tempfile::TempDir) -> Store {
     store
 }
 
+/// Adds what M5b asks about to the host: runtimes, a toolchain, Chocolatey packages and
+/// Windows itself.
+fn add_runtimes(store: &mut Store) {
+    let mut scan = latest_host(store);
+    let tool = |name: &str, version: &str| Component {
+        key: format!("tool:{name}:{version}"),
+        kind: ComponentKind::Tool,
+        source: "tools".into(),
+        package_id: None,
+        ..component(None, Scheme::Dotted, name, version)
+    };
+    let java = Component {
+        publisher: Some("Oracle".into()),
+        ..tool("java", "1.8.0_501")
+    };
+    let distro_go = Component {
+        install_hint: Some("system-package".into()),
+        ..tool("go", "1.22.2")
+    };
+    scan.components.extend([
+        tool("node", "24.19.0"),
+        tool("go", "1.26.5"),
+        tool("go", "1.25.3"),
+        tool("python3", "3.13.15"),
+        tool("dotnet", "10.0.401"),
+        tool("git", "2.55.0"),
+        java,
+        distro_go,
+        component(Some("rustup"), Scheme::Semver, "stable-x86_64", "1.99.1"),
+        component(Some("chocolatey"), Scheme::Dotted, "7zip", "24.9.0"),
+        component(Some("chocolatey"), Scheme::Dotted, "KB-gone", "1.0"),
+    ]);
+    scan.capabilities.push(Capability::new(
+        "origins.choco",
+        CapabilityStatus::Available,
+    ));
+    scan.os = Some(OsInfo {
+        family: "windows".into(),
+        name: "Windows 11 Pro".into(),
+        version: Some("26H2".into()),
+        ..OsInfo::default()
+    });
+    store.save_scan(&scan).unwrap();
+}
+
+fn latest_host(store: &Store) -> ScanReport {
+    let scans = store.recent_scans(&Environment::host("m1"), 1).unwrap();
+    scans.into_iter().next().unwrap().report
+}
+
 fn options() -> CheckOptions {
     CheckOptions {
         exclude: vec!["@acme/*".into()],
@@ -250,15 +322,28 @@ fn plan_for(store: &Store, envs: &[String], now_ms: i64) -> Plan {
     plan(store, envs, &options(), now_ms).unwrap()
 }
 
-/// (host, package) of everything the disclosure says is sent.
+/// (host, package) of everything the disclosure says is sent; for a whole document its address.
 fn names_listed(plan: &Plan) -> BTreeSet<(String, String)> {
     let contacted = plan.disclosures.iter().filter(|d| d.contacted);
     contacted
         .flat_map(|d| {
             let sent = d.asks.iter().filter(|a| !a.fresh);
-            sent.map(|a| (d.host.to_string(), a.package.clone()))
+            let documents = d.document.iter().filter(|d| !d.fresh);
+            sent.map(|a| a.package.clone())
+                .chain(documents.map(|d| d.url.to_string()))
+                // Chocolatey is asked in lower case.
+                .map(|n| match d.source {
+                    "chocolatey" => n.to_lowercase(),
+                    _ => n,
+                })
+                .map(|n| (d.host.to_string(), n))
         })
         .collect()
+}
+
+fn contacted(plan: &Plan) -> BTreeSet<&'static str> {
+    let contacted = plan.disclosures.iter().filter(|d| d.contacted);
+    contacted.map(|d| d.host).collect()
 }
 
 /// (host, package) of everything that was sent. Checks that the host belongs to the source.
@@ -285,6 +370,23 @@ fn names_sent(sent: &[Request]) -> BTreeSet<(String, String)> {
                     .and_then(|p| p.strip_suffix("/json"));
                 vec![name.unwrap().to_string()]
             }
+            None if host == "community.chocolatey.org" => {
+                let mut quoted = path.split('\'');
+                let name = quoted.nth(1).unwrap();
+                assert_eq!(quoted.count(), 1, "one name: {path}");
+                vec![name.to_string()]
+            }
+            None if host == "api.github.com" => {
+                let parts: Vec<&str> = path.split('/').collect();
+                assert_eq!(parts[0], "repos");
+                assert!(parts[3].starts_with("releases"), "{path}");
+                vec![format!("{}/{}", parts[1], parts[2])]
+            }
+            // A whole document: nothing but its constant address.
+            None if r.source.document().is_some() => {
+                assert_eq!(Some(r.url.as_str()), r.source.document());
+                vec![r.url.clone()]
+            }
             None => vec![path.replace("%2F", "/")],
         };
         out.extend(names.into_iter().map(|n| (host.to_string(), n)));
@@ -300,23 +402,39 @@ fn of<'a>(r: &'a CheckReport, name: &str) -> &'a ItemReport {
 fn a_check_sends_only_what_the_dry_run_listed() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store(&dir);
+    add_runtimes(&mut store);
     let net = Net::new(recorded);
     let (plan, _) = check(&mut store, &options(), &net);
     let sent = net.take();
-
-    let hosts: BTreeSet<&str> = plan
-        .disclosures
-        .iter()
-        .filter(|d| d.contacted)
-        .map(|d| d.host)
-        .collect();
     assert_eq!(
-        hosts,
-        BTreeSet::from(["api.osv.dev", "pypi.org", "registry.npmjs.org"])
+        contacted(&plan),
+        BTreeSet::from([
+            "api.github.com",
+            "api.osv.dev",
+            "community.chocolatey.org",
+            "endoflife.date",
+            "go.dev",
+            "nodejs.org",
+            "pypi.org",
+            "registry.npmjs.org"
+        ])
     );
     assert_eq!(names_sent(&sent), names_listed(&plan));
 
-    let everything = format!("{sent:?}");
+    // The same holds for the checks after it, as answers get old at different times.
+    let mut everything = format!("{sent:?}");
+    for hours in [0, 0, 1, 12, 12, 24] {
+        net.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
+        let (plan, _) = check(&mut store, &options(), &net);
+        let sent = net.take();
+        assert!(
+            names_sent(&sent).is_subset(&names_listed(&plan)),
+            "{sent:?}"
+        );
+        everything.push_str(&format!("{sent:?}"));
+    }
+    assert!(everything.contains("openai/codex/releases"));
+
     for private in [
         "acme",
         "linked-tool",
@@ -337,12 +455,20 @@ fn a_check_sends_only_what_the_dry_run_listed() {
         [
             ("excluded in the settings", &["@acme/internal".into()][..]),
             (
+                "no online source yet: tools on the search path",
+                &["git".into()][..]
+            ),
+            (
                 "no online source yet: windows-registry",
                 &["Some App".into()][..]
             ),
             (
                 "not known to be from a public registry or the distribution, so the name is never sent",
                 &["linked-tool".into(), "docker-ce".into()][..]
+            ),
+            (
+                "runtimes the operating system maintains itself: its own packages are checked instead",
+                &["go".into()][..]
             ),
             ("the installed version cannot be read", &["odd".into()][..]),
         ]
@@ -422,14 +548,27 @@ fn fresh_answers_are_not_asked_again_and_expired_ones_are_revalidated() {
     let (_, first) = check(&mut store, &options(), &net);
     net.take();
 
+    // Only the repositories the first answers named are new.
     let (plan, second) = check(&mut store, &options(), &net);
-    assert!(plan.disclosures.iter().all(|d| !d.contacted));
+    assert_eq!(contacted(&plan), BTreeSet::from(["api.github.com"]));
+    net.take();
+    assert_eq!(second.items.len(), first.items.len());
+
+    let (plan, again) = check(&mut store, &options(), &net);
+    assert!(contacted(&plan).is_empty());
     assert!(net.take().is_empty());
-    assert_eq!(second.items, first.items);
+    assert_eq!(again.items, second.items);
 
     net.clock.fetch_add(HOUR, Ordering::SeqCst);
     let (plan, third) = check(&mut store, &options(), &net);
-    assert!(plan.disclosures.iter().all(|d| d.contacted));
+    assert!(
+        contacted(&plan).is_superset(&BTreeSet::from([
+            "api.osv.dev",
+            "pypi.org",
+            "registry.npmjs.org"
+        ])) && !contacted(&plan).contains("endoflife.date"),
+        "support dates are kept for a day"
+    );
     let sent = net.take();
     let registries: Vec<&Request> = sent.iter().filter(|r| r.source != Source::Osv).collect();
     assert_eq!(registries.len(), 3);
@@ -442,7 +581,7 @@ fn fresh_answers_are_not_asked_again_and_expired_ones_are_revalidated() {
         !sent.iter().any(|r| r.url.contains("/vulns/")),
         "unchanged records are not read again"
     );
-    assert_eq!(third.items, first.items, "a 304 keeps the stored facts");
+    assert_eq!(third.items, second.items, "a 304 keeps the stored facts");
     let codex = store
         .all_evidence()
         .unwrap()
@@ -473,13 +612,13 @@ fn without_a_network_nothing_is_known() {
     let mut store = store(&dir);
     let net = Net::new(|_| Err(TransportError::Network("dns error".into())));
     let (_, r) = check(&mut store, &options(), &net);
-    assert_eq!(r.items.len(), 5);
+    assert_eq!(r.items.len(), 6);
     for i in &r.items {
         assert!(!i.missing.is_empty(), "{}", i.name);
         assert_eq!((&i.advisories, &i.fixed_by_newer), (&None, &None));
     }
     let sent = net.take();
-    for source in [Source::Npm, Source::PyPi, Source::Osv] {
+    for source in [Source::Npm, Source::PyPi, Source::EndOfLife, Source::Osv] {
         let n = sent.iter().filter(|r| r.source == source).count();
         assert_eq!(n, 3, "{source:?} is given up on after the retries");
     }
@@ -547,7 +686,7 @@ fn a_source_turned_off_is_never_contacted_and_said_to_be_missing() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store(&dir);
     let opts = CheckOptions {
-        disabled: vec![Source::Osv, Source::PyPi],
+        disabled: vec![Source::Osv, Source::PyPi, Source::EndOfLife, Source::GitHub],
         ..options()
     };
     let net = Net::new(recorded);
@@ -702,5 +841,420 @@ fn excluded_names_match_however_they_are_spelled() {
         };
         let p = plan(&store, &["host".to_string()], &opts, 0).unwrap();
         assert!(p.disclosures.is_empty(), "{pattern}");
+    }
+}
+
+/// The time the recorded answers are from.
+fn in_december_2026(net: &Net) {
+    let now = parse_utc("2026-12-17T12:00:00Z").unwrap();
+    net.clock.store(now, Ordering::SeqCst);
+}
+
+fn version<'a>(r: &'a CheckReport, name: &str, version: &str) -> &'a ItemReport {
+    let mut items = r.items.iter();
+    items
+        .find(|i| i.name == name && i.installed == version)
+        .unwrap()
+}
+
+#[test]
+fn runtimes_are_judged_within_their_release_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    add_runtimes(&mut store);
+    let net = Net::new(recorded);
+    in_december_2026(&net);
+    let (_, r) = check(&mut store, &options(), &net);
+    let day = |d: &str| parse_utc(&format!("{d}T00:00:00Z"));
+
+    let node = version(&r, "node", "24.19.0");
+    assert_eq!(
+        (node.newer.as_deref(), node.newest_line.as_deref()),
+        (Some("24.24.0"), Some("26.15.0"))
+    );
+    assert_eq!(node.newer_published_ms, day("2026-12-07"));
+    assert_eq!(node.security_release.as_deref(), Some("24.24.0"));
+    let support = node.support.as_ref().unwrap();
+    assert_eq!(
+        (support.line.as_str(), support.ended, support.ends_ms),
+        ("24", false, day("2028-04-30"))
+    );
+    assert_eq!(node.notes.as_ref().unwrap().tag, "v24.24.0");
+    assert!(node.missing.is_empty(), "{:?}", node.missing);
+
+    // Go's list has no dates; endoflife.date does. Both of OSV's Go packages count.
+    let go = version(&r, "go", "1.26.5");
+    assert_eq!(
+        (go.newer.as_deref(), go.newest_line.as_deref()),
+        (Some("1.26.12"), Some("1.27.5"))
+    );
+    assert_eq!(go.newer_published_ms, day("2026-12-08"));
+    let ids = [
+        "GO-2026-5026",
+        "GO-2026-5942",
+        "GO-2026-6179",
+        "GO-2026-6601",
+    ];
+    assert_eq!(go.advisories.as_ref().unwrap(), &ids);
+    assert_eq!(go.fixed_by_newer.as_ref().unwrap(), &ids);
+    assert!(go.missing.is_empty(), "{:?}", go.missing);
+
+    // A line Go no longer lists: its last release and its end come from endoflife.date.
+    let old = version(&r, "go", "1.25.3");
+    assert_eq!(
+        (old.newer.as_deref(), old.newest_line.as_deref()),
+        (Some("1.25.14"), Some("1.27.5"))
+    );
+    assert!(old.support.as_ref().unwrap().ended);
+
+    let java = of(&r, "java");
+    assert_eq!(java.newer.as_deref(), Some("8u511b33"));
+    let support = java.support.as_ref().unwrap();
+    assert_eq!(
+        (support.what.as_deref(), support.ended),
+        (Some("Premier Support"), true)
+    );
+    let no_advisories = "no source steward asks lists security advisories for it";
+    assert_eq!(java.missing, [no_advisories]);
+
+    // An SDK version is never compared with runtime versions.
+    let dotnet = of(&r, "dotnet");
+    assert_eq!((&dotnet.newer, &dotnet.newest_line), (&None, &None));
+    assert_eq!(dotnet.support.as_ref().unwrap().line, "10");
+    assert_eq!(dotnet.missing.len(), 2);
+
+    let rust = of(&r, "stable-x86_64");
+    assert_eq!(
+        (rust.newer.as_deref(), rust.newest_line.as_deref()),
+        (None, Some("1.100.1"))
+    );
+
+    let windows = version(&r, "Windows 11 Pro 26H2", "26H2");
+    assert_eq!(
+        windows.support.as_ref().unwrap().ends_ms,
+        day("2028-10-10"),
+        "Pro, not Enterprise"
+    );
+    assert_eq!((&windows.newer, windows.missing.len()), (&None, 0));
+    let ubuntu = version(&r, "Ubuntu 26.04.1 LTS", "26.04");
+    assert_eq!(ubuntu.support.as_ref().unwrap().ends_ms, day("2031-05-29"));
+
+    let stored = store.all_evidence().unwrap();
+    let eol = stored.iter().find(|e| e.source == "endoflife").unwrap();
+    assert_eq!(eol.kind, EvidenceKind::CommunityReport);
+
+    // Time passes: the stored date decides, also when the source only says "not modified".
+    net.take();
+    net.clock
+        .store(day("2028-05-01").unwrap(), Ordering::SeqCst);
+    let (_, r) = check(&mut store, &options(), &net);
+    assert!(
+        version(&r, "node", "24.19.0")
+            .support
+            .as_ref()
+            .unwrap()
+            .ended
+    );
+}
+
+#[test]
+fn chocolatey_packages_are_asked_about_only_when_their_origin_is_known() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    add_runtimes(&mut store);
+    let net = Net::new(recorded);
+    let (_, r) = check(&mut store, &options(), &net);
+    let zip = of(&r, "7zip");
+    assert_eq!(zip.newer.as_deref(), Some("26.6.0"));
+    assert_eq!(
+        zip.newer_published_ms,
+        parse_utc("2026-11-07T12:10:14.457Z")
+    );
+    let gone = of(&r, "KB-gone");
+    assert_eq!(gone.newer, None);
+    assert!(gone.missing[0].contains("does not have this package"));
+    let sent = net.take();
+    let choco = sent.iter().filter(|r| r.source == Source::Chocolatey);
+    assert_eq!(choco.count(), 2);
+
+    // A scan from a steward that did not look at Chocolatey's sources.
+    let mut scan = latest_host(&store);
+    scan.capabilities.retain(|c| c.id != "origins.choco");
+    store.save_scan(&scan).unwrap();
+    let p = plan_for(&store, &["host".to_string()], net.now_ms());
+    assert!(p.disclosures.iter().all(|d| d.source != "chocolatey"));
+    let reason = "the scan could not tell where Chocolatey packages come from";
+    let left_out = p.not_asked.iter().find(|n| n.reason == reason).unwrap();
+    assert_eq!(left_out.names, ["7zip", "KB-gone"]);
+}
+
+/// A document answers for every product at once, so "not modified" is only asked for when the
+/// answers for all of them are stored.
+#[test]
+fn a_runtime_installed_later_is_not_hidden_by_a_304() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let net = Net::new(recorded);
+    let envs = ["wsl:Ubuntu".to_string()];
+    let p = plan_for(&store, &envs, net.now_ms());
+    run(&mut store, &p, &options(), &net).unwrap();
+    add_runtimes(&mut store);
+    net.take();
+    net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+
+    let eol = |net: &Net| -> Vec<Request> {
+        let mut sent = net.take();
+        sent.retain(|r| r.source == Source::EndOfLife);
+        sent
+    };
+    let (_, r) = check(&mut store, &options(), &net);
+    let sent = eol(&net);
+    assert_eq!((sent.len(), &sent[0].if_none_match), (1, &None));
+    assert!(of(&r, "python3").support.is_some());
+
+    net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+    let (_, again) = check(&mut store, &options(), &net);
+    assert_eq!(eol(&net)[0].if_none_match.as_deref(), Some("\"v1\""));
+    assert_eq!(of(&again, "python3").support, of(&r, "python3").support);
+}
+
+/// A repository is only known once a registry named it. It is never sent in the same check,
+/// because the list did not have it.
+#[test]
+fn only_repositories_the_list_names_are_asked_for_release_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let github = |net: &Net| -> Vec<String> {
+        let mut sent = net.take();
+        sent.retain(|r| r.source == Source::GitHub);
+        sent.into_iter().map(|r| r.url).collect()
+    };
+    let net = Net::new(recorded);
+    let (plan, r) = check(&mut store, &options(), &net);
+    assert!(!contacted(&plan).contains("api.github.com"));
+    assert!(github(&net).is_empty());
+    let codex = of(&r, "@openai/codex");
+    assert!(
+        codex
+            .notes_missing
+            .as_ref()
+            .unwrap()
+            .contains("openai/codex")
+    );
+    assert!(codex.missing.is_empty(), "notes are not needed to judge");
+    assert_eq!(r.notes_unread, 2, "openai/codex and psf/requests");
+
+    // Between the list and the answers the registry names another repository.
+    net.clock.fetch_add(HOUR, Ordering::SeqCst);
+    let moved = Net::new(|r: &Request| {
+        if r.url.ends_with("codex") {
+            let doc = String::from_utf8(fixture("npm-codex.json")).unwrap();
+            return ok(doc.replace("openai/codex.git", "someone/else.git"));
+        }
+        recorded(r)
+    });
+    moved.clock.store(net.now_ms(), Ordering::SeqCst);
+    let (plan, _) = check(&mut store, &options(), &moved);
+    let listed = plan.disclosures.iter().find(|d| d.source == "github");
+    assert_eq!(listed.unwrap().asks[0].package, "openai/codex");
+    assert_eq!(
+        github(&moved),
+        ["https://api.github.com/repos/psf/requests/releases?per_page=15"],
+        "neither the old repository nor the new one"
+    );
+
+    // Back to normal: asked once, then kept.
+    net.clock.fetch_add(HOUR, Ordering::SeqCst);
+    let refresh = CheckOptions {
+        refresh: true,
+        ..options()
+    };
+    let anew = Net::new(recorded_anew);
+    anew.clock.store(net.now_ms(), Ordering::SeqCst);
+    check(&mut store, &refresh, &anew);
+    let (_, r) = check(&mut store, &options(), &net);
+    let codex = of(&r, "@openai/codex");
+    let notes = codex.notes.as_ref().unwrap();
+    assert_eq!(notes.tag, "rust-v0.178.0");
+    let stored = store.all_evidence().unwrap();
+    let row = stored.iter().find(|e| e.id == notes.evidence).unwrap();
+    assert!(row.text.as_ref().unwrap().contains("## "));
+    assert_eq!(r.notes_unread, 0);
+}
+
+/// [`recorded`] from a source whose documents changed: nothing is "not modified".
+fn recorded_anew(r: &Request) -> Result<Response, TransportError> {
+    recorded(&Request {
+        if_none_match: None,
+        ..r.clone()
+    })
+}
+
+/// Asking endoflife.date for a runtime installed since also renews what it says about the
+/// others, so the list must leave room for the new versions it names.
+#[test]
+fn a_document_asked_again_can_name_a_newer_version_of_any_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    add_runtimes(&mut store);
+    let full = latest_host(&store);
+    let with = |versions: &[&str]| {
+        let mut scan = full.clone();
+        scan.components
+            .retain(|c| versions.contains(&c.version.as_deref().unwrap()));
+        scan
+    };
+    store.save_scan(&with(&["1.25.3"])).unwrap();
+    let envs = ["host".to_string()];
+    let before = Net::new(|r: &Request| match r.source {
+        Source::EndOfLife => {
+            let doc = String::from_utf8(fixture("endoflife.json")).unwrap();
+            ok(doc.replace("1.25.14", "1.25.13"))
+        }
+        _ => recorded(r),
+    });
+    let p = plan_for(&store, &envs, before.now_ms());
+    run(&mut store, &p, &options(), &before).unwrap();
+
+    store.save_scan(&with(&["1.25.3", "3.13.15"])).unwrap();
+    let net = Net::new(recorded);
+    net.clock
+        .store(before.now_ms() + HOUR / 6, Ordering::SeqCst);
+    let p = plan_for(&store, &envs, net.now_ms());
+    let r = run(&mut store, &p, &options(), &net).unwrap();
+    let go = of(&r, "go");
+    assert_eq!(go.newer.as_deref(), Some("1.25.14"));
+    assert!(go.missing.is_empty(), "{:?}", go.missing);
+    assert!(names_sent(&net.take()).is_subset(&names_listed(&p)));
+}
+
+/// With more repositories than GitHub gets requests, each one has its turn.
+#[test]
+fn every_repository_is_asked_sooner_or_later() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut scan = latest_host(&store);
+    scan.components = (10..45)
+        .map(|n| component(Some("npm"), Scheme::Semver, &format!("p{n}"), "1.0.0"))
+        .collect();
+    store.save_scan(&scan).unwrap();
+    let net = Net::new(|r: &Request| match r.source {
+        Source::Npm => {
+            let name = r.url.rsplit('/').next().unwrap();
+            ok(format!(
+                r#"{{"name":"{name}","dist-tags":{{"latest":"2.0.0"}},"versions":{{"2.0.0":{{}}}},"time":{{"2.0.0":"2026-12-01T00:00:00Z"}},"repository":"github:a/{name}"}}"#
+            ))
+        }
+        Source::GitHub => ok("[]"),
+        _ => recorded(r),
+    });
+    let envs = ["host".to_string()];
+    let mut asked = BTreeSet::new();
+    let mut left = Vec::new();
+    for _ in 0..3 {
+        let p = plan_for(&store, &envs, net.now_ms());
+        let r = run(&mut store, &p, &options(), &net).unwrap();
+        left.push(r.notes_unread);
+        let mut sent = net.take();
+        sent.retain(|r| r.source == Source::GitHub);
+        assert!(sent.len() <= 30);
+        asked.extend(sent.into_iter().map(|r| r.url));
+        net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+    }
+    assert_eq!(asked.len(), 35);
+    assert_eq!(left, [35, 5, 0]);
+}
+
+#[test]
+fn notes_from_another_time_belong_to_another_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let net = Net::new(|r: &Request| match r.source {
+        Source::GitHub => {
+            let notes = String::from_utf8(fixture("github-codex.json")).unwrap();
+            ok(notes.replace("2026-12-15T22:13:51Z", "2026-11-02T10:00:00Z"))
+        }
+        _ => recorded(r),
+    });
+    check(&mut store, &options(), &net);
+    net.take();
+    let (_, r) = check(&mut store, &options(), &net);
+    let codex = of(&r, "@openai/codex");
+    assert_eq!(codex.notes, None);
+    assert!(
+        codex
+            .notes_missing
+            .as_ref()
+            .unwrap()
+            .contains("another time")
+    );
+}
+
+/// A failed request takes away only the answers that were due.
+#[test]
+fn answers_still_fresh_survive_a_failed_request_for_another_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let net = Net::new(recorded);
+    let envs = ["wsl:Ubuntu".to_string()];
+    let p = plan_for(&store, &envs, net.now_ms());
+    run(&mut store, &p, &options(), &net).unwrap();
+    add_runtimes(&mut store);
+    let down = Net::new(|r: &Request| match r.source {
+        Source::EndOfLife => Err(TransportError::Network("down".into())),
+        _ => recorded(r),
+    });
+    down.clock.store(net.now_ms(), Ordering::SeqCst);
+    let (_, r) = check(&mut store, &options(), &down);
+    assert!(of(&r, "Ubuntu 26.04.1 LTS").support.is_some());
+    assert!(of(&r, "python3").support.is_none());
+    assert!(of(&r, "python3").missing[0].contains("did not answer"));
+}
+
+#[test]
+fn a_beta_toolchain_is_older_than_the_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut scan = latest_host(&store);
+    let toolchain = |v: &str| component(Some("rustup"), Scheme::Semver, v, v);
+    scan.components = ["1.100.0-beta.3", "1.99.0-nightly", "1.102.0-nightly"]
+        .map(toolchain)
+        .into();
+    store.save_scan(&scan).unwrap();
+    let (_, r) = check(&mut store, &options(), &Net::new(recorded));
+    let beta = of(&r, "1.100.0-beta.3");
+    assert_eq!(beta.newer.as_deref(), Some("1.100.1"));
+    assert_eq!(
+        of(&r, "1.99.0-nightly").newest_line.as_deref(),
+        Some("1.100.1")
+    );
+    let ahead = of(&r, "1.102.0-nightly");
+    assert_eq!((&ahead.newer, &ahead.newest_line), (&None, &None));
+    assert!(ahead.missing[0].contains("does not list rust 1.102.0-nightly"));
+}
+
+/// A repository that was never answered is asked first, so a blocked one is asked first every
+/// time. It must not cost the others their notes.
+#[test]
+fn a_blocked_repository_does_not_keep_notes_from_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let net = Net::new(|r: &Request| {
+        if r.url.contains("psf/requests") {
+            return Ok(Response {
+                status: 403,
+                requests_left: Some("50".into()),
+                ..Response::default()
+            });
+        }
+        recorded(r)
+    });
+    check(&mut store, &options(), &net);
+    for _ in 0..3 {
+        net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+        net.take();
+        let (_, r) = check(&mut store, &options(), &net);
+        assert!(of(&r, "@openai/codex").notes.is_some());
+        assert!(of(&r, "requests").missing.is_empty());
     }
 }

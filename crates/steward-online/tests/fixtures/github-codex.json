@@ -1,0 +1,92 @@
+[
+ {
+  "url": "https://api.github.com/repos/openai/codex/releases/485724433",
+  "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.179.0-alpha.5.1",
+  "tag_name": "rust-v0.179.0-alpha.5.1",
+  "name": "0.179.0-alpha.5.1",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-12-17T00:36:09Z",
+  "published_at": "2026-12-17T02:05:13Z",
+  "assets": [
+   {
+    "name": "argument-comment-lint",
+    "size": 2773,
+    "browser_download_url": "https://github.com/openai/codex/releases/download/rust-v0.179.0-alpha.5.1/argument-comment-lint"
+   }
+  ],
+  "body": "Release 0.179.0-alpha.5.1\n\n"
+ },
+ {
+  "url": "https://api.github.com/repos/openai/codex/releases/484283306",
+  "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.180.0-alpha.2",
+  "tag_name": "rust-v0.180.0-alpha.2",
+  "name": "0.180.0-alpha.2",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-12-16T03:22:15Z",
+  "published_at": "2026-12-16T04:53:59Z",
+  "assets": [
+   {
+    "name": "argument-comment-lint",
+    "size": 2757,
+    "browser_download_url": "https://github.com/openai/codex/releases/download/rust-v0.180.0-alpha.2/argument-comment-lint"
+   }
+  ],
+  "body": "Release 0.180.0-alpha.2\n\n"
+ },
+ {
+  "url": "https://api.github.com/repos/openai/codex/releases/484170757",
+  "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.179.0-alpha.5",
+  "tag_name": "rust-v0.179.0-alpha.5",
+  "name": "0.179.0-alpha.5",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-12-16T00:55:20Z",
+  "published_at": "2026-12-16T02:26:00Z",
+  "assets": [
+   {
+    "name": "argument-comment-lint",
+    "size": 2757,
+    "browser_download_url": "https://github.com/openai/codex/releases/download/rust-v0.179.0-alpha.5/argument-comment-lint"
+   }
+  ],
+  "body": "Release 0.179.0-alpha.5\n\n"
+ },
+ {
+  "url": "https://api.github.com/repos/openai/codex/releases/483942721",
+  "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.178.0",
+  "tag_name": "rust-v0.178.0",
+  "name": "0.178.0",
+  "draft": false,
+  "prerelease": false,
+  "created_at": "2026-12-15T19:59:29Z",
+  "published_at": "2026-12-15T22:13:51Z",
+  "assets": [
+   {
+    "name": "argument-comment-lint",
+    "size": 2693,
+    "browser_download_url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/argument-comment-lint"
+   }
+  ],
+  "body": "## New Features\n\n- New chats default to GPT-6.3 Astra for eligible consumer and business accounts with no model configured. Choose **Try in this thread** to switch without changing your saved default. (#67276, #67370, #67380)\n- In supported chats, run `/goal` on its own, then send your task. Use `/persistent` to toggle Persistent mode and `Tab` to steer the current turn, even while it sleeps. (#67312, #67313, #67314, #67315)\n- Windows users can now open Cloud chats through the experimental `/agents` integration. In Cloud chats, type `$` to choose uploaded skills, built-in ChatGPT skills, or skills from installed plugins. (#66826, #66867, #66941, #67294)\n- Choose a custom MCP footer from `/st"
+ },
+ {
+  "url": "https://api.github.com/repos/openai/codex/releases/483553509",
+  "html_url": "https://github.com/openai/codex/releases/tag/rust-v0.179.0-alpha.4",
+  "tag_name": "rust-v0.179.0-alpha.4",
+  "name": "0.179.0-alpha.4",
+  "draft": false,
+  "prerelease": true,
+  "created_at": "2026-12-15T14:08:41Z",
+  "published_at": "2026-12-15T16:40:51Z",
+  "assets": [
+   {
+    "name": "argument-comment-lint",
+    "size": 2757,
+    "browser_download_url": "https://github.com/openai/codex/releases/download/rust-v0.179.0-alpha.4/argument-comment-lint"
+   }
+  ],
+  "body": "Release 0.179.0-alpha.4\n\n"
+ }
+]

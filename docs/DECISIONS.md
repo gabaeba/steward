@@ -474,6 +474,49 @@ terminal before it sends the list it printed, and without a terminal it needs
 `--yes`; `aws-lc-rs` stays; the limits looser than the plan's are approved
 (64 MiB and 120 s for npm, 32 MiB for PyPI, no certificate revocation check).
 
+Decided while building the second part of M5 (2026-12-17):
+
+- The printed list names every GitHub repository. Registries name a project's
+  repository only in their answers, so on a first check the release notes of npm
+  and PyPI packages wait for the next one; `github.com/...` Go modules and
+  Node.js are asked at once. The alternative, a list that says "and the
+  repositories these registries will name", would have asked for consent to
+  names nobody has seen.
+- endoflife.date is one full download (285 KB compressed, 3.1 MB unpacked), as
+  planned: its per-product addresses would name every installed runtime. Its
+  statements are community reports, because volunteers keep it, not the vendors.
+  steward keeps each product's own word for what ends: Oracle's "Premier
+  Support" and Debian's "LTS" are different promises.
+- A runtime is judged inside its release line. `newer` is the newest release of
+  the installed line, `newest_line` the newest release of a later one; which of
+  the two to recommend is M6's decision.
+- Runtimes under the operating system's own directories (`/usr/bin/python3`) are
+  not compared with upstream releases: the distribution fixes them without
+  changing the version, and its packages are checked instead.
+- What cannot be compared is not: `dotnet --version` is an SDK version and the
+  listed ones are runtimes; Corretto and Zulu number their builds differently.
+  These get support dates only. Java's dates depend on the vendor, which scans
+  now record from `java -version`; Windows's on the edition. GraalVM, PyPy and
+  GraalPy repeat the version lines of Oracle's JDK and CPython, so they are told
+  apart and left out (by their known output; none is installed here to record).
+  Of Java versions four numbers are compared: Oracle's fifth
+  (`21.0.13.0.3`) counts later builds of one release.
+- OSV lists Go as two packages, `stdlib` and `toolchain`. For Go 1.26.5 the
+  second adds 15 advisories to the first one's 28.
+- Chocolatey: `FindPackagesById()` cannot be narrowed to the latest version and
+  a filter with two ids is refused, so steward sends one `Packages()` query per
+  package. The answer is XML: `quick-xml` 0.42, already in `Cargo.lock` for
+  macOS, is now a direct dependency of `steward-online`.
+- GitHub is asked for a repository's 15 newest releases, because tag names differ
+  (`v12.2.3`, `rust-v0.178.0`, `godot-mcp-v4.3.0`). Notes of another package in
+  the same repository must not be shown, so a tag counts only when it names this
+  package, or is the version alone and no other tag names the package. Another
+  word before the version counts only when every tag of the answer has it. A Go
+  module's tag follows exactly from its path. The notes must also be from within
+  3 days of the package's version, and two matching tags give none. 15 releases of `openai/codex`, the
+  largest seen, unpack to about 5 MB, inside the 8 MiB limit. Release notes are
+  shown as text and never decide anything; without them nothing is "missing".
+
 ## ADR-023: GUI crates
 
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4.

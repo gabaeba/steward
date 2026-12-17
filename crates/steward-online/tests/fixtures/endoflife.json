@@ -1,0 +1,615 @@
+{
+ "schema_version": "1.2.1",
+ "generated_at": "2026-12-17T00:08:18+00:00",
+ "total": 490,
+ "result": [
+  {
+   "name": "debian",
+   "label": "Debian",
+   "labels": {
+    "eoas": "Debian Security Support",
+    "discontinued": null,
+    "eol": "Debian LTS",
+    "eoes": "ELTS"
+   },
+   "releases": [
+    {
+     "name": "13",
+     "label": "13 (Trixie)",
+     "releaseDate": "2025-08-09",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2030-06-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "13.8",
+      "date": "2026-11-21",
+      "link": "https://www.debian.org/News/2026/20261121"
+     }
+    }
+   ]
+  },
+  {
+   "name": "dotnet",
+   "label": "Microsoft .NET",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Support Status",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "11",
+     "label": "11",
+     "releaseDate": "2026-11-10",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2028-11-14",
+     "isMaintained": true,
+     "latest": {
+      "name": "11.0.1",
+      "date": "2026-12-08",
+      "link": "https://github.com/dotnet/core/blob/main/release-notes/11.0/11.0.1/11.0.1.md"
+     }
+    },
+    {
+     "name": "10",
+     "label": "10 (LTS)",
+     "releaseDate": "2025-11-11",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2028-11-14",
+     "isMaintained": true,
+     "latest": {
+      "name": "10.0.16",
+      "date": "2026-12-08",
+      "link": "https://github.com/dotnet/core/blob/main/release-notes/10.0/10.0.16/10.0.16.md"
+     }
+    },
+    {
+     "name": "8",
+     "label": "8 (LTS)",
+     "releaseDate": "2023-11-14",
+     "isLts": true,
+     "isEol": true,
+     "eolFrom": "2026-11-10",
+     "isMaintained": false,
+     "latest": {
+      "name": "8.0.34",
+      "date": "2026-11-10",
+      "link": "https://github.com/dotnet/core/blob/main/release-notes/8.0/8.0.34/8.0.34.md"
+     }
+    }
+   ]
+  },
+  {
+   "name": "eclipse-temurin",
+   "label": "Eclipse Temurin",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Security Support",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "25",
+     "label": "25 (LTS)",
+     "releaseDate": "2025-09-22",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2033-09-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "25.0.5.1+2",
+      "date": "2026-11-18",
+      "link": "https://github.com/adoptium/temurin25-binaries/releases/tag/jdk-25.0.5.1+2"
+     }
+    },
+    {
+     "name": "21",
+     "label": "21 (LTS)",
+     "releaseDate": "2023-10-10",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2031-09-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "21.0.13.1+2",
+      "date": "2026-11-18",
+      "link": "https://github.com/adoptium/temurin21-binaries/releases/tag/jdk-21.0.13.1+2"
+     }
+    },
+    {
+     "name": "8",
+     "label": "8 (LTS)",
+     "releaseDate": "2021-07-29",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2032-12-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "8u514-b01",
+      "date": "2026-11-19",
+      "link": "https://github.com/adoptium/temurin8-binaries/releases/tag/jdk8u514-b01"
+     }
+    }
+   ]
+  },
+  {
+   "name": "go",
+   "label": "Go",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Supported",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "1.27",
+     "label": "1.27",
+     "releaseDate": "2026-08-19",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": null,
+     "isMaintained": true,
+     "latest": {
+      "name": "1.27.5",
+      "date": "2026-12-08",
+      "link": "https://go.dev/doc/go1.27"
+     }
+    },
+    {
+     "name": "1.26",
+     "label": "1.26",
+     "releaseDate": "2026-02-10",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": null,
+     "isMaintained": true,
+     "latest": {
+      "name": "1.26.12",
+      "date": "2026-12-08",
+      "link": "https://go.dev/doc/go1.26"
+     }
+    },
+    {
+     "name": "1.25",
+     "label": "1.25",
+     "releaseDate": "2025-08-12",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2026-08-19",
+     "isMaintained": false,
+     "latest": {
+      "name": "1.25.14",
+      "date": "2026-08-19",
+      "link": "https://go.dev/doc/devel/release#go1.25.minor"
+     }
+    }
+   ]
+  },
+  {
+   "name": "macos",
+   "label": "Apple macOS",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Service Status",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "27",
+     "label": "macOS 27 (Golden Gate)",
+     "releaseDate": "2026-09-14",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": null,
+     "isMaintained": true,
+     "latest": {
+      "name": "27.3",
+      "date": "2026-12-14",
+      "link": "https://developer.apple.com/documentation/macos-release-notes/macos-27-release-notes"
+     }
+    },
+    {
+     "name": "26",
+     "label": "macOS 26 (Tahoe)",
+     "releaseDate": "2025-09-15",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": null,
+     "isMaintained": true,
+     "latest": {
+      "name": "26.7.4",
+      "date": "2026-12-14",
+      "link": "https://developer.apple.com/documentation/macos-release-notes/macos-26-release-notes"
+     }
+    }
+   ]
+  },
+  {
+   "name": "nodejs",
+   "label": "Node.js",
+   "labels": {
+    "eoas": "Active Support",
+    "discontinued": null,
+    "eol": "Security Support",
+    "eoes": "Commercial Support"
+   },
+   "releases": [
+    {
+     "name": "26",
+     "label": "26 (LTS)",
+     "releaseDate": "2026-05-05",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2029-04-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "26.15.0",
+      "date": "2026-12-09",
+      "link": "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V26.md#26.15.0"
+     }
+    },
+    {
+     "name": "25",
+     "label": "25",
+     "releaseDate": "2025-10-15",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2026-06-01",
+     "isMaintained": false,
+     "latest": {
+      "name": "25.9.0",
+      "date": "2026-04-01",
+      "link": "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V25.md#25.9.0"
+     }
+    },
+    {
+     "name": "24",
+     "label": "24 (LTS)",
+     "releaseDate": "2025-05-06",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2028-04-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "24.24.0",
+      "date": "2026-12-09",
+      "link": "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V24.md#24.24.0"
+     }
+    },
+    {
+     "name": "22",
+     "label": "22 (LTS)",
+     "releaseDate": "2024-04-24",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2027-04-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "22.24.0",
+      "date": "2026-12-09",
+      "link": "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V22.md#22.24.0"
+     }
+    },
+    {
+     "name": "20",
+     "label": "20 (LTS)",
+     "releaseDate": "2023-04-18",
+     "isLts": true,
+     "isEol": true,
+     "eolFrom": "2026-04-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "20.20.2",
+      "date": "2026-03-24",
+      "link": "https://github.com/nodejs/node/blob/main/doc/changelogs/CHANGELOG_V20.md#20.20.2"
+     }
+    }
+   ]
+  },
+  {
+   "name": "oracle-jdk",
+   "label": "Oracle JDK",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Premier Support",
+    "eoes": "Extended Support"
+   },
+   "releases": [
+    {
+     "name": "27",
+     "label": "27",
+     "releaseDate": "2026-09-15",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2027-03-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "27.0.1.0.3",
+      "date": "2026-10-24",
+      "link": "https://www.oracle.com/java/technologies/javase/27all-relnotes.html"
+     }
+    },
+    {
+     "name": "25",
+     "label": "25 (LTS)",
+     "releaseDate": "2025-09-16",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2030-09-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "25.0.5.0.3",
+      "date": "2026-10-24",
+      "link": "https://www.oracle.com/java/technologies/javase/25all-relnotes.html"
+     }
+    },
+    {
+     "name": "21",
+     "label": "21 (LTS)",
+     "releaseDate": "2023-09-19",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2028-09-30",
+     "isMaintained": true,
+     "latest": {
+      "name": "21.0.13.0.3",
+      "date": "2026-10-24",
+      "link": "https://www.oracle.com/java/technologies/javase/21-0-13-0-3-relnotes.html"
+     }
+    },
+    {
+     "name": "8",
+     "label": "8 (LTS)",
+     "releaseDate": "2014-03-18",
+     "isLts": true,
+     "isEol": true,
+     "eolFrom": "2022-03-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "8u511b33",
+      "date": "2026-10-24",
+      "link": "https://www.oracle.com/java/technologies/javase/8u511b33-relnotes.html"
+     }
+    }
+   ]
+  },
+  {
+   "name": "python",
+   "label": "Python",
+   "labels": {
+    "eoas": "Active Support",
+    "discontinued": null,
+    "eol": "Security Support",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "3.15",
+     "label": "3.15",
+     "releaseDate": "2026-10-09",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2031-10-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "3.15.3",
+      "date": "2026-12-08",
+      "link": "https://www.python.org/downloads/release/python-3153/"
+     }
+    },
+    {
+     "name": "3.14",
+     "label": "3.14",
+     "releaseDate": "2025-10-07",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2030-10-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "3.14.11",
+      "date": "2026-12-08",
+      "link": "https://www.python.org/downloads/release/python-31411/"
+     }
+    },
+    {
+     "name": "3.13",
+     "label": "3.13",
+     "releaseDate": "2024-10-07",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2029-10-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "3.13.18",
+      "date": "2026-10-25",
+      "link": "https://www.python.org/downloads/release/python-31318/"
+     }
+    },
+    {
+     "name": "3.10",
+     "label": "3.10",
+     "releaseDate": "2021-10-04",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2026-10-01",
+     "isMaintained": false,
+     "latest": {
+      "name": "3.10.22",
+      "date": "2026-10-01",
+      "link": "https://www.python.org/downloads/release/python-31022/"
+     }
+    }
+   ]
+  },
+  {
+   "name": "rust",
+   "label": "Rust",
+   "labels": {
+    "eoas": null,
+    "discontinued": null,
+    "eol": "Supported",
+    "eoes": null
+   },
+   "releases": [
+    {
+     "name": "1.100",
+     "label": "1.100",
+     "releaseDate": "2026-11-12",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": null,
+     "isMaintained": true,
+     "latest": {
+      "name": "1.100.1",
+      "date": "2026-11-27",
+      "link": "https://github.com/rust-lang/rust/releases/tag/1.100.1"
+     }
+    },
+    {
+     "name": "1.99",
+     "label": "1.99",
+     "releaseDate": "2026-10-01",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2026-11-12",
+     "isMaintained": false,
+     "latest": {
+      "name": "1.99.1",
+      "date": "2026-10-15",
+      "link": "https://github.com/rust-lang/rust/releases/tag/1.99.1"
+     }
+    }
+   ]
+  },
+  {
+   "name": "ubuntu",
+   "label": "Ubuntu",
+   "labels": {
+    "eoas": "Hardware & Maintenance",
+    "discontinued": null,
+    "eol": "Maintenance & Security Support",
+    "eoes": "Expanded Security Maintenance"
+   },
+   "releases": [
+    {
+     "name": "26.10",
+     "label": "26.10 'Stonking Stingray'",
+     "releaseDate": "2026-10-15",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2027-07-15",
+     "isMaintained": true,
+     "latest": {
+      "name": "26.10",
+      "date": "2026-10-15",
+      "link": "https://wiki.ubuntu.com/StonkingStingray/ReleaseNotes/"
+     }
+    },
+    {
+     "name": "26.04",
+     "label": "26.04 'Resolute Raccoon' (LTS)",
+     "releaseDate": "2026-04-23",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2031-05-29",
+     "isMaintained": true,
+     "latest": {
+      "name": "26.04.1",
+      "date": "2026-08-27",
+      "link": "https://wiki.ubuntu.com/ResoluteRaccoon/ReleaseNotes/"
+     }
+    },
+    {
+     "name": "24.04",
+     "label": "24.04 'Noble Numbat' (LTS)",
+     "releaseDate": "2024-04-25",
+     "isLts": true,
+     "isEol": false,
+     "eolFrom": "2029-05-31",
+     "isMaintained": true,
+     "latest": {
+      "name": "24.04.5",
+      "date": "2026-09-10",
+      "link": "https://wiki.ubuntu.com/NobleNumbat/ReleaseNotes/"
+     }
+    }
+   ]
+  },
+  {
+   "name": "windows",
+   "label": "Microsoft Windows",
+   "labels": {
+    "eoas": "Active Support",
+    "discontinued": null,
+    "eol": "Security Support",
+    "eoes": "Extended Security Updates"
+   },
+   "releases": [
+    {
+     "name": "11-26h2-e",
+     "label": "11 26H2 (E)",
+     "releaseDate": "2026-09-29",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2029-10-09",
+     "isMaintained": true,
+     "latest": {
+      "name": "10.0.26300",
+      "date": null,
+      "link": "https://learn.microsoft.com/windows/release-health/windows11-release-information"
+     }
+    },
+    {
+     "name": "11-26h2-w",
+     "label": "11 26H2 (W)",
+     "releaseDate": "2026-09-29",
+     "isLts": false,
+     "isEol": false,
+     "eolFrom": "2028-10-10",
+     "isMaintained": true,
+     "latest": {
+      "name": "10.0.26300",
+      "date": null,
+      "link": "https://learn.microsoft.com/windows/release-health/windows11-release-information"
+     }
+    },
+    {
+     "name": "11-24h2-w",
+     "label": "11 24H2 (W)",
+     "releaseDate": "2024-10-01",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2026-10-13",
+     "isMaintained": false,
+     "latest": {
+      "name": "10.0.26100",
+      "date": null,
+      "link": "https://learn.microsoft.com/windows/release-health/windows11-release-information"
+     }
+    },
+    {
+     "name": "10-22h2",
+     "label": "10 22H2",
+     "releaseDate": "2022-10-18",
+     "isLts": false,
+     "isEol": true,
+     "eolFrom": "2025-10-14",
+     "isMaintained": true,
+     "latest": {
+      "name": "10.0.19045",
+      "date": null,
+      "link": "https://learn.microsoft.com/windows/release-health/release-information"
+     }
+    }
+   ]
+  }
+ ]
+}

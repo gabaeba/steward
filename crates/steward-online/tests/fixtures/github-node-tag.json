@@ -1,0 +1,12 @@
+{
+ "url": "https://api.github.com/repos/nodejs/node/releases/474905603",
+ "html_url": "https://github.com/nodejs/node/releases/tag/v24.24.0",
+ "tag_name": "v24.24.0",
+ "name": "2026-12-09, Version 24.24.0 'Krypton' (LTS), @aduh95",
+ "draft": false,
+ "prerelease": false,
+ "created_at": "2026-12-09T08:04:39Z",
+ "published_at": "2026-12-09T08:56:39Z",
+ "assets": [],
+ "body": "\n\n\nThis is a security release.\n\n### Notable Changes\n\n* (CVE-2026-143941) http2: keep FileHandle alive during in-flight reads (Paolo Insogna) – High\n* (CVE-2026-143942) tls: reset authorized when renegotiating (Tim Perry) – High\n* (CVE-2026-143943) tls: handle bracketed IPv6 server identities (Paolo Insogna) – High\n* (CVE-2026-143948) crypto: avoid prompts when parsing public PEM (Filip Skokan) – High\n* (CVE-2026-143884) http2: detect termination after GOAWAY is sent (Paolo Insogna) – Medium\n* (CVE-2026-143936) http2: retain inbound DATA memory until consumed (Paolo Insogna) – Medium\n* (CVE-2026-143937) tls: disable resumption for PSK servers with no session id context (Paolo Insogna) – Mediu"
+}

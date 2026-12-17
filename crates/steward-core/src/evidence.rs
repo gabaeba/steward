@@ -95,13 +95,17 @@ impl Evidence {
 pub enum Facts {
     /// What a registry says about a package.
     Releases(Releases),
+    /// What a source says about the release lines of a runtime or an operating system.
+    Lines(Lines),
+    /// What a project published about one release. The notes themselves are [`Evidence::text`].
+    ReleaseNotes(ReleaseNotes),
     /// Ids of the advisories that cover the subject's version. Empty means the source lists
     /// none, which is not proof that there are none.
     Advisories {
         ids: Vec<AdvisoryRef>,
     },
     Advisory(Advisory),
-    /// The source does not know the subject (HTTP 404 or 410).
+    /// The source does not know the subject: HTTP 404 or 410, or an answer without it.
     NotFound,
 }
 
@@ -111,6 +115,8 @@ pub struct Releases {
     pub latest: Option<String>,
     /// `latest` and the newest stable releases, newest first.
     pub releases: Vec<Release>,
+    /// The GitHub repository the registry's own metadata names, as `owner/name`.
+    pub repository: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -119,6 +125,52 @@ pub struct Release {
     pub published_ms: Option<i64>,
     /// Why the source advises against it: yanked, or the deprecation message.
     pub withdrawn: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Lines {
+    /// What ends with a line, in the source's words (`Security Support`, `Premier Support`).
+    /// It is not the same thing for every product.
+    pub support: Option<String>,
+    pub lines: Vec<ReleaseLine>,
+}
+
+/// Releases that get fixes together: Node.js 24, Python 3.13, Ubuntu 26.04.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReleaseLine {
+    pub name: String,
+    pub latest: Option<String>,
+    pub latest_published_ms: Option<i64>,
+    /// The newest release of the line that the source marks as a security release.
+    pub security: Option<String>,
+    /// Whether support has ended. `None`: the source does not say.
+    pub ended: Option<bool>,
+    /// The day support ends or ended, when it is known.
+    pub ends_ms: Option<i64>,
+}
+
+impl Lines {
+    /// The line a version belongs to: the longest name that is the version or its start up to
+    /// a dot, so `3.1` is not the line of `3.13.2`.
+    pub fn line_of(&self, version: &str) -> Option<&ReleaseLine> {
+        self.lines
+            .iter()
+            .filter(|l| {
+                version
+                    .strip_prefix(l.name.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+            })
+            .max_by_key(|l| l.name.len())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseNotes {
+    pub tag: String,
+    pub title: Option<String>,
+    pub published_ms: Option<i64>,
+    /// The page for people.
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,4 +190,29 @@ pub struct Advisory {
     /// Severities as the source writes them (`HIGH`, `CVSS_V3 CVSS:3.1/AV:N/...`).
     pub severity: Vec<String>,
     pub summary: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_belongs_to_the_longest_matching_line() {
+        let lines = Lines {
+            support: None,
+            lines: ["3.13", "3.1", "3", "11-26h2-w"]
+                .map(|name| ReleaseLine {
+                    name: name.into(),
+                    ..ReleaseLine::default()
+                })
+                .into(),
+        };
+        let line = |v: &str| lines.line_of(v).map(|l| l.name.as_str());
+        assert_eq!(line("3.13.2"), Some("3.13"));
+        assert_eq!(line("3.1"), Some("3.1"));
+        assert_eq!(line("3.14.0"), Some("3"), "not 3.1");
+        assert_eq!(line("11-26h2-w"), Some("11-26h2-w"));
+        assert_eq!(line("30.1"), None);
+        assert_eq!(line(""), None);
+    }
 }

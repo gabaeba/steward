@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<feed xml:base="https://community.chocolatey.org/api/v2/" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns="http://www.w3.org/2005/Atom">
+  <title type="text">Packages</title>
+  <id>https://community.chocolatey.org/api/v2/Packages</id>
+  <updated>2026-12-17T05:29:31Z</updated>
+  <link rel="self" title="Packages" href="Packages" />
+  <entry>
+    <id>https://community.chocolatey.org/api/v2/Packages(Id='7zip',Version='26.6.0')</id>
+    <title type="text">7zip</title>
+    <summary type="text">7-Zip is a file archiver with a high compression ratio.</summary>
+    <updated>2026-11-07T14:15:24Z</updated>
+    <author>
+      <name>Igor Pavlov</name>
+    </author>
+    <link rel="edit-media" title="V2FeedPackage" href="Packages(Id='7zip',Version='26.6.0')/$value" />
+    <link rel="edit" title="V2FeedPackage" href="Packages(Id='7zip',Version='26.6.0')" />
+    <category term="CCR.Website.V2FeedPackage" scheme="http://schemas.microsoft.com/ado/2007/08/dataservices/scheme" />
+    <content type="application/zip" src="https://community.chocolatey.org/api/v2/package/7zip/26.6.0" />
+    <m:properties xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
+      <d:Version>26.6.0</d:Version>
+      <d:Published m:type="Edm.DateTime">2026-11-07T12:10:14.457</d:Published>
+    </m:properties>
+  </entry>
+  <link rel="next" href="https://community.chocolatey.org/api/v2/Packages?$filter=(tolower(Id)%20eq%20'7zip')%20and%20IsLatestVersion&amp;$select=Id,Version,Published&amp;$skiptoken='8183.5605','7zip'" />
+</feed>

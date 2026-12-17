@@ -98,9 +98,14 @@ impl Transport for Https {
             last_modified: header("last-modified"),
             cache_control: header("cache-control"),
             retry_after: header("retry-after"),
+            requests_left: header("x-ratelimit-remaining"),
             location: header("location"),
             body: Vec::new(),
         };
+        // "Not modified" and redirects have nothing to read.
+        if (300..400).contains(&out.status) {
+            return Ok(out);
+        }
         // The cap counts decompressed bytes: the reader sits after the gzip decoder.
         let max = r.source.max_body();
         res.body_mut()
@@ -121,6 +126,46 @@ mod tests {
 
     use super::*;
     use crate::Source;
+
+    /// GitHub says `Content-Encoding: gzip` on an answer without a body (2026-12-17), and
+    /// unpacking nothing fails. The server is on this computer, so no TLS.
+    #[test]
+    fn not_modified_is_read_without_its_body() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut c, _) = listener.accept().unwrap();
+            let mut request = [0; 4096];
+            let n = c.read(&mut request).unwrap();
+            c.write_all(
+                b"HTTP/1.1 304 Not Modified\r\nETag: \"x\"\r\nContent-Encoding: gzip\r\n\
+                  Connection: close\r\n\r\n",
+            )
+            .unwrap();
+            String::from_utf8_lossy(&request[..n]).into_owned()
+        });
+        let client = Https {
+            agent: ureq::Agent::config_builder()
+                .http_status_as_error(false)
+                .proxy(None)
+                .build()
+                .into(),
+        };
+        let r = client
+            .send(&Request {
+                source: Source::GitHub,
+                url,
+                body: None,
+                if_none_match: Some("\"x\"".into()),
+                if_modified_since: None,
+            })
+            .unwrap();
+        assert_eq!((r.status, r.etag.as_deref()), (304, Some("\"x\"")));
+        let request = server.join().unwrap().to_lowercase();
+        assert!(request.contains("if-none-match: \"x\""), "{request}");
+        assert!(request.contains("x-github-api-version: 2022-11-28"));
+    }
 
     /// Nothing listens on the port and nothing may connect to it: the refusal comes before
     /// any connection.

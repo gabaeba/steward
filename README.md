@@ -107,11 +107,17 @@ only when you start it.
 | Source | Asked about |
 |---|---|
 | npm registry, crates.io index, PyPI, Go module proxy | newest version, its release date, yanked or deprecated releases |
-| [OSV.dev](https://osv.dev) | security advisories for npm, crates.io, PyPI and Go packages and for Ubuntu and Debian packages |
+| Chocolatey community repository | newest version and its release date; one package every 6 seconds |
+| Node.js release index, Go release list, [endoflife.date](https://endoflife.date) | newest releases of the installed runtimes (Node.js, Go, Python, Java, Rust) and how long those, .NET and the operating system are supported; whole public lists, so no name is sent |
+| [OSV.dev](https://osv.dev) | security advisories for npm, crates.io, PyPI and Go packages, for Go itself and for Ubuntu and Debian packages |
+| GitHub releases | release notes of newer versions, from repositories the registries name; at most 30 requests per check |
 
 For each package it reports a newer version, the advisories listed for the
 installed version and which of them the newer version fixes. For apt packages
-the newer version comes from the scan. It does not recommend anything yet.
+the newer version comes from the scan. Runtimes are compared within their release
+line (Node.js 24, Python 3.13), and the newest later line is named apart.
+Runtimes the distribution installed are left to its packages. It does not
+recommend anything yet.
 When a source does not answer, or none covers a package, it says "insufficient
 information". No advisory listed is not proof that there is none.
 
@@ -119,10 +125,12 @@ Package names and versions go to the source of their ecosystem, and nothing
 else does: no host name, user name or machine id. Names stay here when the
 package manager says they did not come from its public registry (linked,
 editable and local installs, `GOPRIVATE` modules, Debian packages that are not
-the distribution's). It cannot say so for every
+the distribution's, Chocolatey packages when another source is configured). It cannot say so for every
 private package, so read the dry run first and list those names in
 `check.exclude` (see [Settings](#settings)). Answers are stored in the
-database and reused for an hour. [docs/SECURITY.md](docs/SECURITY.md) has the
+database and reused for an hour, or a day for Chocolatey, endoflife.date and
+GitHub. A repository has to be in the printed list before it is asked, so most
+release notes arrive with the second check. [docs/SECURITY.md](docs/SECURITY.md) has the
 full rules.
 
 ## Desktop window
@@ -217,7 +225,8 @@ with an error naming the file. Fields steward does not know are ignored.
   the CLI, which never asks, skips it and says to pass `--allow-start`.
 - `history.scans_per_environment`: scans kept per environment, 2 to 1000.
 - `check.disabled_sources`: sources `steward check` never contacts: `npm`,
-  `crates.io`, `pypi`, `go-proxy`, `osv`.
+  `crates.io`, `pypi`, `go-proxy`, `chocolatey`, `nodejs`, `go-releases`,
+  `endoflife`, `osv`, `github`.
 - `check.exclude`: package names it never sends, each an exact name or a
   prefix ending in `*`, such as `@your-company/*`.
 - `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and

@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use quick_xml::{Reader, events::Event};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,7 +12,7 @@ use steward_core::text::{clean, clean_lines, parse_utc};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{OsInfo, ecosystem};
 
-use crate::Source;
+use crate::{Source, github};
 
 /// Longest free text kept per document (docs/SECURITY.md).
 pub const MAX_TEXT: usize = 64 << 10;
@@ -22,13 +23,13 @@ const MAX_RELEASES: usize = 100;
 
 pub const OSV_BATCH: &str = "https://api.osv.dev/v1/querybatch";
 
-fn line(s: &str) -> String {
+pub(crate) fn line(s: &str) -> String {
     let mut s = clean(s);
     s.truncate(s.floor_char_boundary(MAX_LINE));
     s
 }
 
-fn json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
+pub(crate) fn json<T: DeserializeOwned>(body: &[u8]) -> Result<T, String> {
     // serde quotes the value it did not expect, which can be most of the answer.
     serde_json::from_slice(body).map_err(|e| line(&format!("unrecognized answer: {e}")))
 }
@@ -85,26 +86,48 @@ pub fn package_url(source: Source, name: &str) -> Option<String> {
                 .collect();
             valid.then(|| format!("{escaped}/@latest"))?
         }
-        Source::Osv => return None,
+        // OData: the name is a string inside a filter, so a quote in it must never get here.
+        // `FindPackagesById()` cannot be narrowed to the latest version (2026-12-17).
+        Source::Chocolatey => chars(name, "-_.").then(|| {
+            format!(
+                "api/v2/Packages()?$filter=(tolower(Id)%20eq%20'{}')%20and%20IsLatestVersion\
+                 &$select=Id,Version,Published",
+                name.to_ascii_lowercase()
+            )
+        })?,
+        Source::NodeJs | Source::GoReleases | Source::EndOfLife | Source::Osv | Source::GitHub => {
+            return None;
+        }
     };
     Some(format!("https://{}/{path}", source.host()))
 }
 
 /// What a registry answered about a package.
-pub fn releases(source: Source, body: &[u8]) -> Result<Facts, String> {
-    let (scheme, latest, all) = match source {
+pub fn releases(source: Source, package: &str, body: &[u8]) -> Result<Facts, String> {
+    let found = match source {
         Source::Npm => npm(body)?,
         Source::CratesIo => crates_io(body)?,
         Source::PyPi => pypi(body)?,
         Source::GoProxy => go(body)?,
-        Source::Osv => return Err("not a registry".into()),
+        Source::Chocolatey => match chocolatey(package, body)? {
+            Some(found) => found,
+            None => return Ok(Facts::NotFound),
+        },
+        _ => return Err("not a registry".into()),
     };
-    Ok(Facts::Releases(newest(scheme, latest, all)))
+    Ok(Facts::Releases(newest(found)))
 }
 
 /// Keeps the latest release and the newest stable ones, newest first. Versions the scheme
 /// cannot read are dropped: they could never be compared with an installed one.
-fn newest(scheme: Scheme, latest: Option<String>, all: Vec<Release>) -> Releases {
+fn newest(
+    Found {
+        scheme,
+        latest,
+        all,
+        repository,
+    }: Found,
+) -> Releases {
     let mut kept: Vec<Release> = all
         .into_iter()
         .filter(|r| match is_prerelease(scheme, &r.version) {
@@ -123,10 +146,16 @@ fn newest(scheme: Scheme, latest: Option<String>, all: Vec<Release>) -> Releases
     Releases {
         latest,
         releases: kept,
+        repository,
     }
 }
 
-type Found = (Scheme, Option<String>, Vec<Release>);
+struct Found {
+    scheme: Scheme,
+    latest: Option<String>,
+    all: Vec<Release>,
+    repository: Option<String>,
+}
 
 #[derive(Deserialize)]
 struct NpmVersion {
@@ -143,6 +172,8 @@ struct NpmDocument {
     /// Version → time, plus `created`, `modified` and, for a removed package, an object.
     #[serde(default)]
     time: BTreeMap<String, Value>,
+    /// Text, or an object with a `url`.
+    repository: Option<Value>,
     /// Required, so an error document is not read as a package without versions.
     #[serde(rename = "name")]
     _name: String,
@@ -166,8 +197,17 @@ fn npm(body: &[u8]) -> Result<Found, String> {
                 .map(line),
         })
         .collect();
-    let latest = d.dist_tags.get("latest").map(|v| line(v));
-    Ok((Scheme::Semver, latest, all))
+    let repository = d
+        .repository
+        .as_ref()
+        .and_then(|r| r.as_str().or_else(|| r.get("url")?.as_str()))
+        .and_then(github::repository);
+    Ok(Found {
+        scheme: Scheme::Semver,
+        latest: d.dist_tags.get("latest").map(|v| line(v)),
+        all,
+        repository,
+    })
 }
 
 #[derive(Deserialize)]
@@ -203,7 +243,13 @@ fn crates_io(body: &[u8]) -> Result<Found, String> {
             .map(|r| r.version.clone())
     };
     let latest = best(true).or_else(|| best(false));
-    Ok((Scheme::Semver, latest, all))
+    Ok(Found {
+        scheme: Scheme::Semver,
+        latest,
+        all,
+        // The index does not name one.
+        repository: None,
+    })
 }
 
 #[derive(Deserialize)]
@@ -217,6 +263,8 @@ struct PypiFile {
 #[derive(Deserialize)]
 struct PypiInfo {
     version: String,
+    project_urls: Option<BTreeMap<String, Option<String>>>,
+    home_page: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -249,7 +297,35 @@ fn pypi(body: &[u8]) -> Result<Found, String> {
             }),
         })
         .collect();
-    Ok((Scheme::Pep440, Some(line(&p.info.version)), all))
+    // Labels for a project's source code, then for its home page:
+    // https://packaging.python.org/specifications/well-known-project-urls/
+    const LABELS: [&str; 6] = [
+        "source",
+        "repository",
+        "sourcecode",
+        "github",
+        "code",
+        "homepage",
+    ];
+    let urls = p.info.project_urls.unwrap_or_default();
+    let labelled = |wanted: &str| {
+        urls.iter().find_map(|(label, url)| {
+            let plain = |c: &char| c.is_alphanumeric();
+            let label: String = label.to_lowercase().chars().filter(plain).collect();
+            (label == wanted).then_some(url.as_deref()?)
+        })
+    };
+    let repository = LABELS
+        .into_iter()
+        .filter_map(labelled)
+        .chain(p.info.home_page.as_deref())
+        .find_map(github::repository);
+    Ok(Found {
+        scheme: Scheme::Pep440,
+        latest: Some(line(&p.info.version)),
+        all,
+        repository,
+    })
 }
 
 #[derive(Deserialize)]
@@ -268,7 +344,71 @@ fn go(body: &[u8]) -> Result<Found, String> {
         published_ms: l.time.as_deref().and_then(parse_utc),
         withdrawn: None,
     }];
-    Ok((Scheme::Go, Some(version), all))
+    Ok(Found {
+        scheme: Scheme::Go,
+        latest: Some(version),
+        all,
+        // The module path says it: see `github::repository_of_module`.
+        repository: None,
+    })
+}
+
+/// The Atom feed of a `Packages()` query for one package's latest version: one entry, or none
+/// when the repository does not have the package. Links in it are never followed.
+fn chocolatey(package: &str, body: &[u8]) -> Result<Option<Found>, String> {
+    let odd = |what: &str| format!("unrecognized answer: {what}");
+    let text = std::str::from_utf8(body).map_err(|e| odd(&e.to_string()))?;
+    let mut reader = Reader::from_str(text);
+    let (mut entries, mut complete) = (0, false);
+    let (mut name, mut version, mut published) = (String::new(), String::new(), String::new());
+    // Open elements, outermost first.
+    let mut open: Vec<String> = Vec::new();
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.local_name().as_ref().to_string();
+                if open.is_empty() && name != "feed" {
+                    return Err(odd("not a feed"));
+                }
+                entries += usize::from(open.len() == 1 && name == "entry");
+                open.push(name);
+            }
+            Ok(Event::End(_)) => {
+                open.pop();
+                complete = open.is_empty();
+            }
+            Ok(Event::Text(t)) => match open.join("/").as_str() {
+                "feed/entry/title" => name.push_str(&t),
+                "feed/entry/properties/Version" => version.push_str(&t),
+                "feed/entry/properties/Published" => published.push_str(&t),
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Ok(_) => {}
+            Err(e) => return Err(line(&odd(&e.to_string()))),
+        }
+    }
+    match entries {
+        _ if !complete => return Err(odd("cut off")),
+        0 => return Ok(None),
+        1 if !version.trim().is_empty() => {}
+        _ => return Err(odd("not one version of one package")),
+    }
+    if !name.trim().eq_ignore_ascii_case(package) {
+        return Err(odd("about another package"));
+    }
+    let version = line(version.trim());
+    Ok(Some(Found {
+        scheme: Scheme::Dotted,
+        latest: Some(version.clone()),
+        all: vec![Release {
+            version,
+            // UTC without saying so. The year 1900 marks an unlisted package.
+            published_ms: parse_utc(&format!("{}Z", published.trim())).filter(|ms| *ms > 0),
+            withdrawn: None,
+        }],
+        repository: None,
+    }))
 }
 
 // ---------------------------------------------------------------- OSV
@@ -479,7 +619,7 @@ mod tests {
     }
 
     fn read(source: Source, name: &str) -> Releases {
-        match releases(source, &fixture(name)).unwrap() {
+        match releases(source, "7zip", &fixture(name)).unwrap() {
             Facts::Releases(r) => r,
             other => panic!("{other:?}"),
         }
@@ -525,7 +665,19 @@ mod tests {
             (GoProxy, "mytool", None),
             (GoProxy, "example.com/../x", None),
             (GoProxy, "example.com//x", None),
+            (
+                Chocolatey,
+                "KB2919355",
+                Some(
+                    "https://community.chocolatey.org/api/v2/Packages()?$filter=(tolower(Id)%20eq%20'kb2919355')%20and%20IsLatestVersion&$select=Id,Version,Published",
+                ),
+            ),
+            (Chocolatey, "x' or 1 eq 1 or Id eq 'y", None),
+            (Chocolatey, "x'", None),
+            (NodeJs, "x", None),
+            (EndOfLife, "x", None),
             (Osv, "x", None),
+            (GitHub, "x", None),
         ] {
             assert_eq!(package_url(source, name).as_deref(), want, "{name}");
         }
@@ -549,6 +701,7 @@ mod tests {
             parse_utc("2026-12-15T22:19:09.151Z")
         );
         assert!(r.releases.iter().all(|x| x.withdrawn.is_none()));
+        assert_eq!(r.repository.as_deref(), Some("openai/codex"));
         let r = read(Source::Npm, "npm-left-pad.json");
         assert_eq!(
             release(&r, "1.3.0").withdrawn.as_deref(),
@@ -558,11 +711,11 @@ mod tests {
         // A removed package keeps its name and an `unpublished` object.
         let gone = br#"{"name":"x","time":{"created":"2020-01-01T00:00:00Z","unpublished":{"versions":["1.0.0"]}}}"#;
         assert_eq!(
-            releases(Source::Npm, gone).unwrap(),
+            releases(Source::Npm, "x", gone).unwrap(),
             Facts::Releases(Releases::default())
         );
         let flag = br#"{"name":"x","dist-tags":{"latest":"1.0.0-rc.1"},"versions":{"1.0.0-rc.1":{"deprecated":false},"oops":{}}}"#;
-        let Facts::Releases(r) = releases(Source::Npm, flag).unwrap() else {
+        let Facts::Releases(r) = releases(Source::Npm, "x", flag).unwrap() else {
             panic!("not releases")
         };
         assert_eq!(versions(&r), ["1.0.0-rc.1"], "a pre-release tagged latest");
@@ -585,7 +738,7 @@ mod tests {
             let keep: Vec<&str> = s.lines().filter(|l| !l.contains("1.0.230")).collect();
             keep.join("\n").into()
         };
-        let Facts::Releases(r) = releases(Source::CratesIo, &cut).unwrap() else {
+        let Facts::Releases(r) = releases(Source::CratesIo, "serde", &cut).unwrap() else {
             panic!("not releases")
         };
         assert_eq!(r.latest.as_deref(), Some("1.0.228"));
@@ -604,6 +757,79 @@ mod tests {
             parse_utc("2023-05-22T15:12:42.313790Z"),
             "the first file's time"
         );
+        assert_eq!(r.repository.as_deref(), Some("psf/requests"));
+
+        // The source label wins over the home page; other links are not the project's code.
+        let repository = |info: &str| {
+            let doc = format!(r#"{{"info":{{"version":"1.0",{info}}},"releases":{{}}}}"#);
+            match releases(Source::PyPi, "x", doc.as_bytes()).unwrap() {
+                Facts::Releases(r) => r.repository,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(
+            repository(
+                r#""project_urls":{"Homepage":"https://github.com/a/site","Source Code":"https://github.com/a/code"}"#
+            )
+            .as_deref(),
+            Some("a/code")
+        );
+        assert_eq!(
+            repository(
+                r#""project_urls":{"Funding":"https://github.com/sponsors/a","Docs":"https://github.com/a/docs"},"home_page":"https://github.com/a/home""#
+            )
+            .as_deref(),
+            Some("a/home")
+        );
+        assert_eq!(repository(r#""project_urls":null,"home_page":null"#), None);
+    }
+
+    #[test]
+    fn reads_chocolatey_feeds() {
+        let r = read(Source::Chocolatey, "choco-7zip.xml");
+        assert_eq!(r.latest.as_deref(), Some("26.6.0"));
+        assert_eq!(
+            release(&r, "26.6.0").published_ms,
+            parse_utc("2026-11-07T12:10:14.457Z")
+        );
+        let none = fixture("choco-none.xml");
+        assert_eq!(
+            releases(Source::Chocolatey, "7zip", &none).unwrap(),
+            Facts::NotFound,
+            "an empty feed, not an up-to-date package"
+        );
+
+        let feed = String::from_utf8(fixture("choco-7zip.xml")).unwrap();
+        let unlisted = feed.replace("2026-11-07T12:10:14.457", "1900-01-01T00:00:00");
+        let Facts::Releases(r) = releases(Source::Chocolatey, "7Zip", unlisted.as_bytes()).unwrap()
+        else {
+            panic!("not releases")
+        };
+        assert_eq!(r.releases[0].published_ms, None);
+        let (start, end) = (
+            feed.find("<entry>").unwrap(),
+            feed.find("</entry>").unwrap(),
+        );
+        let entry = &feed[start..end + "</entry>".len()];
+        for (what, bad) in [
+            ("cut off", feed[..end].to_string()),
+            ("another package", feed.replace(">7zip<", ">other<")),
+            ("two packages", feed.replace(entry, &entry.repeat(2))),
+            (
+                "no version",
+                feed.replace("26.6.0</d:Version>", "</d:Version>"),
+            ),
+            (
+                "a page instead of a feed",
+                "<html><entry><properties><Version>1.0</Version></properties></entry></html>"
+                    .into(),
+            ),
+        ] {
+            assert!(
+                releases(Source::Chocolatey, "7zip", bad.as_bytes()).is_err(),
+                "{what}"
+            );
+        }
     }
 
     #[test]
@@ -618,7 +844,13 @@ mod tests {
 
     #[test]
     fn rejects_answers_of_another_shape() {
-        for source in [Source::Npm, Source::CratesIo, Source::PyPi, Source::GoProxy] {
+        for source in [
+            Source::Npm,
+            Source::CratesIo,
+            Source::PyPi,
+            Source::GoProxy,
+            Source::Chocolatey,
+        ] {
             for bad in [
                 "",
                 "<html>captive portal</html>",
@@ -627,13 +859,13 @@ mod tests {
                 "{\"name\":",
             ] {
                 assert!(
-                    releases(source, bad.as_bytes()).is_err(),
+                    releases(source, "x", bad.as_bytes()).is_err(),
                     "{source:?}: {bad}"
                 );
             }
         }
         let huge = format!(r#"{{"name":"x","versions":"{}"}}"#, "y".repeat(1 << 20));
-        let e = releases(Source::Npm, huge.as_bytes()).unwrap_err();
+        let e = releases(Source::Npm, "x", huge.as_bytes()).unwrap_err();
         assert!(e.len() <= MAX_LINE, "an error does not carry the answer");
         assert!(osv_advisory(b"{}").is_err());
         assert!(osv_batch(b"{}", 1).is_err());
@@ -647,7 +879,7 @@ mod tests {
             r#"{{"name":"x","dist-tags":{{"latest":"1.2.0"}},"versions":{{{}}}}}"#,
             versions.join(",")
         );
-        let Facts::Releases(r) = releases(Source::Npm, doc.as_bytes()).unwrap() else {
+        let Facts::Releases(r) = releases(Source::Npm, "x", doc.as_bytes()).unwrap() else {
             panic!("not releases")
         };
         assert_eq!(r.releases.len(), MAX_RELEASES + 1);

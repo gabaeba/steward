@@ -1,11 +1,10 @@
-//! Polite requests to one source: one at a time, at most one per second, few retries, and a
-//! full stop when the source refuses or cannot be reached (docs/SECURITY.md).
+//! Polite requests to one source: one at a time, at the source's pace, few retries, and a full
+//! stop when the source refuses, cannot be reached or had its share (docs/SECURITY.md).
 
 use std::time::Duration;
 
 use crate::{Request, Response, Source, Transport, TransportError};
 
-const INTERVAL_MS: i64 = 1000;
 const RETRIES: u32 = 2;
 const REDIRECTS: u32 = 3;
 /// A server that asks for a longer pause than this is left alone for the rest of the check.
@@ -20,6 +19,8 @@ pub struct Session<'t, T> {
     last_start_ms: Option<i64>,
     /// Why the source gets no more requests in this check.
     stopped: Option<String>,
+    /// The last question ended in a server error.
+    failed_last: bool,
     pub requests: u32,
     /// Answers that confirmed a stored one (HTTP 304).
     pub not_modified: u32,
@@ -34,10 +35,17 @@ impl<'t, T: Transport> Session<'t, T> {
             source,
             last_start_ms: None,
             stopped: None,
+            failed_last: false,
             requests: 0,
             not_modified: 0,
             bytes: 0,
         }
+    }
+
+    /// Keeps the pace with the last answer of an earlier check.
+    pub fn after(mut self, last_ms: Option<i64>) -> Self {
+        self.last_start_ms = last_ms;
+        self
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -69,6 +77,13 @@ impl<'t, T: Transport> Session<'t, T> {
             if let Some(why) = &self.stopped {
                 return Err(why.clone());
             }
+            if self.requests >= self.source.max_requests() {
+                return Err(format!(
+                    "left for the next check: {} requests to {} per check",
+                    self.source.max_requests(),
+                    self.source.host()
+                ));
+            }
             self.pace();
             self.requests += 1;
             let (problem, pause) = match self.transport.send(&request) {
@@ -76,11 +91,17 @@ impl<'t, T: Transport> Session<'t, T> {
                     self.bytes += r.body.len() as u64;
                     tracing::debug!(url = request.url, status = r.status, "answer");
                     match r.status {
-                        200 | 404 | 410 => return Ok(r),
+                        200 | 404 | 410 => {
+                            self.failed_last = false;
+                            return Ok(r);
+                        }
                         304 => {
+                            self.failed_last = false;
                             self.not_modified += 1;
                             return Ok(r);
                         }
+                        // A repository GitHub blocks: the others can still be asked.
+                        403 if has_requests_left(&r) => return Err("refused (HTTP 403)".into()),
                         301 | 302 | 307 | 308 => {
                             redirects += 1;
                             let to = r.location.as_deref();
@@ -103,6 +124,14 @@ impl<'t, T: Transport> Session<'t, T> {
             };
             let pause = pause.unwrap_or(Duration::from_secs(1 << (2 * retries)));
             if retries == RETRIES || pause > LONGEST_PAUSE {
+                // GitHub can fail on one repository only. Two in a row mean GitHub itself.
+                let one_repository = self.source == Source::GitHub
+                    && problem.starts_with("HTTP")
+                    && pause <= LONGEST_PAUSE;
+                if one_repository && !self.failed_last {
+                    self.failed_last = true;
+                    return Err(problem);
+                }
                 return Err(self.stop(problem));
             }
             retries += 1;
@@ -127,9 +156,10 @@ impl<'t, T: Transport> Session<'t, T> {
 
     fn pace(&mut self) {
         let now = self.transport.now_ms();
+        let interval = self.source.interval().as_millis() as i64;
         if let Some(last) = self.last_start_ms {
             // A clock set back must not turn into a long sleep.
-            let left = (last + INTERVAL_MS - now).clamp(0, INTERVAL_MS);
+            let left = (last + interval - now).clamp(0, interval);
             if left > 0 {
                 self.transport.wait(Duration::from_millis(left as u64));
             }
@@ -157,6 +187,14 @@ impl<'t, T: Transport> Session<'t, T> {
             .filter(|rest| rest.starts_with('/'))
             .map(|_| location.to_string())
     }
+}
+
+/// Whether a refusal is about the address asked: GitHub says in every answer how many requests
+/// are left, and asks for a pause when it wants one
+/// (<https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api>).
+fn has_requests_left(r: &Response) -> bool {
+    let left = r.requests_left.as_deref().and_then(|n| n.parse().ok());
+    r.retry_after.is_none() && left.is_some_and(|n: u32| n > 0)
 }
 
 /// `Retry-After` in seconds. A date or anything unreadable counts as a long pause: the server
@@ -236,6 +274,33 @@ mod tests {
         }
         assert_eq!(t.times(), [0, 1000, 2000]);
         assert_eq!((s.requests, s.not_modified), (3, 1));
+
+        // Chocolatey: ten per minute.
+        let t = Script::new((0..11).map(|_| Ok(status(200))));
+        let mut s = Session::new(&t, Source::Chocolatey);
+        for _ in 0..11 {
+            s.fetch(URL, None, None, None).unwrap();
+        }
+        assert_eq!(t.times().last(), Some(&60_000));
+        // Also right after another check, and not for ever when the clock was set back.
+        for (last, wait) in [(999_000, 5_000), (900_000, 0), (99_000_000, 6_000)] {
+            let t = Script::new([Ok(status(200))]);
+            let mut s = Session::new(&t, Source::Chocolatey).after(Some(last));
+            s.fetch(URL, None, None, None).unwrap();
+            assert_eq!(t.times(), [wait]);
+        }
+    }
+
+    #[test]
+    fn github_gets_at_most_thirty_requests_with_their_retries() {
+        let t = Script::new((0..40).map(|n| if n < 2 { offline() } else { Ok(status(200)) }));
+        let mut s = Session::new(&t, Source::GitHub);
+        let answered = (0..40)
+            .filter(|_| s.fetch(URL, None, None, None).is_ok())
+            .count();
+        assert_eq!((t.times().len(), answered), (30, 28));
+        let e = s.fetch(URL, None, None, None).unwrap_err();
+        assert!(e.starts_with("left for the next check"), "{e}");
     }
 
     #[test]
@@ -262,6 +327,43 @@ mod tests {
         let mut s = Session::new(&t, Source::Osv);
         assert!(s.fetch(URL, None, None, None).is_err());
         assert!(s.fetch(URL, None, None, None).is_ok());
+    }
+
+    #[test]
+    fn one_repository_github_refuses_does_not_stop_the_others() {
+        let refused = |left: &str, after: Option<&str>| {
+            Ok(Response {
+                requests_left: Some(left.into()),
+                retry_after: after.map(str::to_string),
+                ..status(403)
+            })
+        };
+        let t = Script::new([refused("41", None), Ok(status(200))]);
+        let mut s = Session::new(&t, Source::GitHub);
+        assert!(s.fetch(URL, None, None, None).is_err());
+        assert!(s.fetch(URL, None, None, None).is_ok());
+        // No requests left, or a pause asked for: the limit, not the repository.
+        for limit in [refused("0", None), refused("41", Some("60"))] {
+            let t = Script::new([limit]);
+            let mut s = Session::new(&t, Source::GitHub);
+            assert!(s.fetch(URL, None, None, None).is_err());
+            assert!(s.stopped().is_some());
+        }
+
+        // Server errors: one repository may have them, two in a row are GitHub's.
+        let broken = || (0..3).map(|_| Ok(status(502)));
+        let t = Script::new(
+            broken()
+                .chain([Ok(status(200))])
+                .chain(broken())
+                .chain(broken()),
+        );
+        let mut s = Session::new(&t, Source::GitHub);
+        let answered: Vec<bool> = (0..4)
+            .map(|_| s.fetch(URL, None, None, None).is_ok())
+            .collect();
+        assert_eq!(answered, [false, true, false, false]);
+        assert!(s.stopped().is_some());
     }
 
     #[test]

@@ -61,29 +61,53 @@ does.
 with `--env` (default: the one steward runs in). It runs no discovery.
 
 1. `plan` turns components into questions and contacts nothing. Each component
-   gets a registry from its `ecosystem` (npm, crates.io, PyPI, Go) or, for
+   gets a registry from its `ecosystem` (npm, crates.io, PyPI, Go, Chocolatey) or, for
    dpkg packages, the candidate the scan recorded, and an OSV ecosystem
    (`npm`, `crates.io`, `PyPI`, `Go`, `Ubuntu:26.04:LTS`, `Debian:13`; a
    derivative distribution has none, decided by `ID` in os-release).
+   Runtimes and the operating system get a product instead
+   (`steward_app::products`, below).
    Components left out are listed with the reason, also those whose installed
    version steward cannot read. The plan holds one
    `Disclosure` per host: every package name and version that would be sent,
    which of them have a fresh answer, and whether the host is contacted at
    all. An OSV name counts as fresh only when its registry is not asked either,
-   because the registry can name a version OSV is then asked about.
-2. `run` obeys the plan. Registries are asked first, one thread per host; only
+   because the registry can name a version OSV is then asked about. For a source
+   that is one whole document the disclosure holds its address and the products it
+   is read for. For GitHub it holds the repositories known from stored answers.
+2. `run` obeys the plan. Registries and documents are asked first, one thread per host; only
    the main thread writes to the store, and it stores each answer as it
    arrives, so an interrupted check keeps what it has. Then OSV is asked in
    batches of 100 for the installed and the newer version of each package,
-   following every page. Last, up to 40 advisory records are read
-   (`DECISIONS.md`, ADR-021).
+   following every page, and up to 40 advisory records are read
+   (`DECISIONS.md`, ADR-021). Last, GitHub is asked for the release notes of newer
+   versions, only from repositories in the list.
 3. Each component gets an `ItemReport`: newer version and release date,
    advisories on the installed version, those the newer version fixes, what is
    missing, and the ids of the evidence rows used. A non-empty `missing` means
-   "insufficient information".
+   "insufficient information". Runtimes also get the newest later release line, a
+   newer security release of their line, and how long the line is supported;
+   release notes are a link and an evidence row.
+
+| Installed | endoflife.date product | Newer versions from |
+|---|---|---|
+| `node` | `nodejs` | Node.js release index |
+| `go`, and Go's own programs in `GOBIN` (package path `cmd/...`) | `go` | Go release list, then endoflife.date |
+| `python`, `python3`, except PyPy and GraalPy | `python` | endoflife.date |
+| `rustc`, rustup toolchains | `rust` | endoflife.date |
+| `java`, by the vendor in `java -version` | `oracle-jdk`, `eclipse-temurin`, `microsoft-build-of-openjdk`; `amazon-corretto` and `azul-zulu` for support dates only | endoflife.date |
+| `dotnet` | `dotnet`, support dates only | none |
+| Windows 10 and 11 | `windows`, by release and edition (`11-26h2-w` for Home and Pro, `-e` for Enterprise and Education; none for LTSC, IoT and Server) | none |
+| macOS | `macos` | endoflife.date |
+| Linux, by `ID` in os-release | `ubuntu`, `debian`, `fedora`, `linuxmint`, `rhel`, `almalinux`, `rocky-linux`, `alpine-linux`, `opensuse` | none |
+
+A release line is the longest listed name that is the version or its start up to
+a dot. Runtimes found in the system's own directories (hint `system-package`) are
+left out.
 
 `steward_online::fetch::Session` is one source during one check: at most one
-request per second, two retries, `Retry-After`, redirects within the host, and
+request per second (Chocolatey: one every 6 seconds), also after the last answer
+of an earlier check, at most 30 to GitHub, two retries, `Retry-After`, redirects within the host, and
 a full stop on 403, 429 or when the source stays unreachable. Everything
 outside goes through `trait Transport` (one request in, one answer out, and
 the clock), which tests replace with recorded answers.
@@ -94,9 +118,16 @@ the clock), which tests replace with recorded answers.
 | crates.io index | `GET index.crates.io/<prefix>/<name>` | `vers`, `pubtime`, `yanked`; latest is the highest version not yanked, stable if possible |
 | PyPI | `GET pypi.org/pypi/<name>/json` | `info.version`, first `upload_time_iso_8601` per release, `yanked` with its reason |
 | Go module proxy | `GET proxy.golang.org/<module>/@latest` | `Version`, `Time` |
+| Chocolatey | `GET community.chocolatey.org/api/v2/Packages()?$filter=(tolower(Id) eq '<name>') and IsLatestVersion&$select=Id,Version,Published` | `Version`, `Published` (Atom feed; an empty one means no such package) |
+| Node.js index | `GET nodejs.org/dist/index.json` | per major version the newest release, its date, and the newest one flagged `security` |
+| Go list | `GET go.dev/dl/?mode=json` | the newest stable release of each supported line; no dates |
+| endoflife.date | `GET endoflife.date/api/v1/products/full` | per product `labels.eol`; per line `name`, `isEol`, `eolFrom`, `latest` |
+| GitHub | `GET api.github.com/repos/<owner>/<name>/releases?per_page=15`; for Node.js `/releases/tags/v<version>` | `tag_name`, `name`, `published_at`, `html_url`, `body` as text |
 | OSV.dev | `POST api.osv.dev/v1/querybatch`, `GET /v1/vulns/<id>` | advisory ids and `modified`; aliases, severity, summary, dates, `withdrawn`, details as text |
 
-Of a registry's releases the latest and the 100 newest stable ones are kept.
+Of a registry's releases the latest and the 100 newest stable ones are kept, and
+the GitHub repository it names (npm `repository`; PyPI `project_urls` labelled as
+source code or home page).
 
 ## Settings (`steward_app::settings`)
 
@@ -453,6 +484,7 @@ only.
 | 3 | `components` gains `candidate_version`, `candidate_origin` and `candidate_as_of`. No backfill; a component has a candidate only when `candidate_version` is set. |
 | 4 | New table `expected_findings (environment_id, finding_id, items, created_at)`, primary key `(environment_id, finding_id)`, deleted with its environment. `items` is the finding's items, sorted, as a JSON array. |
 | 5 | New table `evidence`: one row per question (`url`, `ecosystem`, `package`, `version`, unique together) with `source`, `kind`, `facts` (JSON), `text`, `http_status`, `content_sha256`, `etag`, `last_modified`, `retrieved_at` and `expires_at`. Not tied to an environment: it says nothing about where a package is installed. `scans` gains `origins_known`: 0 for scans made before private packages lost their public ecosystem, which `steward check` refuses. |
+| 6 | Empties `evidence`: registry answers now also hold the project's repository, and a 304 would have kept stored ones without it. |
 
 ## Environments
 

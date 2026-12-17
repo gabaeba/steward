@@ -132,7 +132,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 5);
+    assert_eq!(export["schema_version"], 6);
     assert_eq!(export["evidence"], Value::Array(Vec::new()));
     let own_export = export["environments"]
         .as_array()

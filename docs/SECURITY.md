@@ -60,9 +60,10 @@ nothing it does not have to, and keep what it learns local.
 ## Network access (Phase 2)
 
 Status: approved by the owner with the Phase 2 plan on 2026-12-16 (ADR-019,
-ADR-022), built in M5. The sources so far are the npm registry, the crates.io
-sparse index, PyPI, the Go module proxy and OSV.dev; the second part of M5 adds
-the rest of ADR-022's list.
+ADR-022), built in M5. The sources are the npm registry, the crates.io sparse
+index, PyPI, the Go module proxy, Chocolatey's community repository, the
+Node.js release index, the Go release list, endoflife.date, OSV.dev and GitHub
+releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
 
 ### When steward goes online
 
@@ -94,14 +95,26 @@ the rest of ADR-022's list.
   databases (4 MB to 956 MB per ecosystem) on 2026-12-16.
 - OSV.dev also gets the newer version a registry or apt named, to see which
   advisories an update fixes, and the ids of advisory records steward reads.
+  For an installed Go it gets Go's version.
+- nodejs.org, go.dev and endoflife.date get no name and no version: each is one
+  public document, the same for everybody, at a constant address. The dry run
+  says so and names the installed products it is read for. That a computer asks
+  nodejs.org at all still suggests it has Node.js.
+- api.github.com gets names of repositories, to read the release notes of newer
+  versions. A repository comes only from the registry's own metadata, from a
+  `github.com/...` module path, or is Node.js's own; steward never guesses one.
+  The list names each repository, so one that a registry names for the first time
+  during a check is not asked until the next check, whose list has it.
 - Names that stay here: packages the manager says did not come from its public
   registry (linked npm packages, every pnpm package pnpm does not say is from
   the registry, editable pip installs, cargo, uv and
   pipx installs from a path or URL, pipx installs with another index, Go
   binaries built from a local checkout and modules matching `GOPRIVATE` or
   `GONOPROXY`), Debian packages whose installed version is not from the
-  distribution's own archive, and every name matching `check.exclude` in the
-  settings. A scan stored before steward knew the difference (schema v5) is
+  distribution's own archive, every Chocolatey package when any source besides
+  the community repository is configured, even a disabled one (`origins.choco`:
+  Chocolatey does not record where a package came from), and every name matching
+  `check.exclude` in the settings. A scan stored before steward knew the difference (schema v5) is
   refused until the next scan. What a manager does not say, steward cannot
   know: see "Known limitations".
 - The Go module proxy is asked with `Disable-Module-Fetch: true`. Without it
@@ -136,16 +149,27 @@ the rest of ADR-022's list.
   with its `ETag` and `Last-Modified` (never the response itself), and
   revalidated with `If-None-Match` and `If-Modified-Since`. A stored answer
   is reused until the later of the server's `max-age` (at most 24 h) and
-  steward's TTL of 1 h; `--refresh` asks at once. OSV's batch queries are POST
-  requests without validators, so they are asked again after the TTL.
+  steward's TTL: 1 h, or 24 h for endoflife.date, Chocolatey and GitHub, whose
+  answers change slowly or whose requests are scarce. `--refresh` asks at once.
+  OSV's batch queries are POST requests without validators, so they are asked
+  again after the TTL. Go's module proxy and release list send no validators
+  either.
+- A document that describes several products is confirmed with `If-None-Match`
+  only when the answers for all of them are stored; otherwise "not modified"
+  would hide a runtime installed since.
 - One request at a time per host, at most 1 per second by default. Tighter
   per-source budgets where the source asks for them: GitHub's anonymous
-  limit is 60 requests per hour per IP, so a check spends at most 30;
-  Chocolatey's community feed gets at most 10 per minute.
+  limit is 60 requests per hour per IP, so a check spends at most 30, retries
+  included; Chocolatey's community feed gets at most 10 per minute.
 - `Retry-After` is honoured: up to 30 s by waiting, longer by leaving the
   source alone for the rest of the check. So does a 403 or 429, and a source
-  that still fails after 2 retries with growing pauses. A refusal is not
-  remembered for the next check.
+  that still fails after 2 retries with growing pauses. The exception is
+  GitHub: a 403 while its own header says requests are left, and one question
+  that ends in a server error, concern that repository only; two server errors
+  in a row stop it. A refusal is not remembered for the next check.
+- The pace also holds between two checks, counted from the last stored answer.
+  Requests that failed leave no trace, so checks repeated by hand while a source
+  is down can exceed it.
 - A check reads at most 40 advisory records; the next one reads the rest.
 - Answers not asked for again within 90 days after they expired are deleted.
   `steward data delete --yes` removes them with everything else, and
@@ -194,8 +218,13 @@ and cannot change a classification or start an action.
   send its name unless `check.exclude` lists it: npm packages installed from a
   tarball or a private registry, pip packages installed from a file, a URL or
   another index, uv tools and pipx applications when the other index is set in
-  a configuration file, and a local `.deb` with the name of a distribution
-  package. Read `steward check --dry-run` before the first check.
+  a configuration file, a local `.deb` with the name of a distribution
+  package, and a Chocolatey package installed once with `--source` from a folder
+  or another feed that is not configured. Read `steward check --dry-run` before the first check.
+- Release notes are matched by tag and date. In a repository with several packages
+  steward can still show a sibling's notes when the 15 newest releases are all
+  the sibling's, under one prefix, and it reached the same version number within
+  3 days. The tag and the link are shown with them.
 - Windows adds some root certificates to its store only when a program that
   uses its own TLS needs them. steward reads the store as it is, so on a new
   Windows installation a source can fail with "UnknownIssuer" until then.

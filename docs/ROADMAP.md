@@ -84,7 +84,7 @@ pacman and flatpak wait for a machine that has them.
 | M2 | Language package adapters | npm, pnpm, cargo, pipx, uv, pip user, Go binaries, rustup | ADR-019 |
 | M3 | OS package adapters, expanded WSL | Chocolatey, Scoop, winget, Homebrew, apt/dnf/pacman/flatpak candidates, `.wslconfig` | ADR-019 |
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
-| M5 | Online check and evidence (first part done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
+| M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations | seven labels, stabilization periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence | updates screen, evidence view, grouped notification | ADR-023 |
 | M8 | Phase 2 validation | budgets, platform matrix, owner runs, release candidate | none |
@@ -104,9 +104,10 @@ What the planned free sources cover. "none" means no source in Phase 2.
 | Homebrew | Homebrew JSON API, and `brew outdated` on disk | none | GitHub releases, when the formula's source is on GitHub | none |
 | Chocolatey | Chocolatey community feed | none | none | none |
 | Scoop | none | none | none | none |
-| winget and Windows apps | none (decision 5: winget is never run) | none | none | endoflife.date, for products it lists |
-| macOS app bundles | none | none | none | endoflife.date, for products it lists |
-| Runtimes on PATH | Node.js release index, Go release list, endoflife.date for Python, Java, .NET and Rust | Node.js index security flag, OSV for the Go standard library, none for the rest | GitHub releases for Node.js and Go | endoflife.date |
+| winget and Windows apps | none (decision 5: winget is never run) | none | none | none yet: no reliable way to tell which endoflife.date product an app is |
+| macOS app bundles | none | none | none | none yet, for the same reason |
+| The operating system itself | none | those of its packages (Linux) | none | endoflife.date: Windows 10 and 11, macOS, Ubuntu, Debian and seven more distributions |
+| Runtimes on PATH, rustup toolchains, Go's own binaries | Node.js release index, Go release list, endoflife.date for Python, Java and Rust; none for .NET (its SDK version is not listed) | Node.js index security flag, OSV for Go (`stdlib` and `toolchain`), none for the rest | GitHub releases for Node.js | endoflife.date |
 
 A GitHub repository is used only when the registry's own metadata names it;
 steward never guesses one from a package name.
@@ -226,18 +227,23 @@ Acceptance:
   name, as the spike's did.
 - The owner confirms it runs on macOS and Linux.
 
-#### M5. Online check and evidence (M5a done 2026-12-17; M5b next)
+#### M5. Online check and evidence (done 2026-12-17)
 
 Built in two parts:
 
 - M5a: the HTTP layer, the evidence store (schema v5), `steward check` with
   dry run and `--refresh`, `check.*` settings, and the sources npm, crates.io,
   PyPI, Go module proxy and OSV.dev (also for Debian and Ubuntu packages).
-- M5b: the Node.js release index, the Go release list (with OSV for the Go
-  standard library), endoflife.date, Chocolatey's feed (at most 10 requests
-  per minute) and GitHub releases for release notes (at most 30 per check).
+- M5b: the Node.js release index, the Go release list (with OSV for Go's
+  standard library and its tools), endoflife.date, Chocolatey's feed (at most
+  10 requests per minute) and GitHub releases for release notes (at most 30
+  per check). It also judges the operating system's own support dates.
   Homebrew's JSON API waits for the Homebrew adapter: without it no scan finds
   a formula to ask about.
+
+Not in M5, found on the way: Go publishes no GitHub releases, so an installed Go
+has no release notes; endoflife.date also lists tools steward finds (git,
+docker, pnpm, bun, deno), which a later milestone can add as table rows.
 
 The GUI's controls for the `check.*` settings come with its Check button in M7.
 
