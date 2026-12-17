@@ -5,17 +5,23 @@ P	1	/usr/bin
 P	1	/sbin
 P	1	/bin
 P	0	/home/user/.missing/bin
+K	1	/home/user/.cargo/bin
 K	1	/home/user/.local/bin
 K	1	/home/user/.nvm/versions/node/v20.10.0/bin
 K	1	/home/user/.nvm/versions/node/v22.23.4/bin
+K	1	/usr/local/go/bin
 S	48
 C	python3	/usr/bin/python3	/usr/bin/python3.14
 C	git	/usr/bin/git	/usr/bin/git
 C	node	/usr/bin/node	/usr/bin/node
 C	dpkg-query	/usr/bin/dpkg-query	/usr/bin/dpkg-query
 C	python3	/bin/python3	/usr/bin/python3.14
+C	cargo	/home/user/.cargo/bin/cargo	/home/user/.cargo/bin/cargo
+C	rustup	/home/user/.cargo/bin/rustup	/home/user/.cargo/bin/rustup
 C	node	/home/user/.nvm/versions/node/v20.10.0/bin/node	/home/user/.nvm/versions/node/v20.10.0/bin/node
 C	npm	/home/user/.nvm/versions/node/v20.10.0/bin/npm	/home/user/.nvm/versions/node/v20.10.0/lib/node_modules/npm/bin/npm-cli.js
 C	node	/home/user/.nvm/versions/node/v22.23.4/bin/node	/home/user/.nvm/versions/node/v22.23.4/bin/node
+C	npm	/home/user/.nvm/versions/node/v22.23.4/bin/npm	/home/user/.nvm/versions/node/v22.23.4/lib/node_modules/npm/bin/npm-cli.js
 C	pnpm	/home/user/.nvm/versions/node/v22.23.4/bin/pnpm	/home/user/.nvm/versions/node/v22.23.4/lib/node_modules/corepack/dist/pnpm.js
+C	go	/usr/local/go/bin/go	/usr/local/go/bin/go
 END

@@ -134,6 +134,64 @@ components) was copied and opened with the M1 release build.
 | Phase 1 binary on the migrated file | refused: "database schema version 2 is newer than this steward supports (1); upgrade steward", exit code 1 |
 | Next real scan (host and Ubuntu-26.04) | "no changes" in both environments; `bsdutils` now records source package `util-linux` and source version `2.41.3-3ubuntu2.4` |
 
+## Phase 2, M2: language package adapters (2026-12-16)
+
+Done on `develop`, except pipx (below). Listings of npm and pnpm globals,
+`cargo install`, pip user installs, uv tools, Go binaries and rustup
+toolchains, one `packages.*` capability each, on every platform and inside
+WSL.
+
+Offline proof, before any adapter code (evidence kept outside the
+repository):
+
+- Ubuntu-26.04 (WSL2): each command run with steward's guard environment,
+  its own directory first on PATH and `cwd /`, once normally and once under
+  `unshare -rn` (only a down loopback interface, no DNS). Identical stdout
+  for npm under both nvm nodes, pnpm, `cargo install --list`, `rustup
+  toolchain list -v` and a toolchain's `rustc --version`.
+- Windows 11: a watcher polls the TCP and UDP tables (`GetExtendedTcpTable`,
+  `GetExtendedUdpTable`) about every 15 ms for sockets owned by the
+  command's process tree, until the tree exits. A positive control
+  (`curl.exe` to an HTTPS URL) showed its connection through SYN_SENT,
+  ESTABLISHED and FIN_WAIT. npm, cargo, rustup, pip, uv, `go env`,
+  `go version -m` and a toolchain's `rustc` opened no socket, and each gave
+  identical stdout when run again with HTTP(S) proxy variables pointing at a
+  closed local port.
+- pipx is not installed on this PC or in the distro, so its command could
+  not be shown to work offline and it has no adapter yet.
+
+Results:
+
+- Gates: Windows 85 tests passed, 2 ignored; Ubuntu-26.04 85 passed, 1
+  ignored; aarch64 cross build passes; `steward-discovery` type-checks for
+  `aarch64-apple-darwin`.
+- Real scans (release build, PowerShell, host plus Ubuntu-26.04):
+  - host: npm 4 globals, cargo 1 crate, pip user 0, uv 0 tools, Go 4
+    binaries in `GOBIN` (`go` and `gofmt` from a Go 1.26.5 distribution,
+    `gopls` v0.23.0, one pseudo-versioned module), rustup 3 toolchains each
+    with its own `rustc` version; pnpm unavailable.
+  - Ubuntu-26.04: npm listed separately for each nvm node (2 + 2 packages,
+    distinct keys), pnpm 0, cargo 0, rustup 1 toolchain; pip, uv and Go
+    unavailable.
+  - A second scan reports "no changes" in both environments.
+- Timing, 3 runs each, M1 and M2 builds alternated. The computer was busy
+  with other work during the runs (31 % CPU on average from other programs),
+  so these are provisional; M8 measures again on a quiet machine.
+
+  | Capability | Host ms | Ubuntu-26.04 ms |
+  |---|---|---|
+  | `packages.npm` | 2101 – 2337 | 1020 – 1250 |
+  | `packages.pip` | 1012 – 1062 | unavailable |
+  | `packages.go` | 822 – 903 | unavailable |
+  | `packages.rustup` (with each toolchain's `rustc`) | 364 – 439 | 673 – 847 |
+  | `packages.pnpm` | unavailable | 470 – 647 |
+  | `packages.cargo` | 165 – 243 | 362 – 521 |
+  | `packages.uv` | 165 – 172 | unavailable |
+
+  The seven listings run concurrently, so they add about the slowest one to
+  a scan: npm. Budget until M8 re-measures: language listings add at most
+  2.5 s to a host scan and 1.5 s to a WSL distro scan on this PC.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

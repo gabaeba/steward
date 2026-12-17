@@ -1,0 +1,5 @@
+black v25.1.0 [required: >=24] (C:\Users\user\AppData\Roaming\uv\tools\black)
+- black.exe (C:\Users\user\.local\bin\black.exe)
+- blackd.exe (C:\Users\user\.local\bin\blackd.exe)
+ruff v0.12.3 (C:\Users\user\AppData\Roaming\uv\tools\ruff)
+- ruff.exe (C:\Users\user\.local\bin\ruff.exe)

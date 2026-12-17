@@ -11,7 +11,7 @@ steward-cli ──► steward-discovery ──► steward-core
 | Crate | Owns | Must not |
 |---|---|---|
 | `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme) | do IO or depend on an OS |
-| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `identity`, `resources` | write files or settings, or start anything that keeps running |
+| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries | know about platforms |
 | `steward-cli` | argument parsing, runtime, orchestration of a scan, text/JSON output | contain discovery logic |
 
@@ -46,7 +46,9 @@ Adapter errors become capability details; nothing aborts a scan.
   working directory (`/` on unix; on Windows `probe-cwd` under the default
   data dir, independent of `--db`), and the guard environment (`RUSTUP_AUTO_INSTALL=0`,
   `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `NO_UPDATE_NOTIFIER=1`,
-  `HOMEBREW_NO_AUTO_UPDATE=1`, `DOTNET_CLI_TELEMETRY_OPTOUT=1`, ...).
+  `HOMEBREW_NO_AUTO_UPDATE=1`, `DOTNET_CLI_TELEMETRY_OPTOUT=1`,
+  `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`,
+  `PIP_NO_INPUT=1`, ...).
 - `WslExec`: `wsl.exe -d <distro> --cd / --exec /usr/bin/env <GUARDS> <program> <args...>`
   with `WSL_UTF8=1`. Distro names are validated; programs must be absolute
   and contain no `=`. Measured on Windows 11: argv passes through byte-exact.
@@ -65,7 +67,8 @@ only as positional arguments.
 | `tools` | PATH walk in Rust (PATHEXT `.com/.exe/.bat/.cmd` only) | locate script | locate script | locate script, `/mnt/<drive>` skipped |
 | `apps.registry` | HKLM 64-bit, HKLM WOW6432Node, HKCU Uninstall keys | – | – | – |
 | `apps.bundles` | – | `/Applications` (+1 level), `~/Applications` | – | – |
-| `packages.*` | – | – | dpkg, rpm, pacman, flatpak, snap | same |
+| `packages.dpkg`, `.rpm`, `.pacman`, `.flatpak`, `.snap` | – | – | dpkg, rpm, pacman, flatpak, snap | same |
+| `packages.npm`, `.pnpm`, `.cargo`, `.pip`, `.uv`, `.go`, `.rustup` | manager run directly | manager run with its own dir first on PATH | same as macOS | same as macOS |
 | `wsl.distros` | `wsl.exe --list --verbose` + Lxss registry | unsupported | unsupported | – |
 
 ### Tools
@@ -88,6 +91,45 @@ filters the Windows Store `python.exe` aliases (exit 9009).
 homebrew, scoop, chocolatey, winget, app-execution-alias, snap,
 system-package) is inferred from the path only and always shown as inferred.
 
+### Language packages (`langpkg.rs`)
+
+Globally installed language packages are listed by the managers the tools
+probe confirmed, in every environment (Windows, macOS, Linux, WSL). Each
+command was shown to work without the network before it was added (ROADMAP
+M2). On unix each command runs through the same own-dir-first script as the
+version probe, so nvm's npm finds its node; on Windows the manager runs
+directly. The seven managers run concurrently; one manager's listings run one
+after another.
+
+| Capability | Which installs | Command | Key |
+|---|---|---|---|
+| `packages.npm` | every `npm` (each node install has its own globals) | `npm ls -g --json --depth=0` | `npm:<npm path>:<name>` |
+| `packages.pnpm` | every `pnpm`; a global directory reported twice is listed once | `pnpm ls -g --json` | `pnpm:<global dir>:<name>` |
+| `packages.cargo` | the first `cargo` (all share `CARGO_HOME`) | `cargo install --list` | `cargo:<name>` |
+| `packages.pip` | `pip` and `pip3`, one per directory, `pip` preferred | `pip list --user --format=json --disable-pip-version-check --no-input` | `pip:<pip path>:<normalized name>` |
+| `packages.uv` | the first `uv` (the tool directory is shared) | `uv tool list --show-paths --show-version-specifiers` | `uv:<normalized name>` |
+| `packages.go` | the first `go` | `go env -json GOBIN GOPATH GOROOT`, then `go version -m <dir>` | `go:<binary path>` |
+| `packages.rustup` | the first `rustup` | `rustup toolchain list -v`, then `<toolchain>/bin/rustc --version` | `rustup:<toolchain>` |
+
+- For Go the binary directory is `GOBIN`, otherwise `bin` under the first
+  `GOPATH` entry. When it does not exist (checked with `[ -d "$1" ]` on unix,
+  in Rust on Windows) the source is available with no items.
+- Each rustup toolchain's version comes from its own `rustc`, not the rustup
+  proxy. A `rustc` that fails leaves that toolchain without a version and is
+  named in the detail; the source stays available.
+- npm exits 1 when it reports problems; its listing is still used when the
+  output parses, and the detail says how many problems npm reported.
+- Missing manager: `unavailable` ("npm not found"). A listing that fails
+  (non-zero exit, timeout, unparseable output) makes the source `failed`
+  with the install that failed in the detail; the components of the other
+  installs are still stored. A failed source is not compared (ADR-005), so
+  one broken install never reads as mass removal.
+- `location` of a language package is the manager install that lists it,
+  except pnpm (the global directory), uv (the tool's directory, when uv
+  prints it), Go (the binary) and rustup (the toolchain directory).
+- pipx has no adapter yet: no pipx was available to show its listing works
+  offline.
+
 ### Component keys
 
 Keys identify an install across scans of one environment:
@@ -99,6 +141,7 @@ Keys identify an install across scans of one environment:
 - macOS apps: `bundle:<path>`
 - packages: `dpkg:<name>:<arch>`, `rpm:<name>:<arch>`, `pacman:<name>`,
   `flatpak:<app>//<branch>`, `snap:<name>`
+- language packages: see the table in "Language packages"
 
 ### Package identity and version schemes (ADR-020)
 
@@ -112,6 +155,11 @@ Besides its key, each component carries:
 | `packages.dpkg` | `deb` | source package | source version, when it differs from the binary version | `debian` |
 | `packages.rpm` | `rpm` | name | – | `rpm` (version printed with the epoch when there is one) |
 | `packages.pacman`, `.flatpak`, `.snap` | `pacman`, `flatpak`, `snap` | name or app id | – | none yet |
+| `packages.npm`, `.pnpm` | `npm` | package name | – | `semver` |
+| `packages.cargo` | `crates.io` for registry crates; none for path and git installs | crate name | – | `semver` |
+| `packages.pip`, `.uv` | `pypi` | PEP 503 normalized name | – | `pep440` |
+| `packages.go` | `go` | main module path; for Go distribution binaries (no module) the package path, such as `cmd/go` | – | `go` for module versions; `dotted` with the Go version for distribution binaries |
+| `packages.rustup` | `rustup` | toolchain name | – | `semver` |
 
 `core::version::compare(scheme, a, b)` orders two versions of one scheme
 (`semver`, `pep440`, `debian`, `rpm`, `go`, `dotted`) and returns `None` when

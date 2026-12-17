@@ -29,6 +29,10 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   an equivalent spelling, using the version rules of the component's
   ecosystem (SemVer, PEP 440, Debian, RPM, Go modules, dotted numbers).
   Versions those rules cannot read are never compared.
+- Scans list globally installed language packages offline on Windows,
+  macOS, Linux and inside WSL: npm and pnpm globals, `cargo install` crates,
+  pip user installs, uv tools, Go binaries and rustup toolchains, each as its
+  own `packages.*` capability.
 - Components carry `ecosystem`, `package_id`, `package_version` and `scheme`
   in `--json` output. Debian and Ubuntu packages record their source package
   and source version, which security advisories use.

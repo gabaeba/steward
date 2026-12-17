@@ -246,7 +246,22 @@ Package listing uses structured output where the manager has it (`--json`,
 `--format=json`, `--json=v2`, `--limit-output`) and documented commands in
 preference to reading undocumented files.
 
-## ADR-020: Package identity and version schemes
+Decided while building M2 (2026-12-16):
+
+- "Shown to work without the network" means: on Linux and in WSL, identical
+  output under `unshare -rn`; on Windows, no socket owned by the command's
+  process tree while it runs (the TCP and UDP tables polled about every
+  15 ms, with a positive control that does connect) plus identical output
+  with HTTP(S) proxies pointing at a closed port. A command the owner cannot
+  run here (pipx, Scoop, Homebrew, dnf, pacman, flatpak) gets no adapter
+  until it is shown on a real machine.
+- Go binaries are listed with the text form of `go version -m <dir>`: its
+  `-json` form leaves out each binary's file name, and older Go versions do
+  not have it.
+- Managers that keep one shared store per environment (cargo, uv, Go,
+  rustup) are listed once, through the first install found; npm and pip are
+  listed once per install, because each node or Python install has its own
+  globals.
 
 Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M1.
 

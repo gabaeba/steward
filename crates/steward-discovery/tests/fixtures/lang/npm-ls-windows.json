@@ -1,0 +1,21 @@
+{
+  "name": "npm",
+  "dependencies": {
+    "@anthropic-ai/claude-code": {
+      "version": "2.1.351",
+      "overridden": false
+    },
+    "@meshy-ai/meshy-mcp-server": {
+      "version": "0.5.2",
+      "overridden": false
+    },
+    "@openai/codex": {
+      "version": "0.175.0",
+      "overridden": false
+    },
+    "@satelliteoflove/godot-mcp": {
+      "version": "4.1.0",
+      "overridden": false
+    }
+  }
+}

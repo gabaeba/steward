@@ -24,6 +24,10 @@ What a scan collects today:
 - Installed apps: Windows uninstall registry keys, macOS `.app` bundles.
 - Linux packages: dpkg (with each package's source package, which security
   advisories use), rpm, pacman, flatpak, snap.
+- Language packages, on every platform and inside WSL, listed offline by
+  their own manager: npm and pnpm globals (per node install), `cargo
+  install` crates, pip user installs, uv tools, Go binaries in `GOBIN` or
+  `GOPATH/bin`, and rustup toolchains.
 - WSL (from Windows): distro list with state and disk size, and, only when
   you ask, the tools and packages inside a running distro.
 - Basic diagnostics: low disk space, missing PATH entries, tools installed

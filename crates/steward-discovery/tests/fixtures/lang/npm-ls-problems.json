@@ -1,0 +1,33 @@
+{
+  "version": "1.0.0",
+  "name": "lib",
+  "problems": [
+    "missing: typescript@^5.4.0, required by ts-node@10.9.2",
+    "invalid: eslint@8.57.0 /home/user/.nvm/versions/node/v20.10.0/lib/node_modules/eslint"
+  ],
+  "dependencies": {
+    "corepack": {
+      "version": "0.22.0",
+      "overridden": false
+    },
+    "eslint": {
+      "version": "8.57.0",
+      "invalid": "\"^9.0.0\" from the root project",
+      "overridden": false,
+      "problems": [
+        "invalid: eslint@8.57.0 /home/user/.nvm/versions/node/v20.10.0/lib/node_modules/eslint"
+      ]
+    },
+    "npm": {
+      "version": "10.2.3",
+      "overridden": false
+    },
+    "typescript": {
+      "required": "^5.4.0",
+      "missing": true,
+      "problems": [
+        "missing: typescript@^5.4.0, required by ts-node@10.9.2"
+      ]
+    }
+  }
+}

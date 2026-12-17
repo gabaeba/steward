@@ -28,6 +28,10 @@ pub const GUARD_ENV: &[(&str, &str)] = &[
     ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
     ("DOTNET_NOLOGO", "1"),
     ("DENO_NO_UPDATE_CHECK", "1"),
+    ("npm_config_offline", "true"),
+    ("UV_OFFLINE", "1"),
+    ("PIP_DISABLE_PIP_VERSION_CHECK", "1"),
+    ("PIP_NO_INPUT", "1"),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

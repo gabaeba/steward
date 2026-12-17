@@ -356,6 +356,8 @@ mod imp {
                 .items(probed.components.len())
                 .took(t),
         );
+        let (lang_caps, lang_comps) =
+            crate::langpkg::discover(exec, &probed.components, false).await;
         p.components = probed.components;
         p.path_entries = entries;
 
@@ -386,6 +388,8 @@ mod imp {
                 .took(t),
         );
         p.components.extend(apps);
+        p.capabilities.extend(lang_caps);
+        p.components.extend(lang_comps);
 
         let (cap, distros) = enumerate_wsl(exec).await;
         p.capabilities.push(cap);

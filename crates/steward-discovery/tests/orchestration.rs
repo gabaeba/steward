@@ -6,8 +6,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use steward_core::{CapabilityStatus, ComponentKind, EnvKind, Environment, ScanReport};
+use steward_core::version::Scheme;
+use steward_core::{CapabilityStatus, Component, ComponentKind, EnvKind, Environment, ScanReport};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
+use steward_discovery::langpkg::{self, DIR_EXISTS_SCRIPT};
 use steward_discovery::scan_wsl_distro;
 use steward_discovery::tools::OWN_DIR_FIRST_SCRIPT;
 
@@ -72,7 +74,15 @@ fn exit(code: i32, stderr: &str) -> Result<CommandOutput, ExecError> {
     })
 }
 
-/// A WSL Ubuntu with system node plus two nvm nodes, dpkg only, no other package managers.
+const NPM20: &str = "/home/user/.nvm/versions/node/v20.10.0/bin/npm";
+const NPM22: &str = "/home/user/.nvm/versions/node/v22.23.4/bin/npm";
+const CARGO: &str = "/home/user/.cargo/bin/cargo";
+const RUSTUP: &str = "/home/user/.cargo/bin/rustup";
+const TOOLCHAIN: &str = "/home/user/.rustup/toolchains/stable-x86_64-unknown-linux-gnu";
+const GO: &str = "/usr/local/go/bin/go";
+
+/// A WSL Ubuntu with system node plus two nvm nodes (each with npm, pnpm failing its probe),
+/// rustup with cargo, Go without installed binaries, dpkg only, no other package managers.
 fn ubuntu(program: &str, args: &[&str]) -> Result<CommandOutput, ExecError> {
     if program == "/bin/sh" {
         let script = args.get(1).copied().unwrap_or_default();
@@ -84,23 +94,44 @@ fn ubuntu(program: &str, args: &[&str]) -> Result<CommandOutput, ExecError> {
             ok(fixture("unix/uname-wsl.txt"))
         } else if script.contains("df -kP") {
             ok(fixture("unix/df-root-wsl.txt"))
+        } else if script == DIR_EXISTS_SCRIPT {
+            exit(1, "") // No `go install` has created GOPATH/bin yet.
         } else {
             exit(2, "unexpected script")
         };
     }
     let nvm = "/home/user/.nvm/versions/node";
-    match program {
-        "/usr/bin/python3" => ok("Python 3.14.2\n"),
-        "/usr/bin/git" => ok("git version 2.53.0\n"),
-        "/usr/bin/node" => ok("v18.19.1\n"),
-        p if p == format!("{nvm}/v20.10.0/bin/node") => ok("v20.10.0\n"),
-        p if p == format!("{nvm}/v20.10.0/bin/npm") => ok("10.2.3\n"),
-        p if p == format!("{nvm}/v22.23.4/bin/node") => ok("v22.23.4\n"),
+    match (program, args) {
+        ("/usr/bin/python3", _) => ok("Python 3.14.2\n"),
+        ("/usr/bin/git", _) => ok("git version 2.53.0\n"),
+        ("/usr/bin/node", _) => ok("v18.19.1\n"),
+        (p, _) if p == format!("{nvm}/v20.10.0/bin/node") => ok("v20.10.0\n"),
+        (p, _) if p == format!("{nvm}/v22.23.4/bin/node") => ok("v22.23.4\n"),
+        // npm exits 1 when it reports problems, and still prints the listing.
+        (NPM20, ["ls", ..]) => Ok(CommandOutput {
+            code: Some(1),
+            stdout: fixture("lang/npm-ls-problems.json"),
+            stderr: b"npm error code ELSPROBLEMS\n".to_vec(),
+        }),
+        (NPM20, _) => ok("10.2.3\n"),
+        (NPM22, ["ls", ..]) => ok(fixture("lang/npm-ls-nvm22.json")),
+        (NPM22, _) => ok("10.9.9\n"),
         // Corepack with network disabled cannot fetch pnpm.
-        p if p == format!("{nvm}/v22.23.4/bin/pnpm") => {
+        (p, _) if p == format!("{nvm}/v22.23.4/bin/pnpm") => {
             exit(1, "Error: Network access disabled by the environment")
         }
-        "/usr/bin/dpkg-query" => ok(fixture("unix/dpkg-query.txt")),
+        (CARGO, ["install", "--list"]) => ok(fixture("lang/cargo-install-list.txt")),
+        (CARGO, _) => ok("cargo 1.100.1 (840b83a10 2026-11-20)\n"),
+        (RUSTUP, ["toolchain", "list", "-v"]) => ok(fixture("lang/rustup-toolchain-list-wsl.txt")),
+        (RUSTUP, _) => ok("rustup 1.29.0 (28d1352db 2026-03-05)\n"),
+        (p, ["--version"]) if p == format!("{TOOLCHAIN}/bin/rustc") => {
+            ok(fixture("lang/rustc-version.txt"))
+        }
+        (GO, ["env", ..]) => {
+            ok(r#"{"GOBIN": "", "GOPATH": "/home/user/go:/opt/go", "GOROOT": "/usr/local/go"}"#)
+        }
+        (GO, ["version"]) => ok("go version go1.27.0 linux/amd64\n"),
+        ("/usr/bin/dpkg-query", _) => ok(fixture("unix/dpkg-query.txt")),
         _ => Err(ExecError::NotFound),
     }
 }
@@ -189,7 +220,7 @@ async fn simulated_wsl_ubuntu_with_nvm_and_system_node() {
     let pkgs = r
         .components
         .iter()
-        .filter(|c| c.kind == ComponentKind::Package)
+        .filter(|c| c.source == "packages.dpkg")
         .count();
     assert_eq!(
         r.capability("packages.dpkg").unwrap().item_count,
@@ -235,6 +266,285 @@ async fn simulated_wsl_ubuntu_with_nvm_and_system_node() {
     assert!(r.capabilities.iter().all(|c| c.duration_ms < 60_000));
 }
 
+fn by_key<'a>(r: &'a ScanReport, key: &str) -> &'a Component {
+    r.components
+        .iter()
+        .find(|c| c.key == key)
+        .unwrap_or_else(|| panic!("component {key} missing"))
+}
+
+fn detail(r: &ScanReport, id: &str) -> String {
+    r.capability(id).unwrap().detail.clone().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn simulated_wsl_ubuntu_lists_language_packages() {
+    let exec = FixtureExec::new(ubuntu);
+    let r = scan(&exec).await;
+
+    for id in langpkg::CAPABILITIES {
+        assert!(r.capability(id).is_some(), "{id}");
+    }
+    // Each nvm node has its own globals: the same package under two npm installs is two keys.
+    assert_eq!(status(&r, "packages.npm"), CapabilityStatus::Available);
+    assert_eq!(r.capability("packages.npm").unwrap().item_count, Some(6));
+    let old = by_key(&r, &format!("npm:{NPM20}:npm"));
+    let new = by_key(&r, &format!("npm:{NPM22}:npm"));
+    assert_eq!(
+        (old.version.as_deref(), new.version.as_deref()),
+        (Some("10.2.3"), Some("10.9.9"))
+    );
+    assert_eq!(
+        (old.location.as_deref(), new.location.as_deref()),
+        (Some(NPM20), Some(NPM22))
+    );
+    assert_eq!(by_key(&r, &format!("npm:{NPM20}:typescript")).version, None);
+    assert!(
+        detail(&r, "packages.npm").contains("npm reported 2 problem(s)"),
+        "{}",
+        detail(&r, "packages.npm")
+    );
+
+    // pnpm failed its version probe, so it is not an install.
+    assert_eq!(status(&r, "packages.pnpm"), CapabilityStatus::Unavailable);
+    assert_eq!(detail(&r, "packages.pnpm"), "pnpm not found");
+    for id in ["packages.pip", "packages.uv"] {
+        assert_eq!(status(&r, id), CapabilityStatus::Unavailable, "{id}");
+    }
+
+    assert_eq!(status(&r, "packages.cargo"), CapabilityStatus::Available);
+    assert_eq!(r.capability("packages.cargo").unwrap().item_count, Some(5));
+    let rg = by_key(&r, "cargo:ripgrep");
+    assert_eq!(rg.location.as_deref(), Some(CARGO));
+    assert_eq!(rg.ecosystem.as_deref(), Some("crates.io"));
+
+    let stable = by_key(&r, "rustup:stable-x86_64-unknown-linux-gnu");
+    assert_eq!(stable.version.as_deref(), Some("1.100.1"));
+    assert_eq!(stable.location.as_deref(), Some(TOOLCHAIN));
+    assert_eq!(stable.scheme, Some(Scheme::Semver));
+    assert_eq!(status(&r, "packages.rustup"), CapabilityStatus::Available);
+
+    // GOBIN is empty: the first GOPATH entry's bin, checked before `go version -m` runs.
+    assert_eq!(status(&r, "packages.go"), CapabilityStatus::Available);
+    assert_eq!(r.capability("packages.go").unwrap().item_count, Some(0));
+    assert_eq!(
+        detail(&r, "packages.go"),
+        "/home/user/go/bin does not exist"
+    );
+
+    let calls = exec.calls.lock().unwrap();
+    let dir_check = calls
+        .iter()
+        .find(|c| c.get(2).map(String::as_str) == Some(DIR_EXISTS_SCRIPT))
+        .unwrap();
+    assert_eq!(dir_check[3..], ["sh", "/home/user/go/bin"]);
+    assert!(
+        !calls.iter().any(|c| c.iter().any(|a| a == "-m")),
+        "no listing for a missing directory"
+    );
+    // Listings run like probes: through the own-dir-first script, never the bare program.
+    assert!(
+        calls
+            .iter()
+            .all(|c| ![NPM20, NPM22, CARGO, RUSTUP, GO].contains(&c[0].as_str()))
+    );
+    drop(calls);
+
+    for c in r
+        .components
+        .iter()
+        .filter(|c| c.kind == ComponentKind::Package)
+    {
+        assert!(c.source.starts_with("packages."), "{c:?}");
+        assert!(c.location.is_some() || c.source == "packages.dpkg", "{c:?}");
+    }
+}
+
+#[tokio::test]
+async fn garbage_from_one_language_listing_fails_only_that_manager() {
+    let exec = FixtureExec::new(|program, args| match (program, args) {
+        (CARGO, ["install", ..]) => ok("<html>\u{1b}[31mproxy error</html>\n"),
+        _ => ubuntu(program, args),
+    });
+    let r = scan(&exec).await;
+    assert_eq!(status(&r, "packages.cargo"), CapabilityStatus::Failed);
+    assert!(
+        detail(&r, "packages.cargo").starts_with(&format!("{CARGO}: unrecognized line")),
+        "{}",
+        detail(&r, "packages.cargo")
+    );
+    assert!(r.components.iter().all(|c| c.source != "packages.cargo"));
+    for id in ["tools", "packages.dpkg", "packages.npm", "packages.rustup"] {
+        assert_eq!(status(&r, id), CapabilityStatus::Available, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_timed_out_install_fails_the_manager_but_keeps_the_others() {
+    let exec = FixtureExec::new(|program, args| match (program, args) {
+        (NPM22, ["ls", ..]) => Err(ExecError::Timeout(Duration::from_secs(15))),
+        (p, ["--version"]) if p.ends_with("/bin/rustc") => {
+            Err(ExecError::Timeout(Duration::from_secs(15)))
+        }
+        _ => ubuntu(program, args),
+    });
+    let r = scan(&exec).await;
+
+    // A failed source is not compared (ADR-005): the v22 globals cannot read as removed.
+    assert_eq!(status(&r, "packages.npm"), CapabilityStatus::Failed);
+    let npm = detail(&r, "packages.npm");
+    assert!(
+        npm.contains(&format!("{NPM22}: timed out after 15s")),
+        "{npm}"
+    );
+    let listed: Vec<_> = r
+        .components
+        .iter()
+        .filter(|c| c.source == "packages.npm")
+        .map(|c| c.location.as_deref().unwrap())
+        .collect();
+    assert_eq!(listed, [NPM20; 4]);
+
+    // A toolchain whose rustc does not answer is still listed, without a version.
+    assert_eq!(status(&r, "packages.rustup"), CapabilityStatus::Available);
+    assert_eq!(
+        by_key(&r, "rustup:stable-x86_64-unknown-linux-gnu").version,
+        None
+    );
+    assert!(
+        detail(&r, "packages.rustup")
+            .contains("stable-x86_64-unknown-linux-gnu: rustc failed (timed out after 15s)"),
+        "{}",
+        detail(&r, "packages.rustup")
+    );
+    assert_eq!(status(&r, "packages.cargo"), CapabilityStatus::Available);
+}
+
+fn tool(name: &str, path: &str) -> Component {
+    Component {
+        key: format!("tool:{name}:{path}"),
+        kind: ComponentKind::Tool,
+        name: name.to_string(),
+        version: None,
+        source: "tools".to_string(),
+        install_hint: None,
+        location: Some(path.to_string()),
+        canonical: None,
+        publisher: None,
+        ecosystem: None,
+        package_id: None,
+        package_version: None,
+        scheme: None,
+    }
+}
+
+/// Windows mode: managers run directly, pip and pip3 in one directory are one install, two
+/// pnpm executables sharing a global directory list it once.
+#[tokio::test]
+async fn windows_language_packages_run_managers_directly() {
+    let stable = r"C:\Users\user\.rustup\toolchains\stable-x86_64-pc-windows-msvc";
+    let exec = FixtureExec::new(move |program, args| match (program, args) {
+        (r"C:\nodejs\npm.cmd", ["ls", ..]) => ok(fixture("lang/npm-ls-windows.json")),
+        (r"C:\a\pnpm.exe" | r"C:\b\pnpm.cmd", ["ls", ..]) => ok(fixture("lang/pnpm-ls.json")),
+        (r"C:\Py\Scripts\pip.exe", ["list", ..]) => ok(fixture("lang/pip-list-user.json")),
+        (r"C:\Other\pip3.exe", ["list", ..]) => ok(fixture("lang/pip-list-user-empty.json")),
+        (r"C:\uv\uv.exe", ["tool", ..]) => ok(fixture("lang/uv-tool-list-windows.txt")),
+        (r"C:\Go\bin\go.exe", ["env", ..]) => {
+            ok(r#"{"GOBIN": "C:\\steward-test-no-such-dir\\bin", "GOPATH": "", "GOROOT": ""}"#)
+        }
+        (r"C:\Users\user\.cargo\bin\rustup.exe", ["toolchain", ..]) => {
+            ok(fixture("lang/rustup-toolchain-list-windows.txt"))
+        }
+        (p, ["--version"]) if p == format!(r"{stable}\bin\rustc.exe") => {
+            ok(fixture("lang/rustc-version.txt"))
+        }
+        (p, ["--version"]) if p.ends_with(r"\bin\rustc.exe") => exit(1, "error: broken"),
+        _ => exit(2, "unexpected command"),
+    });
+    let tools = [
+        tool("npm", r"C:\nodejs\npm.cmd"),
+        tool("pnpm", r"C:\a\pnpm.exe"),
+        tool("pnpm", r"C:\b\pnpm.cmd"),
+        tool("pip3", r"C:\Py\Scripts\pip3.exe"),
+        tool("pip", r"C:\Py\Scripts\pip.exe"),
+        tool("pip3", r"C:\Other\pip3.exe"),
+        tool("uv", r"C:\uv\uv.exe"),
+        tool("go", r"C:\Go\bin\go.exe"),
+        tool("rustup", r"C:\Users\user\.cargo\bin\rustup.exe"),
+    ];
+    let (caps, comps) = langpkg::discover(&exec, &tools, false).await;
+
+    let ids: Vec<_> = caps.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, langpkg::CAPABILITIES);
+    let cap = |id: &str| caps.iter().find(|c| c.id == id).unwrap();
+    let count = |id: &str| comps.iter().filter(|c| c.source == id).count();
+
+    let calls = exec.calls.lock().unwrap();
+    assert!(
+        calls.iter().all(|c| c[0] != "/bin/sh"),
+        "no shell on Windows"
+    );
+    let pips: Vec<_> = calls
+        .iter()
+        .filter(|c| c[1] == "list")
+        .map(|c| c[0].as_str())
+        .collect();
+    assert_eq!(pips, [r"C:\Py\Scripts\pip.exe", r"C:\Other\pip3.exe"]);
+    drop(calls);
+
+    assert_eq!(cap("packages.npm").item_count, Some(4));
+    assert_eq!(cap("packages.pnpm").status, CapabilityStatus::Available);
+    assert_eq!(
+        count("packages.pnpm"),
+        2,
+        "one global directory, listed once"
+    );
+    assert!(
+        cap("packages.pnpm")
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains(r"C:\b\pnpm.cmd: 0 listed")
+    );
+    assert_eq!(cap("packages.cargo").status, CapabilityStatus::Unavailable);
+    assert_eq!(cap("packages.pip").item_count, Some(6));
+    let zope = comps
+        .iter()
+        .find(|c| c.key == r"pip:C:\Py\Scripts\pip.exe:zope-interface")
+        .unwrap();
+    assert_eq!(zope.location.as_deref(), Some(r"C:\Py\Scripts\pip.exe"));
+    assert_eq!(cap("packages.uv").item_count, Some(2));
+    assert_eq!(cap("packages.go").status, CapabilityStatus::Available);
+    assert_eq!(cap("packages.go").item_count, Some(0));
+    assert!(
+        cap("packages.go")
+            .detail
+            .as_deref()
+            .unwrap()
+            .ends_with("does not exist")
+    );
+
+    assert_eq!(cap("packages.rustup").status, CapabilityStatus::Available);
+    let versions: Vec<_> = comps
+        .iter()
+        .filter(|c| c.source == "packages.rustup")
+        .map(|c| c.version.as_deref())
+        .collect();
+    assert_eq!(versions, [Some("1.100.1"), None]);
+    assert!(
+        cap("packages.rustup")
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("1.100-x86_64-pc-windows-msvc: rustc failed (exit 1: error: broken)")
+    );
+    assert!(
+        comps
+            .iter()
+            .all(|c| c.kind == ComponentKind::Package && c.location.is_some())
+    );
+}
+
 #[tokio::test]
 async fn timeouts_and_nonzero_exits_become_notes_not_installs() {
     let exec = FixtureExec::new(|program, args| match program {
@@ -261,11 +571,7 @@ async fn timeouts_and_nonzero_exits_become_notes_not_installs() {
         "{detail}"
     );
     assert_eq!(status(&r, "packages.dpkg"), CapabilityStatus::Failed);
-    assert!(
-        r.components
-            .iter()
-            .all(|c| c.kind != ComponentKind::Package)
-    );
+    assert!(r.components.iter().all(|c| c.source != "packages.dpkg"));
 }
 
 #[tokio::test]
@@ -281,6 +587,9 @@ async fn garbage_output_fails_capabilities_without_panicking() {
     assert_eq!(status(&r, "os"), CapabilityStatus::Failed);
     assert_eq!(status(&r, "tools"), CapabilityStatus::Failed);
     assert_eq!(status(&r, "packages.dpkg"), CapabilityStatus::Skipped);
+    for id in langpkg::CAPABILITIES {
+        assert_eq!(status(&r, id), CapabilityStatus::Skipped, "{id}");
+    }
     assert!(r.components.is_empty());
     assert!(r.os.is_none());
 }
@@ -312,17 +621,29 @@ async fn unreachable_distro_reports_failures() {
 
 #[tokio::test]
 async fn control_characters_in_tool_output_are_stripped() {
-    let exec = FixtureExec::new(|program, args| match program {
-        "/usr/bin/dpkg-query" => {
+    let exec = FixtureExec::new(|program, args| match (program, args) {
+        ("/usr/bin/dpkg-query", _) => {
             ok("ev\u{1b}[2Jil\t1.0\u{9b}31m\u{202e}\tamd64\tii \tsr\u{1b}c\t0.9\u{7}\n")
         }
+        // JSON escapes decode to real control characters.
+        (NPM22, ["ls", ..]) => {
+            ok(r#"{"dependencies": {"ev\u001b[2Jil": {"version": "1.0\u009b31m\u202e"}}}"#)
+        }
+        (CARGO, ["install", ..]) => ok("cr\u{1b}]0;x\u{7}ate v1.0.0\u{202e}:\n    bin\n"),
         _ => ubuntu(program, args),
     });
     let r = scan(&exec).await;
+    let npm = by_key(&r, &format!("npm:{NPM22}:ev[2Jil"));
+    assert_eq!(
+        (npm.name.as_str(), npm.version.as_deref()),
+        ("ev[2Jil", Some("1.031m"))
+    );
+    let cargo = by_key(&r, "cargo:cr]0;xate");
+    assert_eq!(cargo.version.as_deref(), Some("1.0.0"));
     let pkg = r
         .components
         .iter()
-        .find(|c| c.kind == ComponentKind::Package)
+        .find(|c| c.source == "packages.dpkg")
         .unwrap();
     assert_eq!(
         (pkg.key.as_str(), pkg.name.as_str()),

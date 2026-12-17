@@ -1,0 +1,12 @@
+cargo-deny v0.22.3:
+    cargo-deny
+mytool v0.1.0 (/home/user/src/mytool):
+    mytool
+ripgrep v15.1.0:
+    rg
+sccache v0.10.0 (https://github.com/mozilla/sccache#3c4e1a2b):
+    sccache
+wasm-bindgen-cli v0.2.100:
+    wasm-bindgen
+    wasm-bindgen-test-runner
+    wasm2es6js

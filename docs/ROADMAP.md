@@ -131,7 +131,7 @@ Acceptance:
 - A v1 database fixture migrates to v2 with its scans intact; an older
   binary still refuses the v2 file.
 
-#### M2. Language package adapters
+#### M2. Language package adapters (done 2026-12-16, except pipx)
 
 Scope, on Windows, macOS, Linux and inside WSL, offline only:
 

@@ -1,0 +1,20 @@
+[
+  {
+    "path": "/home/user/.local/share/pnpm/global/5",
+    "private": true,
+    "dependencies": {
+      "@biomejs/biome": {
+        "from": "@biomejs/biome",
+        "version": "2.1.2",
+        "resolved": "https://registry.npmjs.org/@biomejs/biome/-/biome-2.1.2.tgz",
+        "path": "/home/user/.local/share/pnpm/global/5/node_modules/.pnpm/@biomejs+biome@2.1.2/node_modules/@biomejs/biome"
+      },
+      "typescript": {
+        "from": "typescript",
+        "version": "5.9.3",
+        "resolved": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+        "path": "/home/user/.local/share/pnpm/global/5/node_modules/.pnpm/typescript@5.9.3/node_modules/typescript"
+      }
+    }
+  }
+]

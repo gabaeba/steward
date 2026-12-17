@@ -11,6 +11,7 @@ use steward_core::{
 
 pub mod exec;
 pub mod identity;
+pub mod langpkg;
 pub mod macos;
 pub mod resources;
 pub mod tools;

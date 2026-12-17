@@ -28,8 +28,23 @@ generated in the documented format, because no such system was available.
 | `unix/pacman-Q.txt` | synthesized: `pacman -Q` format |
 | `unix/flatpak-list.txt` | synthesized: `flatpak list --app --columns=...` format |
 | `unix/snap-list.txt` | synthesized: `snap list` format |
-| `sim/locate-ubuntu-nvm.txt` | synthesized: locate output for a simulated Ubuntu with system node and two nvm nodes |
+| `sim/locate-ubuntu-nvm.txt` | synthesized: locate output for a simulated Ubuntu with system node, two nvm nodes (npm in each, pnpm in one), cargo and rustup in `~/.cargo/bin`, Go in `/usr/local/go/bin` |
 | `macos/sw_vers.txt` | synthesized: `sw_vers` format |
 | `macos/ioreg-platform.txt` | synthesized: `ioreg -rd1 -c IOPlatformExpertDevice` excerpt, fake UUID and serial |
 | `macos/Info-xml.plist`, `macos/Info-binary.plist` | synthesized: generated with Python `plistlib` (XML and binary) |
 | `windows/uninstall-entries.json` | mixed: 7-Zip, Git, AddressBook, Connection Manager and VC++ runtime entries recorded from a Windows 11 registry (values only); update/hotfix and HKCU entries synthesized |
+| `lang/npm-ls-windows.json` | recorded: `npm ls -g --json --depth=0`, npm 11.17.0 (Node 24.19.0), Windows 11 |
+| `lang/npm-ls-nvm22.json` | recorded: same command, npm 10.9.9 under nvm Node 22, Ubuntu 26.04 on WSL2 |
+| `lang/npm-ls-problems.json` | synthesized: npm listing with a top-level `problems` array, an invalid and a missing (versionless) dependency |
+| `lang/pnpm-ls-empty.json` | recorded: `pnpm ls -g --json`, pnpm under nvm Node 22 with an empty global dir, Ubuntu 26.04 on WSL2 |
+| `lang/pnpm-ls.json` | synthesized: pnpm global listing with two dependencies |
+| `lang/cargo-install-list-windows.txt` | recorded: `cargo install --list`, cargo 1.100.1, Windows 11 |
+| `lang/cargo-install-list.txt` | synthesized: registry crates, a path-sourced and a git-sourced crate, a crate with three binaries |
+| `lang/pip-list-user-empty.json` | recorded: `pip list --user --format=json --disable-pip-version-check --no-input`, pip 26.2.1, Windows 11 |
+| `lang/pip-list-user.json` | synthesized: same format, names that need PEP 503 normalization and an editable install |
+| `lang/uv-tool-list-windows.txt` | synthesized: `uv tool list --show-paths --show-version-specifiers` format from uv's docs, two tools (one with a specifier), Windows paths |
+| `lang/go-env-windows.json` | recorded: `go env -json GOBIN GOPATH GOROOT`, Go 1.27.0, Windows 11 |
+| `lang/go-version-m-windows.txt` | recorded: `go version -m <GOBIN>`, Go 1.27.0, Windows 11; trimmed to three binaries and five `dep` lines for gopls |
+| `lang/rustup-toolchain-list-windows.txt` | recorded: `rustup toolchain list -v`, rustup 1.29.3, Windows 11 |
+| `lang/rustup-toolchain-list-wsl.txt` | recorded: same command, Ubuntu 26.04 on WSL2 |
+| `lang/rustc-version.txt` | recorded: `<toolchain>\bin\rustc.exe --version` of the stable toolchain, Rust 1.100.1, Windows 11 |

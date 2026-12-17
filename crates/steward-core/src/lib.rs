@@ -207,6 +207,16 @@ pub mod ecosystem {
     pub const WINDOWS_REGISTRY: &str = "windows-registry";
     /// The package id is `CFBundleIdentifier`.
     pub const MACOS_BUNDLE: &str = "macos-bundle";
+    /// npm and pnpm globals. The package id is the package name.
+    pub const NPM: &str = "npm";
+    /// `cargo install` crates from the registry. The package id is the crate name.
+    pub const CRATES_IO: &str = "crates.io";
+    /// pip user installs and uv tools. The package id is the PEP 503 normalized name.
+    pub const PYPI: &str = "pypi";
+    /// Go binaries. The package id is the main module path.
+    pub const GO: &str = "go";
+    /// rustup toolchains. The package id is the toolchain name.
+    pub const RUSTUP: &str = "rustup";
 }
 
 /// One installed thing. `key` identifies the install across scans of the same environment.

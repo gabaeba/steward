@@ -16,18 +16,20 @@ cargo test --workspace --locked
 | os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision | `steward-discovery/src/unix.rs` | fixtures |
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
 | Java, Go, Python, Node version outputs; install hints; dedupe; tool names safe for argv | `steward-discovery/src/tools.rs` | fixtures |
+| npm (with problems and a dependency without version), pnpm, `cargo install --list` (registry, path and git sources, several binaries), pip user list, PEP 503 names, uv tool list, `go env` binary directory, `go version -m`, `rustup toolchain list -v`, toolchain `rustc --version`; garbage rejected, empty listings accepted | `steward-discovery/src/langpkg.rs` | fixtures |
 | Registry uninstall filter, Windows 11 naming, verbatim paths, PATH walk | `steward-discovery/src/windows.rs` | fixtures; PATH walk on Windows only |
 | `Info.plist` XML and binary, bundle identifier | `steward-discovery/src/macos.rs` | fixtures |
 | ioreg UUID, machine id hashing | `steward-discovery/src/identity.rs` | fixtures |
 | WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
 | Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
+| Language packages in the simulated Ubuntu (npm per nvm node with distinct keys, npm exit 1 with problems, cargo, rustup with its toolchain's rustc, Go with a missing binary dir, pnpm/pip/uv unavailable), garbage from one listing, a timed-out install, skipped when the locate step fails; Windows mode (managers run directly, pip/pip3 per directory, pnpm global dir listed once, a failing toolchain rustc) | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v2 with every scan intact and identity backfilled per source, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip, retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
 | v1 code refuses a v2 database | `steward-store/src/lib.rs` | temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 72 tests pass and 2 are ignored (opt-in). On Linux and macOS
+On Windows: 85 tests pass and 2 are ignored (opt-in). On Linux and macOS
 the PATH-walk test is Windows-only, the locate-script test is unix-only and the
-real-WSL file is empty: 72 pass and 1 is ignored (measured in Ubuntu-26.04 on
+real-WSL file is empty: 85 pass and 1 is ignored (measured in Ubuntu-26.04 on
 WSL2, 2026-12-16).
 
 ## Linux gates from Windows

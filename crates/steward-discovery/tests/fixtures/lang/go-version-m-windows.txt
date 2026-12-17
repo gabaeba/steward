@@ -1,0 +1,35 @@
+C:\Users\user\go\bin\go.exe: go1.26.5
+	path	cmd/go
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	-gcflags=cmd/...=-dwarf=false
+	build	-trimpath=true
+	build	CGO_ENABLED=0
+	build	GOARCH=amd64
+	build	GOOS=windows
+	build	GOAMD64=v1
+C:\Users\user\go\bin\gofmt.exe: go1.26.5
+	path	cmd/gofmt
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	-gcflags=cmd/...=-dwarf=false
+	build	-trimpath=true
+	build	CGO_ENABLED=0
+	build	GOARCH=amd64
+	build	GOOS=windows
+	build	GOAMD64=v1
+C:\Users\user\go\bin\gopls.exe: go1.27.0
+	path	golang.org/x/tools/gopls
+	mod	golang.org/x/tools/gopls	v0.23.0	h1:Dn6mf9WXu9iLnTftDDMb9wV0c6Se7PjzEMqP0LEe08Y=
+	dep	github.com/BurntSushi/toml	v1.6.0	h1:dRaEfpa2VI55EwlIW72hMRHdWouJeRF7TPYhI+AUQjk=
+	dep	github.com/fatih/camelcase	v1.0.0	h1:hxNvNX/xYBp0ovncs8WyWZrOrpBNub/JfaMvbURyft8=
+	dep	github.com/fatih/gomodifytags	v1.17.1-0.20250423142747-f3939df9aa3c	h1:dDSgAjoOMp8da3egfz0t2S+t8RGOpEmEXZubcGuc0Bg=
+	dep	github.com/fatih/structtag	v1.2.0	h1:/OdNE99OxoI/PqaW/SuSK9uxxT3f/tcSZgon/ssNSx4=
+	dep	github.com/fsnotify/fsnotify	v1.9.0	h1:2Ml+OJNzbYCTzsxtv8vKSFD9PbJjmhYF14k/jKC7S9k=
+	build	-buildmode=exe
+	build	-compiler=gc
+	build	DefaultGODEBUG=tracebacklabels=0,x509sslcertoverrideplatform=0
+	build	CGO_ENABLED=0
+	build	GOARCH=amd64
+	build	GOOS=windows
+	build	GOAMD64=v1

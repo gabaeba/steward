@@ -12,6 +12,12 @@ use crate::exec::{Exec, sh};
 pub const OWN_DIR_FIRST_SCRIPT: &str = r#"# steward-probe
 PATH="$1:$PATH"; export PATH; shift; exec "$@""#;
 
+/// The directory of a unix path, the `$1` of [`OWN_DIR_FIRST_SCRIPT`].
+pub(crate) fn own_dir(path: &str) -> &str {
+    path.rsplit_once('/')
+        .map_or("/", |(d, _)| if d.is_empty() { "/" } else { d })
+}
+
 pub const SOURCE: &str = "tools";
 const PROBE_CONCURRENCY: usize = 8;
 
@@ -147,11 +153,7 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
     let results: Vec<_> = stream::iter(jobs)
         .map(|(spec, c)| async move {
             let r = if own_dir_first {
-                let dir = c
-                    .path
-                    .rsplit_once('/')
-                    .map_or("/", |(d, _)| if d.is_empty() { "/" } else { d });
-                let mut args = vec![dir, c.path.as_str()];
+                let mut args = vec![own_dir(&c.path), c.path.as_str()];
                 args.extend_from_slice(spec.args);
                 sh(exec, OWN_DIR_FIRST_SCRIPT, &args).await
             } else {

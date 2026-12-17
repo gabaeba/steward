@@ -10,6 +10,7 @@ use steward_core::{
 };
 
 use crate::exec::{Exec, sh};
+use crate::langpkg;
 use crate::tools::{self, Candidate};
 
 /// Lists search-path directories and candidate executables. Reads directory entries only.
@@ -459,13 +460,19 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
                     .detail(format!("locate step: {e}"))
                     .took(t),
             );
-            if !opts.macos {
-                for (id, ..) in PACKAGE_SOURCES {
-                    out.capabilities.push(
-                        Capability::new(*id, CapabilityStatus::Skipped)
-                            .detail("locate step failed"),
-                    );
-                }
+            let os_packages = if opts.macos {
+                &PACKAGE_SOURCES[..0]
+            } else {
+                PACKAGE_SOURCES
+            };
+            for id in os_packages
+                .iter()
+                .map(|(id, ..)| *id)
+                .chain(langpkg::CAPABILITIES)
+            {
+                out.capabilities.push(
+                    Capability::new(id, CapabilityStatus::Skipped).detail("locate step failed"),
+                );
             }
             return out;
         }
@@ -490,6 +497,8 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
             .items(probed.components.len())
             .took(t),
     );
+    // After the tools capability took its time, so its duration covers only the probes.
+    let (lang_caps, lang_comps) = langpkg::discover(exec, &probed.components, true).await;
     out.components = probed.components;
     out.path_entries = located.path_entries;
 
@@ -520,6 +529,8 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
             out.capabilities.push(cap.took(t));
         }
     }
+    out.capabilities.extend(lang_caps);
+    out.components.extend(lang_comps);
     out
 }
 
