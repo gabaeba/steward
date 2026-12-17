@@ -94,7 +94,8 @@ the rest of ADR-022's list.
 - OSV.dev also gets the newer version a registry or apt named, to see which
   advisories an update fixes, and the ids of advisory records steward reads.
 - Names that stay here: packages the manager says did not come from its public
-  registry (linked npm and pnpm packages, editable pip installs, cargo, uv and
+  registry (linked npm packages, every pnpm package pnpm does not say is from
+  the registry, editable pip installs, cargo, uv and
   pipx installs from a path or URL, pipx installs with another index, Go
   binaries built from a local checkout and modules matching `GOPRIVATE` or
   `GONOPROXY`), Debian packages whose installed version is not from the

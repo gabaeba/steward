@@ -38,6 +38,7 @@ generated in the documented format, because no such system was available.
 | `lang/npm-ls-problems.json` | synthesized: npm listing with a top-level `problems` array, an invalid and a missing (versionless) dependency |
 | `lang/npm-ls-linked.json` | recorded: same command, npm 10.9.9, Ubuntu 26.04 on WSL2, in a throwaway prefix where `npm install -g <directory>` linked a local package; the `npm` entry is added by hand |
 | `lang/pnpm-ls-empty.json` | recorded: `pnpm ls -g --json`, pnpm under nvm Node 22 with an empty global dir, Ubuntu 26.04 on WSL2 |
+| `lang/pnpm-ls-v12-wsl.json` | recorded: same command, pnpm 12.16.1 in a throwaway global directory with a local directory, a tarball and a registry package (`is-number`) installed: pnpm lists them alike, Ubuntu 26.04 on WSL2 |
 | `lang/pnpm-ls.json` | synthesized: pnpm global listing with two dependencies |
 | `lang/cargo-install-list-windows.txt` | recorded: `cargo install --list`, cargo 1.100.1, Windows 11 |
 | `lang/cargo-install-list.txt` | synthesized: registry crates, a path-sourced and a git-sourced crate, a crate with three binaries |

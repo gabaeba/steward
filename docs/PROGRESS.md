@@ -345,11 +345,20 @@ Found on the way and fixed:
 - Scans gave linked npm packages, editable pip installs, uv tools from a local
   file and Go binaries built from a checkout their public ecosystem, so a check
   would have sent private names to public registries.
-- A fresh-context review of the finished change found nine defects, all fixed
-  before the commit. The serious ones: scans stored by an older steward still
+- A fresh-context review of the finished change found nine defects. Seven were
+  fixed before the commit. Two were only reduced: npm requests may take 120 s
+  instead of 30 s, but a link too slow for that still stops the source; and a
+  withdrawn installed version is shown, but not when it is a pre-release or
+  older than the 100 newest stable releases. The fixes were not reviewed again.
+  The serious ones: scans stored by an older steward still
   carried those names; in two states of the store OSV was sent names the
   printed list left out; and packages from a vendor's archive read as "no
   advisory listed". The last needed a new offline adapter, `origins.apt`.
+- After the first push, real throwaway installs showed that pnpm 12 lists a
+  linked local package exactly like a registry one, so its name would have been
+  sent; the test had assumed an older format. pnpm packages are now asked about
+  only when pnpm names the registry. Editable pip and pipx path installs
+  reported what the tests assume.
 - Fourteen rules of the check and the adapters were broken on purpose, one at a
   time. A test failed for each, after two tests that were too weak were
   tightened.
@@ -376,6 +385,8 @@ Tested:
   listed host, all to port 443.
 - No network at all (`unshare -rn steward check` inside Ubuntu-26.04): 695 of
   695 packages "insufficient information", 10 s, exit code 0.
+- Linux build inside Ubuntu-26.04, real check: 695 packages, 19 requests, 32.5 s.
+- The GUI automation script passes on this build (schema v5, new settings).
 - Certificates: expired, self-signed, untrusted root and wrong host name are
   refused, and so is plain HTTP (a test program with the same client settings).
 - The database grows to 1.04 MiB with 4 scans of each environment and 466

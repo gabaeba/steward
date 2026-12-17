@@ -492,7 +492,9 @@ pub fn parse_pnpm(text: &str) -> Result<Vec<Component>, String> {
                     location: Some(path.clone()),
                     ..package(
                         PNPM,
-                        d.ecosystem(),
+                        // pnpm 12 lists linked, tarball and registry packages alike. Only a
+                        // package it says is from the registry counts as public.
+                        d.resolved.as_ref().and_then(|_| d.ecosystem()),
                         Scheme::Semver,
                         &name,
                         d.version.as_deref(),
@@ -921,6 +923,12 @@ mod tests {
         );
         assert_eq!(biome.version.as_deref(), Some("2.1.2"));
         assert_eq!(biome.ecosystem.as_deref(), Some("npm"));
+        let v12 = parse_pnpm(&fixture("pnpm-ls-v12-wsl.json")).unwrap();
+        assert_eq!(v12.len(), 3);
+        assert!(
+            v12.iter().all(|c| c.ecosystem.is_none()),
+            "origin not stated"
+        );
         let linked =
             r#"[{"path": "/g", "dependencies": {"mine": {"version": "link:../../src/mine"}}}]"#;
         assert_eq!(parse_pnpm(linked).unwrap()[0].ecosystem, None);

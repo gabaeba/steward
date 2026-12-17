@@ -306,7 +306,8 @@ fn item(
 ) -> Answer<Item> {
     let Some(ecosystem) = c.ecosystem.as_deref() else {
         return Err(if c.source.starts_with("packages.") {
-            "not from a public registry or the distribution, so the name is never sent".into()
+            "not known to be from a public registry or the distribution, so the name is never sent"
+                .into()
         } else {
             "no online source yet: tools on the search path".into()
         });

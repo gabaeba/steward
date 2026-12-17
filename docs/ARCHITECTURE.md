@@ -262,12 +262,13 @@ after another.
 
 - A package gets its ecosystem only when nothing says it came from elsewhere
   than the public registry, because an online check sends names by ecosystem.
-  No ecosystem: npm and pnpm packages whose `resolved` is not on
-  `registry.npmjs.org` or whose version is a `link:` or `file:`; cargo crates
-  with a path or git source; editable pip installs; uv tools and pipx
-  applications asked for by path or URL, or with another index; Go modules without a checksum on
-  their `mod` line (built from a local checkout) or matching `GOPRIVATE` or
-  `GONOPROXY`.
+  No ecosystem: npm packages whose `resolved` is not on `registry.npmjs.org`;
+  pnpm packages unless `resolved` is there (pnpm 12 leaves it out and lists
+  local, tarball and registry packages alike, so none of them is asked about);
+  cargo crates with a path or git source; editable pip installs; uv tools and
+  pipx applications asked for by path or URL, or with another index; Go modules
+  without a checksum on their `mod` line (built from a local checkout) or
+  matching `GOPRIVATE` or `GONOPROXY`.
 - For Go the binary directory is `GOBIN`, otherwise `bin` under the first
   `GOPATH` entry. When it does not exist (checked with `[ -d "$1" ]` on unix,
   in Rust on Windows) the source is available with no items.

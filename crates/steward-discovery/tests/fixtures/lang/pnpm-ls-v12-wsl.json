@@ -1,0 +1,23 @@
+[
+  {
+    "path": "/home/user/.local/share/pnpm/global/v11",
+    "private": true,
+    "dependencies": {
+      "@private/linked-tool": {
+        "from": "@private/linked-tool",
+        "version": "1.2.3",
+        "path": "/home/user/.local/share/pnpm/global/v11/26a4e-18f1f1d9602dbfc8-0/node_modules/@private/linked-tool"
+      },
+      "is-number": {
+        "from": "is-number",
+        "version": "7.0.0",
+        "path": "/home/user/.local/share/pnpm/global/v11/26a4e-18f1f1d962e937b7-2/node_modules/is-number"
+      },
+      "tar-tool": {
+        "from": "tar-tool",
+        "version": "0.9.0",
+        "path": "/home/user/.local/share/pnpm/global/v11/26a4e-18f1f1d9626b5bb2-1/node_modules/tar-tool"
+      }
+    }
+  }
+]

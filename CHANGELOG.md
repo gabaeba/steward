@@ -106,8 +106,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   upgrades an older database automatically the first time it opens it; a
   steward built before this change refuses the upgraded file.
 - Packages that did not come from their public registry or distribution have
-  no `ecosystem` in `--json` output: linked npm and pnpm packages, editable
-  pip installs, uv tools and pipx applications installed from a path, a URL or
+  no `ecosystem` in `--json` output: linked npm packages, pnpm packages when
+  pnpm does not name the registry (pnpm 12 never does), editable pip installs, uv tools and pipx applications installed from a path, a URL or
   another index, Go binaries built from a local checkout, modules matching
   `GOPRIVATE` or `GONOPROXY`, and dpkg packages from a vendor's archive or a
   local file. `steward check` asks for a new scan when the latest one is older

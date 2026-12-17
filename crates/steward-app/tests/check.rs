@@ -341,7 +341,7 @@ fn a_check_sends_only_what_the_dry_run_listed() {
                 &["Some App".into()][..]
             ),
             (
-                "not from a public registry or the distribution, so the name is never sent",
+                "not known to be from a public registry or the distribution, so the name is never sent",
                 &["linked-tool".into(), "docker-ce".into()][..]
             ),
             ("the installed version cannot be read", &["odd".into()][..]),
