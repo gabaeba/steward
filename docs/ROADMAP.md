@@ -186,8 +186,14 @@ Scope:
 - Screens from the agreed mockup: overview, environment selector with the
   Windows host apart from WSL distros, environments, inventory (filter,
   sort, search), changes, health with "mark as expected" stored per finding.
-  Light and dark themes, keyboard navigation, accessible names. The Scan
-  button runs the same scan as the CLI.
+  Keyboard navigation and accessible names. The Scan button runs the same
+  scan as the CLI.
+- A Settings screen, opened from a header button, saved in a config file
+  the CLI also reads: theme (system, light, dark), the view to open on,
+  scan on launch, which WSL distros to scan, what to do with stopped
+  distros, history size, and data export and deletion. M5 adds the
+  online-check settings (when, sources, how advisories are checked, cache),
+  M6 the waiting periods, M7 the notification settings.
 - CI: the Linux job installs GPUI's libraries; the aarch64 cross build
   excludes `steward-gui`.
 
