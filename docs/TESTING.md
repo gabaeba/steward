@@ -127,7 +127,7 @@ computers. The measurements behind them are in `PROGRESS.md`.
 - A check's time is mostly waiting: Chocolatey's pace alone is 156 s for 27 packages. No test
   may use the network, so nothing checks those two budgets by itself.
 - `budgets.ps1` opens the window six times, so run it only when nobody uses the computer. It
-  passed once, on 2026-12-17.
+  passed three times on 2026-12-17.
 
 ## Desktop window (manual, Windows)
 
@@ -187,8 +187,9 @@ It exits with 1 on any failure. `-Display` picks another display (default
 focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
 Select) brings it to the front; reading the tree does not (measured 2026-12-17
 with `focus-probe.ps1` outside the repository; GPUI has no activation call on
-that path). The likely cause, not confirmed yet, is UI Automation's own `AutoSetFocus`: on
-by default, it sets the focus before most actions. So after
+that path). The cause is UI Automation's own `AutoSetFocus`: on by default, it sets the focus
+before most actions. UI Automation's COM client can turn it off, but only while its process
+has not used .NET's client, which this script uses throughout (measured 2026-12-17). So after
 every action the script checks the foreground window and stops at once, closing
 steward, when it belongs to steward, unless `-AllowFocus` is given. Run it with
 `-AllowFocus -Dialogs` only when nobody else is using the computer.

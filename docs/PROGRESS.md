@@ -728,16 +728,30 @@ real v8 database, one run:
 | Idle, window open, untouched, 30 s | 0.57 % of one core | 1.67 % | 2 % |
 | Working set | 58.8 MiB | 58.8 MiB | 100 MiB |
 
-All within budget, and the window closed with exit code 0 each time. Idle is three times M7's
-and close to its budget, in a single run beside other work: not yet known whether that is
-noise or the update. Under WSLg the updated window has not been opened.
+All within budget, and the window closed with exit code 0 each time. Two more runs in a second
+slot, again beside Agent Studio's window (5.7 % of the CPU): start medians 537 and 499 ms,
+idle 0.10 % and 0.21 %, working set 58.7 and 59.2 MiB. The 1.67 % of the first run was a
+one-off.
 
-The focus probe, in the same slot: with `AutoSetFocus` turned off, the window stayed behind
-through an Invoke, a Toggle and a Select. It is not confirmed yet. The run with the switch on,
-the comparison, stopped when the probe could not find the Settings button in the second
-window, and the probe did not check that each action took effect. A corrected probe, which
-waits for the controls and reads each effect, was refused before it ran: the session could not
-ask for permission.
+Under WSLg the updated Linux build (zbus 6.7.0) opened its window, "steward (Ubuntu-26.04)",
+on a scan made inside the distro, and a capture showed its Overview with real data (717
+components, 22 updates, "3 security updates recommended", as in M7). It renders in software,
+as before.
+
+Why the window script takes the focus, found with a probe that acts through UI Automation's COM
+client (`IUIAutomation2`) and checks the foreground window and each action's effect:
+
+| Client state | Section Overview, Settings, a switch, Section Inventory |
+|---|---|
+| `AutoSetFocus` on (the default) | steward came to the front after each of the 3 actions tried |
+| `AutoSetFocus` off | stayed behind through every action, in each of 3 windows (3, 3 and 4 actions); the effects read in the last two were there |
+| `AutoSetFocus` off, after the same process read the window through .NET's `System.Windows.Automation` | came to the front after each of the 4 actions |
+
+So the switch is the cause, but it holds only in a process that has not used .NET's UI
+Automation client, which has no such switch. The window script finds and reads every control
+through .NET. Moving only its actions to the COM client was tried and failed the same way: the
+script stopped itself at its first action. The script stays a tool for when nobody uses the
+computer. Running it while the owner works would need every read moved to the COM client too.
 
 Database, 52 real scans of each environment with 50 kept: 221,184 bytes after one scan of
 each, 1,691,648 after 10, 8,298,496 after 50. The answers of a full check add about

@@ -706,7 +706,8 @@ Status: accepted by the owner on 2026-12-17, before M8.
   for. The evidence is WSL2 (Ubuntu-26.04) and, once it runs again, CI's Linux job, and
   `PLATFORM_SUPPORT.md` says so wherever it counts: the window was seen only under WSLg, and
   its notification on Linux stays at level 2.
-- The window's UI Automation script brings steward to the front. The likely cause is
-  UI Automation's own `AutoSetFocus`, on by default, which sets the focus before most actions
-  (Microsoft's documentation of `IUIAutomation2`). A probe that turns it off is ready and
-  runs when the owner is away.
+- The window's UI Automation script brings steward to the front. The cause, measured while the
+  owner was away: UI Automation's own `AutoSetFocus`, on by default, which sets the focus
+  before most actions (Microsoft's documentation of `IUIAutomation2`). The COM client can turn
+  it off, but that holds only in a process that has not used .NET's client, and the script
+  reads through .NET. The script stays a tool for when nobody uses the computer.
