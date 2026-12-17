@@ -170,8 +170,8 @@ advisories in a separate small Linux job.
 ## ADR-015: development and main, CI on main only
 
 Decided by the owner on 2026-12-16 to save Actions minutes. `development` is the
-perpetual integration branch and the GitHub default branch; all work targets
-it. `main` changes only when `development` is promoted, and every promotion bumps
+perpetual integration branch; all work targets it (`main` is the GitHub default
+branch since 2026-12-17, see below). `main` changes only when `development` is promoted, and every promotion bumps
 the workspace version. CI runs only on pushes to `main` (plus manual
 `workflow_dispatch`), never on `development`, feature branches or pull requests.
 Release builds come from `main` after CI passes.
@@ -182,8 +182,10 @@ a manual CI run on `development` before promoting avoids that at the cost of one
 extra run.
 
 The integration branch was named `develop` until 2026-12-17, when the owner
-renamed it `development` (on GitHub with its history, and as the default
-branch). `main` keeps its name.
+renamed it `development` (on GitHub with its history). The same day the
+owner made `main` the GitHub default branch, with the rule that all
+development still targets `development`: work starts from it and pull
+requests use it as their base (AGENTS.md, "Branches, CI and releases").
 
 ## ADR-016: No release until the owner accepts a first version
 

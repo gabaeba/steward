@@ -101,9 +101,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Branches, CI and releases
 
-- `development` is the perpetual integration branch and the repository default.
-  All work targets `development`: commit there directly for small changes, or use
-  a short-lived feature branch merged into `development` for larger ones.
+- `main` is the GitHub default branch, but development never targets it.
+  `development` is the perpetual integration branch, and all work targets it:
+  start every change from `development`, commit there directly for small
+  changes, or use a short-lived feature branch created from `development` and
+  merged back into it for larger ones. A pull request's base is always
+  `development` (`gh pr create --base development`, since GitHub proposes
+  `main`). Clones check out `main` by default: switch to `development` before
+  working.
 - `main` holds released versions only. It changes only by promoting `development`
   to `main`, and a promotion always bumps the version.
 - Promote only when the owner asks for a release (ADR-016).
