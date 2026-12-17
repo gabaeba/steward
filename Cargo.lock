@@ -727,11 +727,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "steward-cli"
+name = "steward-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clap",
  "directories",
  "serde",
  "serde_json",
@@ -739,8 +738,23 @@ dependencies = [
  "steward-discovery",
  "steward-store",
  "tempfile",
- "tokio",
  "tracing",
+]
+
+[[package]]
+name = "steward-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "serde",
+ "serde_json",
+ "steward-app",
+ "steward-core",
+ "steward-discovery",
+ "steward-store",
+ "tempfile",
+ "tokio",
  "tracing-subscriber",
 ]
 

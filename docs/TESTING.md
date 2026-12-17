@@ -24,16 +24,18 @@ cargo test --workspace --locked
 | WSL argv building and rejection, missing program, timeout kill | `steward-discovery/src/exec.rs` | unit + real process |
 | Simulated WSL Ubuntu (system node + two nvm nodes, dpkg only), timeouts, non-zero exits, garbage output, unreachable distro, control characters | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Language packages in the simulated Ubuntu (npm per nvm node with distinct keys, npm exit 1 with problems, cargo, rustup with its toolchain's rustc, Go with a missing binary dir, pnpm/pip/uv unavailable), garbage from one listing, a timed-out install, skipped when the locate step fails; Windows mode (managers run directly, pip/pip3 per directory, pnpm global dir listed once, a failing toolchain rustc) | `steward-discovery/tests/orchestration.rs` | fixture runner |
-| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v3 with every scan intact, identity backfilled per source and no candidates, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention, previous-scan lookup, component order | `steward-store/tests/store.rs` | temp SQLite |
-| v1 and v2 code refuse a v3 database | `steward-store/src/lib.rs` | temp SQLite |
+| Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v4 with every scan intact, identity backfilled per source, no candidates and no expected findings, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention (default and set, never below the scan just saved), previous-scan lookup, component order; expected findings: mark and unmark, per environment, item order ignored, changed or added items not expected, re-marking replaces, deleted with their environment | `steward-store/tests/store.rs` | temp SQLite |
+| v1, v2 and v3 code refuse a v4 database | `steward-store/src/lib.rs` | temp SQLite |
+| Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000 named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines and marks; data deletion | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
 | Update candidates in the simulated Ubuntu (55 attached to a recorded dpkg listing; base packages with 52 unmatched), apt-get failing or printing garbage, no dpkg packages, no apt-get; `/etc/wsl.conf` present, with issues, missing (exit 3), unreadable; Chocolatey listing through the probed `choco`, failing and missing | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Candidate text in `steward inventory` | `steward-cli/src/output.rs` | unit |
-| Real host: `scan --json` twice, then every read command as JSON, `data delete` | `steward-cli/tests/cli.rs` | real host, read-only |
+| Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `data export` to stdout and to a file (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 102 tests pass and 2 are ignored (opt-in), measured 2026-12-16.
+On Windows: 115 tests pass and 2 are ignored (opt-in), measured 2026-12-16
+after M4 part A.
 On Linux and macOS the PATH-walk test is Windows-only, the locate-script test
-is unix-only and the real-WSL file is empty: 102 pass and 1 is ignored
-(Ubuntu-26.04 on WSL2, 2026-12-16).
+is unix-only and the real-WSL file is empty: 115 pass and 1 is ignored
+(Ubuntu-26.04 on WSL2, 2026-12-16, after M4 part A).
 
 ## Linux gates from Windows
 

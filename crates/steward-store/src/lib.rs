@@ -8,10 +8,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use steward_core::text::now_ms;
 use steward_core::version::Scheme;
 use steward_core::{
-    CandidateVersion, Component, ComponentKind, EnvKind, Environment, Machine, ScanReport,
+    CandidateVersion, Component, ComponentKind, EnvKind, Environment, Finding, Machine, ScanReport,
 };
 
-/// Scans kept per environment; older ones are deleted with their components.
+/// Default number of scans kept per environment; older ones are deleted with their
+/// components. See [`Store::set_retention`].
 pub const RETENTION: usize = 50;
 
 const MIGRATIONS: &[&str] = &[
@@ -85,6 +86,17 @@ ALTER TABLE components ADD COLUMN candidate_version TEXT;
 ALTER TABLE components ADD COLUMN candidate_origin TEXT;
 ALTER TABLE components ADD COLUMN candidate_as_of INTEGER;
 "#,
+    // v4 (Phase 2, M4): findings the user marked as expected, with the finding's sorted items
+    // at that time as a JSON array. A mark applies only while the items are unchanged.
+    r#"
+CREATE TABLE expected_findings (
+    environment_id TEXT NOT NULL REFERENCES environments(id) ON DELETE CASCADE,
+    finding_id TEXT NOT NULL,
+    items TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (environment_id, finding_id)
+);
+"#,
 ];
 
 #[derive(Debug, thiserror::Error)]
@@ -121,6 +133,7 @@ pub struct EnvironmentSummary {
 
 pub struct Store {
     conn: Connection,
+    retention: usize,
 }
 
 impl Store {
@@ -135,7 +148,16 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrate(&mut conn, MIGRATIONS)?;
-        Ok(Self { conn })
+        Ok(Self {
+            conn,
+            retention: RETENTION,
+        })
+    }
+
+    /// Scans kept per environment from the next [`Store::save_scan`] on (at least 1, so the
+    /// scan just saved is never deleted). Defaults to [`RETENTION`].
+    pub fn set_retention(&mut self, scans: usize) {
+        self.retention = scans.max(1);
     }
 
     pub fn schema_version(&self) -> Result<i64> {
@@ -233,7 +255,7 @@ impl Store {
         tx.execute(
             "DELETE FROM scans WHERE environment_id = ?1 AND id NOT IN
              (SELECT id FROM scans WHERE environment_id = ?1 ORDER BY id DESC LIMIT ?2)",
-            params![report.environment.id, RETENTION as i64],
+            params![report.environment.id, self.retention as i64],
         )?;
         tx.commit()?;
         Ok(scan_id)
@@ -332,6 +354,48 @@ impl Store {
             .collect()
     }
 
+    /// Marks a finding of an environment as expected, replacing an earlier mark of the same
+    /// finding id. The finding's items are stored sorted.
+    pub fn mark_expected(&self, environment: &Environment, finding: &Finding) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO expected_findings (environment_id, finding_id, items, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(environment_id, finding_id) DO UPDATE SET items = ?3, created_at = ?4",
+            params![
+                environment.id,
+                finding.id,
+                serde_json::to_string(&sorted_items(finding))?,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the mark of a finding. Returns false when there was none.
+    pub fn unmark_expected(&self, environment: &Environment, finding_id: &str) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM expected_findings WHERE environment_id = ?1 AND finding_id = ?2",
+            params![environment.id, finding_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Marked findings of an environment as `(finding id, sorted items)`, by finding id.
+    pub fn expected(&self, environment: &Environment) -> Result<Vec<(String, Vec<String>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT finding_id, items FROM expected_findings
+             WHERE environment_id = ?1 ORDER BY finding_id",
+        )?;
+        let rows = stmt.query_map(params![environment.id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, items) = row?;
+            Ok((id, serde_json::from_str(&items)?))
+        })
+        .collect()
+    }
+
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
@@ -378,6 +442,20 @@ impl Store {
         rows.map(|row| row?.map_err(|kind| StoreError::Corrupt(format!("component kind {kind:?}"))))
             .collect()
     }
+}
+
+/// A finding's items, sorted: the form [`Store::mark_expected`] stores and compares.
+pub fn sorted_items(finding: &Finding) -> Vec<String> {
+    let mut items = finding.items.clone();
+    items.sort();
+    items
+}
+
+/// Whether `finding` is expected: marked for its id with exactly its current items.
+pub fn is_expected(finding: &Finding, marks: &[(String, Vec<String>)]) -> bool {
+    marks
+        .iter()
+        .any(|(id, items)| *id == finding.id && *items == sorted_items(finding))
 }
 
 fn kind_str(kind: EnvKind) -> &'static str {
@@ -462,18 +540,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_code_refuses_a_v3_database() {
+    fn older_code_refuses_a_v4_database() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("steward.db");
         drop(Store::open(&path).unwrap());
         let mut conn = Connection::open(&path).unwrap();
-        for supported in [1, 2] {
+        for supported in [1, 2, 3] {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 3,
+                    found: 4,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 3 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 4 > {supported}, got {other:?}"),
             }
         }
     }

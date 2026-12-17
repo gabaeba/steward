@@ -1,0 +1,434 @@
+//! What every steward front end shares: data locations, settings, the scan, reads of the
+//! store and data export and deletion. Returns data and errors; never prints.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use steward_core::diff::{Changes, diff};
+use steward_core::text::{format_utc, now_ms};
+use steward_core::{EnvKind, Environment, Finding, OsInfo, ScanReport};
+use steward_discovery::exec::{HostExec, WslExec};
+use steward_discovery::wsl::{self, Disposition, WslDistro};
+use steward_discovery::{scan_host, scan_wsl_distro};
+use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
+
+pub mod settings;
+
+use settings::{Settings, WslScan};
+
+/// The platform's local data directory for steward, if the user has a home directory.
+pub fn data_dir() -> Option<PathBuf> {
+    directories::ProjectDirs::from("", "", "steward").map(|d| d.data_local_dir().to_path_buf())
+}
+
+pub fn default_db() -> Result<PathBuf> {
+    Ok(data_dir()
+        .context("no home directory to store data in")?
+        .join("steward.db"))
+}
+
+/// Probe working directory on Windows. Always under the default data dir, never next to a
+/// `--db` file, so a database placed inside a project cannot put probes under that
+/// project's rust-toolchain.toml, global.json, package.json or go.mod.
+pub fn probe_path(db: &Path) -> PathBuf {
+    data_dir()
+        .unwrap_or_else(|| db.parent().unwrap_or(Path::new(".")).to_path_buf())
+        .join("probe-cwd")
+}
+
+/// Empty working directory for probes, so project files cannot change what a tool does.
+pub fn probe_dir(db: &Path) -> Result<PathBuf> {
+    if cfg!(unix) {
+        return Ok(PathBuf::from("/"));
+    }
+    let dir = probe_path(db);
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
+}
+
+/// What to scan besides the environment steward runs in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScanOptions {
+    /// WSL distros to scan by name.
+    pub wsl: Vec<String>,
+    /// Also scan every running WSL distro except Docker Desktop's.
+    pub all_running_wsl: bool,
+    /// Start a stopped distro named in `wsl` (ADR-007).
+    pub allow_start: bool,
+    /// Scans kept per environment.
+    pub retention: usize,
+}
+
+impl ScanOptions {
+    /// The scan the settings describe. A stopped distro is never started from settings:
+    /// only an explicit request (`--allow-start`, or the user's answer in the GUI) sets
+    /// `allow_start`.
+    pub fn from_settings(s: &Settings) -> Self {
+        Self {
+            wsl: match s.wsl.scan {
+                WslScan::Selected => s.wsl.distros.clone(),
+                WslScan::None | WslScan::AllRunning => Vec::new(),
+            },
+            all_running_wsl: s.wsl.scan == WslScan::AllRunning,
+            allow_start: false,
+            retention: s.history.scans_per_environment,
+        }
+    }
+}
+
+/// What happened to one environment during a scan.
+pub struct ScanOutcome {
+    pub scan_id: i64,
+    pub report: ScanReport,
+    /// Diff with the previous scan of the environment; `None` for its first scan.
+    pub changes: Option<Changes>,
+    /// Ids of the report's findings the user marked as expected (with unchanged items).
+    pub expected: Vec<String>,
+}
+
+pub struct ScanResult {
+    /// The environment steward runs in first, then each scanned WSL distro.
+    pub outcomes: Vec<ScanOutcome>,
+    /// Every WSL distro enumerated on the host.
+    pub distros: Vec<WslDistro>,
+    pub plan: Vec<(String, Disposition)>,
+    pub total_ms: u128,
+}
+
+/// Scans this machine and the WSL distros `opts` selects, saves each scan and diffs it with
+/// the previous one. Must run on a multi-thread tokio runtime.
+pub async fn scan(db: &Path, opts: &ScanOptions) -> Result<ScanResult> {
+    let started = Instant::now();
+    let mut store = Store::open(db).with_context(|| format!("opening {}", db.display()))?;
+    store.set_retention(opts.retention);
+    let cwd = probe_dir(db)?;
+
+    let host = scan_host(&HostExec::new(cwd.clone())).await;
+    store.save_machine(&host.machine)?;
+    let mut outcomes = vec![record(&mut store, host.report)?];
+
+    let plan = wsl::plan(
+        host.wsl_distros.as_deref(),
+        &opts.wsl,
+        opts.all_running_wsl,
+        opts.allow_start,
+    );
+    let distros = host.wsl_distros.unwrap_or_default();
+    for d in &distros {
+        store.save_environment(&wsl::environment(&host.machine.id, d))?;
+    }
+    for (name, disposition) in &plan {
+        let Some(d) = distros.iter().find(|d| &d.name == name) else {
+            continue;
+        };
+        if *disposition != Disposition::Scan {
+            continue;
+        }
+        tracing::info!(distro = %name, running = d.running(), "scanning WSL distro");
+        let env = wsl::environment(&host.machine.id, d);
+        let report = scan_wsl_distro(&WslExec::new(&d.name, cwd.clone()), env, d.vhdx_bytes).await;
+        outcomes.push(record(&mut store, report)?);
+    }
+
+    Ok(ScanResult {
+        outcomes,
+        distros,
+        plan,
+        total_ms: started.elapsed().as_millis(),
+    })
+}
+
+fn record(store: &mut Store, report: ScanReport) -> Result<ScanOutcome> {
+    let scan_id = store.save_scan(&report)?;
+    let previous = store.recent_scans(&report.environment, 2)?;
+    let changes = previous.get(1).map(|p| diff(&p.report, &report));
+    let marks = store.expected(&report.environment)?;
+    let expected = report
+        .findings
+        .iter()
+        .filter(|f| is_expected(f, &marks))
+        .map(|f| f.id.clone())
+        .collect();
+    Ok(ScanOutcome {
+        scan_id,
+        report,
+        changes,
+        expected,
+    })
+}
+
+/// Opens a database that must already exist (read commands never create one).
+pub fn open_existing(db: &Path) -> Result<Store> {
+    if !db.exists() {
+        bail!("no database at {}; run `steward scan` first", db.display());
+    }
+    Store::open(db).with_context(|| format!("opening {}", db.display()))
+}
+
+/// The environment `selector` names and up to `n` of its scans, newest first. Errors when
+/// the environment is unknown or has never been scanned.
+pub fn latest(store: &Store, selector: &str, n: usize) -> Result<(Environment, Vec<StoredScan>)> {
+    let env = store
+        .find_environment(selector)?
+        .with_context(|| format!("unknown environment {selector:?}; see `steward environments`"))?;
+    let scans = store.recent_scans(&env, n)?;
+    if scans.is_empty() {
+        bail!(
+            "{selector} has not been scanned yet; run `steward scan{}`",
+            wsl_hint(&env)
+        );
+    }
+    Ok((env, scans))
+}
+
+fn wsl_hint(env: &Environment) -> String {
+    match env.kind {
+        EnvKind::Wsl => format!(" --wsl {}", env.name),
+        EnvKind::Host => String::new(),
+    }
+}
+
+/// One environment with its latest scan's OS and, for WSL distros, the virtual disk file
+/// size and the space df reports as used on the root filesystem.
+pub type EnvironmentRow = (EnvironmentSummary, Option<OsInfo>, Option<(u64, u64)>);
+
+pub fn environment_rows(store: &Store) -> Result<Vec<EnvironmentRow>> {
+    let mut rows = Vec::new();
+    for s in store.environments()? {
+        let latest = store.recent_scans(&s.environment, 1)?.into_iter().next();
+        let Some(r) = latest.map(|x| x.report) else {
+            rows.push((s, None, None));
+            continue;
+        };
+        // Scans before M3 did not record the used space.
+        let disk = r.resources.wsl_vhdx_bytes.and_then(|vhdx| {
+            let root = r.resources.disks.iter().find(|d| d.mount == "/")?;
+            Some((vhdx, root.used_bytes?))
+        });
+        rows.push((s, r.os, disk));
+    }
+    Ok(rows)
+}
+
+/// Findings of a scan split into those that need attention and those the user marked as
+/// expected (with unchanged items).
+pub fn split_expected(
+    store: &Store,
+    env: &Environment,
+    findings: &[Finding],
+) -> Result<(Vec<Finding>, Vec<Finding>)> {
+    let marks = store.expected(env)?;
+    Ok(findings
+        .iter()
+        .cloned()
+        .partition(|f| !is_expected(f, &marks)))
+}
+
+/// Deletes the database (with its WAL files) and the probe directory when it is empty.
+/// Returns what was deleted.
+pub fn delete_data(db: &Path) -> Result<Vec<PathBuf>> {
+    let mut deleted = Vec::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = db.as_os_str().to_owned();
+        p.push(suffix);
+        let p = PathBuf::from(p);
+        if p.exists() {
+            std::fs::remove_file(&p).with_context(|| format!("deleting {}", p.display()))?;
+            deleted.push(p);
+        }
+    }
+    let probe = probe_path(db);
+    // remove_dir only succeeds on an empty directory, so nothing else is ever removed.
+    if probe.is_dir() && std::fs::remove_dir(&probe).is_ok() {
+        deleted.push(probe);
+    }
+    Ok(deleted)
+}
+
+/// Everything the store holds as one JSON document: machines, and for every environment its
+/// summary, its retained scans (newest first, with components and findings) and its
+/// expected findings.
+pub fn export(store: &Store) -> Result<Value> {
+    let summaries = store.environments()?;
+    let mut machines = Vec::new();
+    let mut environments = Vec::new();
+    for s in &summaries {
+        let env = &s.environment;
+        if !machines
+            .iter()
+            .any(|m: &Value| m["id"] == env.machine_id.as_str())
+            && let Some(m) = store.machine(&env.machine_id)?
+        {
+            machines.push(serde_json::to_value(m)?);
+        }
+        // Every retained scan: the limit only has to exceed the retention.
+        let scans: Vec<Value> = store
+            .recent_scans(env, usize::MAX >> 1)?
+            .into_iter()
+            .map(|s| {
+                let r = s.report;
+                json!({
+                    "id": s.id,
+                    "started_at": format_utc(r.started_at_ms),
+                    "duration_ms": r.duration_ms,
+                    "os": r.os,
+                    "resources": r.resources,
+                    "capabilities": r.capabilities,
+                    "components": r.components,
+                    "findings": r.findings,
+                })
+            })
+            .collect();
+        let expected: Vec<Value> = store
+            .expected(env)?
+            .into_iter()
+            .map(|(id, items)| json!({ "finding_id": id, "items": items }))
+            .collect();
+        environments.push(json!({
+            "selector": env.selector(),
+            "environment": env,
+            "last_seen": format_utc(s.last_seen_ms),
+            "scan_count": s.scan_count,
+            "last_scan": s.last_scan_ms.map(format_utc),
+            "scans": scans,
+            "expected_findings": expected,
+        }));
+    }
+    Ok(json!({
+        "steward_version": env!("CARGO_PKG_VERSION"),
+        "schema_version": store.schema_version()?,
+        "exported_at": format_utc(now_ms()),
+        "machines": machines,
+        "environments": environments,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
+
+    use super::*;
+    use steward_core::{Hardware, Machine, Severity};
+
+    fn finding(id: &str, items: &[&str]) -> Finding {
+        Finding {
+            id: id.into(),
+            severity: Severity::Notice,
+            summary: format!("{id} summary"),
+            items: items.iter().map(|i| i.to_string()).collect(),
+        }
+    }
+
+    fn store_with_scans(dir: &tempfile::TempDir) -> (Store, Environment) {
+        let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+        store
+            .save_machine(&Machine {
+                id: "m1".into(),
+                identity_stable: true,
+                hostname: Some("box".into()),
+                hardware: Hardware::default(),
+            })
+            .unwrap();
+        let env = Environment::host("m1");
+        for i in 0..2 {
+            store
+                .save_scan(&ScanReport {
+                    environment: env.clone(),
+                    started_at_ms: i,
+                    duration_ms: 1,
+                    os: None,
+                    resources: Default::default(),
+                    capabilities: Vec::new(),
+                    components: Vec::new(),
+                    findings: vec![
+                        finding("path.missing_entries", &["C:\\gone (missing)"]),
+                        finding("tools.multiple_installations", &["node: a, b"]),
+                    ],
+                })
+                .unwrap();
+        }
+        (store, env)
+    }
+
+    #[test]
+    fn options_follow_the_settings_and_never_start_a_distro() {
+        let mut s = Settings::default();
+        let o = ScanOptions::from_settings(&s);
+        assert_eq!(
+            o,
+            ScanOptions {
+                wsl: Vec::new(),
+                all_running_wsl: false,
+                allow_start: false,
+                retention: steward_store::RETENTION,
+            }
+        );
+        s.wsl.scan = WslScan::AllRunning;
+        s.wsl.distros = vec!["Debian".into()];
+        s.wsl.stopped = settings::Stopped::Ask;
+        s.history.scans_per_environment = 7;
+        let o = ScanOptions::from_settings(&s);
+        assert!(o.all_running_wsl && o.wsl.is_empty() && !o.allow_start);
+        assert_eq!(o.retention, 7);
+        s.wsl.scan = WslScan::Selected;
+        let o = ScanOptions::from_settings(&s);
+        assert!(!o.all_running_wsl && !o.allow_start);
+        assert_eq!(o.wsl, ["Debian"]);
+    }
+
+    #[test]
+    fn expected_findings_are_split_out_until_their_items_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, env) = store_with_scans(&dir);
+        let (_, scans) = latest(&store, "host", 1).unwrap();
+        let findings = &scans[0].report.findings;
+        store.mark_expected(&env, &findings[1]).unwrap();
+
+        let (open, expected) = split_expected(&store, &env, findings).unwrap();
+        assert_eq!(open, [findings[0].clone()]);
+        assert_eq!(expected, [findings[1].clone()]);
+
+        let mut changed = findings.clone();
+        changed[1].items.push("node: c".into());
+        let (open, expected) = split_expected(&store, &env, &changed).unwrap();
+        assert_eq!(open.len(), 2, "a changed finding needs attention again");
+        assert!(expected.is_empty());
+    }
+
+    #[test]
+    fn export_holds_every_scan_and_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, env) = store_with_scans(&dir);
+        store
+            .mark_expected(&env, &finding("path.missing_entries", &["x"]))
+            .unwrap();
+        let doc = export(&store).unwrap();
+        assert_eq!(doc["schema_version"], 4);
+        assert_eq!(doc["machines"][0]["hostname"], "box");
+        let host = &doc["environments"][0];
+        assert_eq!(host["selector"], "host");
+        let scans = host["scans"].as_array().unwrap();
+        assert_eq!(scans.len(), 2);
+        assert!(
+            scans[0]["id"].as_i64() > scans[1]["id"].as_i64(),
+            "newest first"
+        );
+        assert_eq!(scans[0]["findings"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            host["expected_findings"],
+            json!([{ "finding_id": "path.missing_entries", "items": ["x"] }])
+        );
+    }
+
+    #[test]
+    fn delete_data_removes_the_database_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("steward.db");
+        drop(store_with_scans(&dir));
+        let deleted = delete_data(&db).unwrap();
+        assert!(deleted.contains(&db));
+        assert!(!db.exists());
+    }
+}

@@ -3,16 +3,15 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
+use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
 use steward_core::text::format_utc;
 use steward_core::{
-    CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, OsInfo, ScanReport,
-    Severity,
+    CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
+    ScanReport, Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
-use steward_store::{EnvironmentSummary, StoredScan};
-
-use crate::ScanOutcome;
+use steward_store::StoredScan;
 
 const KINDS: [ComponentKind; 4] = [
     ComponentKind::Tool,
@@ -89,14 +88,14 @@ fn disposition_text(d: Option<&WslDistro>, disposition: Disposition) -> &'static
     }
 }
 
-pub fn print_scan(
-    db: &Path,
-    outcomes: &[ScanOutcome],
-    distros: &[WslDistro],
-    plan: &[(String, Disposition)],
-    total_ms: u128,
-    json: bool,
-) {
+pub fn print_scan(db: &Path, result: &ScanResult, json: bool) {
+    let ScanResult {
+        outcomes,
+        distros,
+        plan,
+        total_ms,
+    } = result;
+    let total_ms = *total_ms;
     if json {
         let scans: Vec<Value> = outcomes
             .iter()
@@ -112,6 +111,7 @@ pub fn print_scan(
                     "counts": counts(r).iter().map(|(k, n)| (k.as_str().to_string(), json!(n))).collect::<serde_json::Map<_, _>>(),
                     "capabilities": r.capabilities,
                     "findings": r.findings,
+                    "expected_findings": o.expected,
                     "changes": o.changes,
                 })
             })
@@ -161,10 +161,10 @@ pub fn print_scan(
                 env_flag(&r.environment)
             );
         }
-        if !r.findings.is_empty() {
+        let open = r.findings.len().saturating_sub(o.expected.len());
+        if open > 0 {
             println!(
-                "  {} finding(s) (steward health{})",
-                r.findings.len(),
+                "  {open} finding(s) (steward health{})",
                 env_flag(&r.environment)
             );
         }
@@ -191,10 +191,6 @@ fn env_flag(env: &Environment) -> String {
         format!(" --env {}", env.selector())
     }
 }
-
-/// One row of `steward environments`: the latest scan's OS and, for WSL distros, the virtual
-/// disk file size and the space df reports as used on the root filesystem.
-pub type EnvironmentRow = (EnvironmentSummary, Option<OsInfo>, Option<(u64, u64)>);
 
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
@@ -388,7 +384,14 @@ pub fn print_changes(
     }
 }
 
-pub fn print_health(env: &Environment, scan: &StoredScan, json: bool) {
+/// `findings` need attention; `expected` are the scan's findings the user marked as expected.
+pub fn print_health(
+    env: &Environment,
+    scan: &StoredScan,
+    findings: &[Finding],
+    expected: &[Finding],
+    json: bool,
+) {
     let failed: Vec<_> = scan
         .report
         .capabilities
@@ -399,20 +402,20 @@ pub fn print_health(env: &Environment, scan: &StoredScan, json: bool) {
         print_json(&json!({
             "environment": env.selector(),
             "scanned_at": format_utc(scan.report.started_at_ms),
-            "findings": scan.report.findings,
+            "findings": findings,
+            "expected": expected,
             "failed_capabilities": failed,
         }));
         return;
     }
-    if scan.report.findings.is_empty() && failed.is_empty() {
+    if findings.is_empty() && failed.is_empty() {
         println!(
             "{}: nothing needs attention (scan of {}).",
             env.selector(),
             format_utc(scan.report.started_at_ms)
         );
-        return;
     }
-    let mut findings = scan.report.findings.clone();
+    let mut findings = findings.to_vec();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
     for f in findings {
         let tag = match f.severity {
@@ -433,6 +436,9 @@ pub fn print_health(env: &Environment, scan: &StoredScan, json: bool) {
             ids.join(", "),
             env_flag(env)
         );
+    }
+    for f in expected {
+        println!("expected (marked): {} [{}]", f.summary, f.id);
     }
 }
 
@@ -470,6 +476,17 @@ pub fn print_data_path(db: &Path, json: bool) {
         print_json(&json!({ "database": db, "exists": db.exists() }));
     } else {
         println!("{}", db.display());
+    }
+}
+
+pub fn print_config_path(path: &Path, json: bool) {
+    let exists = path.exists();
+    if json {
+        print_json(&json!({ "config": path, "exists": exists }));
+    } else if exists {
+        println!("{}", path.display());
+    } else {
+        println!("{} (does not exist; defaults apply)", path.display());
     }
 }
 

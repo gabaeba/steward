@@ -1,24 +1,35 @@
 # Architecture
 
-A modular monolith: one binary, four crates with one-way dependencies.
+A modular monolith: five crates with one-way dependencies. `steward-cli`
+builds the `steward` binary; the `steward-gui` binary (M4 part B) will use
+`steward-app` the same way.
 
 ```
-steward-cli ──► steward-discovery ──► steward-core
-     │                                    ▲
-     └────────► steward-store ────────────┘
+steward-cli ──► steward-app ──► steward-discovery ──► steward-core
+                     │                                    ▲
+                     └────────► steward-store ────────────┘
 ```
+
+`steward-cli` also uses `steward-core` and `steward-store` types and
+`steward_discovery::local_selector` directly, for printing and the default
+`--env`.
 
 | Crate | Owns | Must not |
 |---|---|---|
 | `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries | know about platforms |
-| `steward-cli` | argument parsing, runtime, orchestration of a scan, text/JSON output | contain discovery logic |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks | know about platforms |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 
 ## Scan flow
 
-1. `steward scan` opens the store (creating it and applying migrations).
-2. `scan_host` runs on a multi-thread tokio runtime:
+1. `steward scan` reads the settings file and builds `ScanOptions` from it;
+   `--wsl` or `--all-running-wsl` replace the WSL choice, and only
+   `--allow-start` allows starting a stopped distro. `steward_app::scan`
+   opens the store (creating it and applying migrations) with the
+   settings' retention.
+2. `scan_host` runs on a multi-thread tokio runtime the CLI builds:
    - identity: platform machine id hashed with `sha256("steward-machine-v1:" + id)`,
      first 32 hex chars; falls back to a hostname hash flagged as unstable;
    - hardware and resources from sysinfo (memory, CPU list, disks only;
@@ -26,12 +37,45 @@ steward-cli ──► steward-discovery ──► steward-core
    - the platform adapter (below).
 3. Findings are computed from the scan data, every external string is
    sanitized (`ScanReport::sanitize`), and the report is saved with its
-   components in one transaction. Retention keeps 50 scans per environment.
+   components in one transaction. Retention keeps 50 scans per environment
+   by default (`history.scans_per_environment`, 2 to 1000).
 4. On Windows the WSL distro list is stored as environments. Distros selected
-   with `--wsl` or `--all-running-wsl` are scanned through `WslExec` and saved
-   as their own environments.
-5. The CLI diffs each saved scan with the previous scan of the same
-   environment and prints a short summary.
+   with `--wsl`, `--all-running-wsl` or the settings are scanned through
+   `WslExec` and saved as their own environments.
+5. `steward_app::scan` diffs each saved scan with the previous scan of the
+   same environment and notes which findings are marked as expected; the CLI
+   prints a short summary.
+
+## Settings (`steward_app::settings`)
+
+One JSON file, `config.json` in the platform's configuration directory
+(`directories::ProjectDirs::from("", "", "steward").config_dir()`), or the
+path given with `--config` or `STEWARD_CONFIG` (ADR-024). Every field has a
+default, so a missing file or a missing field means the default; unknown
+fields are ignored, so a newer steward's file still opens. Invalid JSON, an
+unknown enum value or `history.scans_per_environment` outside 2 to 1000 is
+an error naming the file; steward never falls back to defaults silently.
+`Settings::save` validates, writes a temporary file in the same directory
+and renames it over the old one. Fields: `theme`, `open_on`,
+`last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
+`wsl.stopped` and `history.scans_per_environment`; see `README.md`.
+
+## Expected findings
+
+`steward health --expect <id>` stores the finding's id and its items, sorted,
+for that environment (`expected_findings`). A finding counts as expected only
+while its current sorted items equal the stored ones
+(`steward_store::is_expected`); any change shows it again. `health` lists
+expected findings apart, and `scan` counts only the others.
+
+## Export
+
+`steward_app::export` builds one JSON document: `steward_version`,
+`schema_version`, `exported_at`, the machines (hostname and hardware
+summary), and per environment its summary, every retained scan newest first
+(OS, resources, capabilities, components, findings) and its expected
+findings. `steward data export` prints it or writes it to `--output`
+(refusing to overwrite without `--force`).
 
 Each adapter returns a `Capability { id, status, detail, item_count, duration_ms }`
 with status `available | unavailable | unsupported | failed | skipped`.
@@ -261,8 +305,8 @@ At most one finding per check:
 ## Storage (`steward-store`)
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
-findings as JSON text) and `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`). Migrations are an ordered SQL list tracked with
+findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
+`ON DELETE CASCADE`) and `expected_findings`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -272,6 +316,7 @@ only.
 | 1 | Phase 1 tables. |
 | 2 | `components` gains `ecosystem`, `package_id`, `package_version` and `scheme`. Existing rows are filled from their source; Debian source packages and macOS bundle ids were not recorded in v1 and stay empty until the next scan. A stored scheme this steward does not know reads as none. |
 | 3 | `components` gains `candidate_version`, `candidate_origin` and `candidate_as_of`. No backfill; a component has a candidate only when `candidate_version` is set. |
+| 4 | New table `expected_findings (environment_id, finding_id, items, created_at)`, primary key `(environment_id, finding_id)`, deleted with its environment. `items` is the finding's items, sorted, as a JSON array. |
 
 ## Environments
 

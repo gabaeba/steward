@@ -61,6 +61,7 @@ cargo build --release
 ./target/release/steward inventory --kind tool      # tool | package-manager | app | package
 ./target/release/steward inventory --search python
 ./target/release/steward health                     # diagnostics; prints little when healthy
+./target/release/steward health --expect path.missing_entries   # mark a finding as expected
 ./target/release/steward capabilities               # what each adapter could and could not do
 ./target/release/steward environments               # host and WSL distros
 ```
@@ -71,6 +72,51 @@ Every command accepts `--json`. Read commands take `--env host` or
 `--allow-start`, and never touches one in a transitional state such as
 `Compacting`; `--all-running-wsl` scans running distros except Docker
 Desktop's. Set `STEWARD_LOG=debug` to log each command steward runs to stderr.
+
+`health --expect <finding-id>` marks a finding of the latest scan as expected
+for that environment: `health` then lists it apart, as "expected (marked)",
+and says nothing needs attention when only expected findings remain. The mark
+holds only while the finding's items stay the same; a new item (another
+duplicate install, another missing PATH entry, a changed version) shows the
+finding again. `health --unexpect <finding-id>` removes the mark.
+
+## Settings
+
+steward reads an optional JSON settings file; the GUI (in progress) will edit
+it. `steward config path` prints where it is and whether it exists, and
+`steward config show` prints the settings in effect, defaults included.
+
+| OS | Default location |
+|---|---|
+| Windows | `%APPDATA%\steward\config\config.json` |
+| macOS | `~/Library/Application Support/steward/config.json` |
+| Linux | `$XDG_CONFIG_HOME/steward/config.json` (usually `~/.config/steward/config.json`) |
+
+Override with `--config <path>` or `STEWARD_CONFIG`. A missing file means the
+defaults; a file that is not valid JSON or has an invalid value stops steward
+with an error naming the file. Fields steward does not know are ignored.
+
+```json
+{
+  "theme": "system",
+  "open_on": "all",
+  "last_environment": null,
+  "scan_on_launch": false,
+  "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
+  "history": { "scans_per_environment": 50 }
+}
+```
+
+- `wsl.scan`: which distros `steward scan` scans without `--wsl` or
+  `--all-running-wsl`: `none`, `all_running` (as `--all-running-wsl`) or
+  `selected` (each name in `wsl.distros`, as `--wsl`). Flags on the command
+  line replace this choice.
+- `wsl.stopped`: `skip` or `ask`. Neither starts a stopped distro by itself:
+  the GUI will ask first, and the CLI, which never asks, skips it and says to
+  pass `--allow-start`.
+- `history.scans_per_environment`: scans kept per environment, 2 to 1000.
+- `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and
+  `scan_on_launch` are for the GUI; the CLI ignores them.
 
 ## Your data
 
@@ -89,11 +135,18 @@ change their behaviour. `data delete --yes` removes it if it is empty.
 
 A newer steward upgrades the database file the first time it opens it; an
 older steward refuses a file a newer one has upgraded. The 50 most recent
-scans per environment are kept. To delete everything:
+scans per environment are kept (`history.scans_per_environment` in the
+settings). To export or delete everything:
 
 ```sh
+steward data export --output steward-export.json   # one JSON document; stdout without --output
 steward data delete --yes
 ```
+
+The export holds every environment with its retained scans (components,
+findings, paths) and expected findings, plus the machine's hostname and
+hardware summary. It refuses to overwrite a file unless you pass `--force`.
+`data delete` leaves the settings file in place.
 
 The database is a plain SQLite file you can open with any SQLite client.
 Machine identity is stored only as a salted hash.

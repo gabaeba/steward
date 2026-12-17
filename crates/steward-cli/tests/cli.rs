@@ -1,18 +1,23 @@
 #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
 
 //! Smoke test against the real host (read-only): two scans, then every read command as JSON.
+//! Every run uses a database and a settings file in a temporary directory.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 
+/// Runs steward with `db` and `config.json` next to it.
 fn steward(db: &Path, args: &[&str]) -> (bool, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_steward"))
         .arg("--db")
         .arg(db)
+        .arg("--config")
+        .arg(config(db))
         .args(args)
         .env_remove("STEWARD_DB")
+        .env_remove("STEWARD_CONFIG")
         .output()
         .expect("run steward");
     (
@@ -20,6 +25,10 @@ fn steward(db: &Path, args: &[&str]) -> (bool, String, String) {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+fn config(db: &Path) -> PathBuf {
+    db.with_file_name("config.json")
 }
 
 fn json(db: &Path, args: &[&str]) -> Value {
@@ -83,11 +92,54 @@ fn scan_twice_then_read_everything_as_json() {
             .iter()
             .all(|c| c["kind"] == "tool")
     );
-    assert!(json(&db, &["health", "--json"])["findings"].is_array());
+    expect_and_unexpect(&db);
     assert!(json(&db, &["capabilities", "--json"])["capabilities"].is_array());
 
     let path = json(&db, &["data", "path", "--json"]);
     assert_eq!(path["exists"], true);
+
+    let export = json(&db, &["data", "export"]);
+    assert_eq!(export["schema_version"], 4);
+    let own_export = export["environments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["selector"] == local.as_str())
+        .unwrap();
+    assert_eq!(own_export["scans"].as_array().unwrap().len(), 2);
+    let file = dir.path().join("export.json");
+    let written = json(
+        &db,
+        &[
+            "data",
+            "export",
+            "--json",
+            "--output",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(
+        written["environments"],
+        export["environments"].as_array().unwrap().len()
+    );
+    let from_file: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(from_file["environments"], export["environments"]);
+    let (ok, _, stderr) = steward(&db, &["data", "export", "--output", file.to_str().unwrap()]);
+    assert!(
+        !ok && stderr.contains("--force"),
+        "never overwrites: {stderr}"
+    );
+    json(
+        &db,
+        &[
+            "data",
+            "export",
+            "--json",
+            "--force",
+            "--output",
+            file.to_str().unwrap(),
+        ],
+    );
 
     let (ok, _, stderr) = steward(&db, &["data", "delete"]);
     assert!(!ok && stderr.contains("--yes"));
@@ -95,6 +147,91 @@ fn scan_twice_then_read_everything_as_json() {
     let deleted = json(&db, &["data", "delete", "--yes", "--json"]);
     assert!(!deleted["deleted"].as_array().unwrap().is_empty());
     assert!(!db.exists());
+}
+
+/// Marks a finding of the real scan as expected and removes the mark again. The host may
+/// have no finding; the matching rules are covered in steward-store and steward-app.
+fn expect_and_unexpect(db: &Path) {
+    let health = json(db, &["health", "--json"]);
+    assert!(health["findings"].is_array());
+    assert_eq!(health["expected"], serde_json::json!([]));
+    let (ok, _, stderr) = steward(db, &["health", "--expect", "no.such.finding"]);
+    assert!(!ok && stderr.contains("no.such.finding"), "{stderr}");
+    let (ok, _, stderr) = steward(db, &["health", "--unexpect", "no.such.finding"]);
+    assert!(!ok && stderr.contains("not marked"), "{stderr}");
+
+    let Some(first) = health["findings"].as_array().unwrap().first() else {
+        return;
+    };
+    let id = first["id"].as_str().unwrap();
+    let marked = json(db, &["health", "--json", "--expect", id]);
+    assert!(
+        marked["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["id"] != id)
+    );
+    assert_eq!(marked["expected"][0]["id"], id);
+    let (ok, text, _) = steward(db, &["health"]);
+    assert!(
+        ok && text.contains("expected (marked): ") && text.contains(id),
+        "{text}"
+    );
+    let export = json(db, &["data", "export"]);
+    assert!(export["environments"].as_array().unwrap().iter().any(|e| {
+        e["expected_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["finding_id"] == id)
+    }));
+    let unmarked = json(db, &["health", "--json", "--unexpect", id]);
+    assert_eq!(unmarked["findings"], health["findings"]);
+    assert_eq!(unmarked["expected"], serde_json::json!([]));
+}
+
+#[test]
+fn config_path_and_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let file = config(&db);
+
+    let path = json(&db, &["config", "path", "--json"]);
+    assert_eq!(path["config"], file.to_str().unwrap());
+    assert_eq!(path["exists"], false);
+    let (ok, text, _) = steward(&db, &["config", "path"]);
+    assert!(ok && text.contains("defaults apply"), "{text}");
+    let defaults = json(&db, &["config", "show"]);
+    assert_eq!(defaults["history"]["scans_per_environment"], 50);
+    assert_eq!(defaults["wsl"]["scan"], "none");
+    assert_eq!(defaults["wsl"]["stopped"], "skip");
+    assert_eq!(defaults["open_on"], "all");
+
+    std::fs::write(&file, r#"{"theme": "dark", "wsl": {"stopped": "ask"}}"#).unwrap();
+    assert_eq!(json(&db, &["config", "path", "--json"])["exists"], true);
+    let shown = json(&db, &["config", "show"]);
+    assert_eq!(shown["theme"], "dark");
+    assert_eq!(shown["wsl"]["stopped"], "ask");
+    assert_eq!(shown["history"]["scans_per_environment"], 50);
+
+    std::fs::write(&file, r#"{"history": {"scans_per_environment": 1}}"#).unwrap();
+    for args in [&["config", "show"][..], &["scan"]] {
+        let (ok, _, stderr) = steward(&db, args);
+        assert!(
+            !ok && stderr.contains(file.to_str().unwrap())
+                && stderr.contains("history.scans_per_environment"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(
+        !db.exists(),
+        "an invalid settings file stops the scan before it starts"
+    );
+    assert!(
+        steward(&db, &["config", "path"]).0,
+        "path works with an invalid file"
+    );
 }
 
 #[test]

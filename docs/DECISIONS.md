@@ -41,7 +41,8 @@ rusqlite with bundled SQLite (no system dependency). Schema version in
 `PRAGMA user_version`; newer databases are refused. Components are rows
 (queried and diffed); OS, resources, capabilities and findings are JSON
 text per scan because they are read whole. Retention: 50 scans per
-environment.
+environment by default; from M4 the settings file can set 2 to 1000
+(ADR-024).
 
 ## ADR-007: WSL is enumerated always, scanned only on request, never started implicitly
 
@@ -54,6 +55,13 @@ the distro list cannot be read, nothing is scanned. `--all-running-wsl` excludes
 `docker-desktop*`. WSL is never shut down. Inside a distro, `/mnt/<drive>`
 dirs are skipped (the caller decides, not the script) so Windows binaries
 are never attributed to Linux.
+
+M4 adds a settings file (ADR-024). `wsl.scan` can select distros the way
+`--wsl` and `--all-running-wsl` do, and command-line flags replace it. No
+setting starts a stopped distro by itself: `wsl.stopped` is `skip` or `ask`.
+With `ask` the GUI asks the user before starting the distro, and that answer
+is the explicit request; the CLI never prompts, so it skips the distro and
+says to pass `--allow-start`, which stays the CLI's only way to start one.
 
 ## ADR-008: Probe unix tools with their own directory first on PATH
 
@@ -398,3 +406,27 @@ Owner answers on the mockup (2026-12-16): the environment selector lives in
 the sidebar; the GUI opens on "All environments"; online checks run only on
 request for now; the brief's seven labels are kept verbatim; sections of
 later phases are visible but disabled.
+
+Built in M4 part A: `steward-app` holds data locations, the settings file
+(ADR-024), the scan, reads of the store, export and deletion, and never
+prints. `steward-cli` keeps argument parsing, the tokio runtime and all
+output. `steward_discovery::local_selector` stays in discovery.
+
+## ADR-024: Settings file
+
+Status: accepted with M4 (2026-12-16).
+
+The CLI and the GUI share one settings file, `config.json`, in the
+platform's configuration directory (`ProjectDirs::from("", "", "steward")`:
+`%APPDATA%\steward\config` on Windows, `~/Library/Application Support/steward`
+on macOS, `$XDG_CONFIG_HOME/steward` on Linux), overridable with `--config`
+or `STEWARD_CONFIG`. It is JSON rather than the `steward.toml` the roadmap
+named: `serde_json` is already a dependency, so the file adds no crate, and
+the GUI is its main editor, so hand-editing comfort matters less. A missing
+file or field means the default; unknown fields are ignored so an older
+steward still opens a newer one's file; an invalid file or value is an
+error naming the file, never a silent fallback. Writes replace the whole
+file atomically (temporary file in the same directory, then rename). The
+CLI only reads it in M4 (`config path`, `config show`); settings are edited
+in the GUI. A stopped WSL distro is never started from a setting (ADR-007).
+

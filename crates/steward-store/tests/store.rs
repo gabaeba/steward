@@ -8,7 +8,7 @@ use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
     Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
 };
-use steward_store::{RETENTION, Store, StoreError};
+use steward_store::{RETENTION, Store, StoreError, is_expected};
 
 fn machine() -> Machine {
     Machine {
@@ -94,7 +94,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -109,7 +109,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -126,17 +126,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 3,
+            supported: 4,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v3 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v4 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v3() {
+fn v1_database_migrates_to_v4() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -149,13 +149,14 @@ fn v1_database_migrates_to_v3() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 3);
+    assert_eq!(store.schema_version().unwrap(), 4);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
     let host_scans = store.recent_scans(&host, 10).unwrap();
     let wsl_scans = store.recent_scans(&wsl, 10).unwrap();
     assert_eq!((host_scans.len(), wsl_scans.len()), (2, 1));
+    assert!(store.expected(&host).unwrap().is_empty());
     assert_eq!(host_scans[1].report.findings.len(), 1);
     assert_eq!(
         wsl_scans[0].report.resources.wsl_vhdx_bytes,
@@ -255,7 +256,7 @@ fn v1_database_migrates_to_v3() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 3);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 4);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -280,7 +281,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 3);
+        assert_eq!(t.join().unwrap().unwrap(), 4);
     }
 }
 
@@ -352,6 +353,123 @@ fn retention_keeps_latest_scans_and_drops_their_components() {
         .query_row("SELECT COUNT(*) FROM components", [], |r| r.get(0))
         .unwrap();
     assert_eq!(components, (RETENTION as i64 + 1) * 2);
+}
+
+#[test]
+fn retention_can_be_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::host("m1");
+    store.set_retention(3);
+    for i in 0..5 {
+        store.save_scan(&report(&env, 1, "1", i)).unwrap();
+    }
+    let scans = store.recent_scans(&env, 100).unwrap();
+    let started: Vec<i64> = scans.iter().map(|s| s.report.started_at_ms).collect();
+    assert_eq!(started, [4, 3, 2]);
+    store.set_retention(0);
+    store.save_scan(&report(&env, 1, "1", 5)).unwrap();
+    assert_eq!(
+        store.recent_scans(&env, 100).unwrap().len(),
+        1,
+        "the scan just saved is always kept"
+    );
+}
+
+fn finding(id: &str, items: &[&str]) -> Finding {
+    Finding {
+        id: id.into(),
+        severity: Severity::Info,
+        summary: "s".into(),
+        items: items.iter().map(|i| i.to_string()).collect(),
+    }
+}
+
+#[test]
+fn expected_findings_roundtrip_and_match_only_unchanged_items() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::host("m1");
+    let other = Environment::wsl("m1", "Debian");
+    store.save_scan(&report(&env, 1, "1", 1)).unwrap();
+    store.save_scan(&report(&other, 1, "1", 1)).unwrap();
+
+    let dup = finding("tools.multiple_installations", &["node b", "node a"]);
+    store.mark_expected(&env, &dup).unwrap();
+    let marks = store.expected(&env).unwrap();
+    assert_eq!(
+        marks,
+        [(
+            "tools.multiple_installations".to_string(),
+            vec!["node a".to_string(), "node b".to_string()]
+        )]
+    );
+    assert!(
+        store.expected(&other).unwrap().is_empty(),
+        "per environment"
+    );
+
+    // Item order does not matter; any change in the items does.
+    assert!(is_expected(
+        &finding("tools.multiple_installations", &["node a", "node b"]),
+        &marks
+    ));
+    assert!(!is_expected(
+        &finding(
+            "tools.multiple_installations",
+            &["node a", "node b", "node c"]
+        ),
+        &marks
+    ));
+    assert!(!is_expected(
+        &finding("tools.multiple_installations", &["node a", "node b 2"]),
+        &marks
+    ));
+    assert!(!is_expected(
+        &finding("path.missing_entries", &["node a", "node b"]),
+        &marks
+    ));
+
+    // Marking again replaces the stored items.
+    store
+        .mark_expected(&env, &finding("tools.multiple_installations", &["x"]))
+        .unwrap();
+    assert_eq!(store.expected(&env).unwrap()[0].1, ["x"]);
+
+    assert!(
+        store
+            .unmark_expected(&env, "tools.multiple_installations")
+            .unwrap()
+    );
+    assert!(
+        !store
+            .unmark_expected(&env, "tools.multiple_installations")
+            .unwrap()
+    );
+    assert!(store.expected(&env).unwrap().is_empty());
+}
+
+#[test]
+fn expected_findings_go_with_their_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::wsl("m1", "Debian");
+    store.save_scan(&report(&env, 1, "1", 1)).unwrap();
+    store.mark_expected(&env, &finding("x", &["i"])).unwrap();
+    drop(store);
+
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    conn.execute("DELETE FROM environments WHERE id = ?1", [&env.id])
+        .unwrap();
+    let left: i64 = conn
+        .query_row("SELECT COUNT(*) FROM expected_findings", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

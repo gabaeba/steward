@@ -19,15 +19,23 @@ nothing it does not have to, and keep what it learns local.
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
   registry values), runs version commands, and runs package managers' own
   offline listing commands (see "Language packages" in `ARCHITECTURE.md`).
-- Your data is inspectable (plain SQLite), exportable (`--json`) and
-  deletable (`steward data delete --yes`).
+- Your data is inspectable (plain SQLite), exportable (`--json`, `steward
+  data export`) and deletable (`steward data delete --yes`). An export file
+  holds what the database holds: install paths (which contain your user
+  name), the hostname and a hardware summary. steward writes it only where
+  you ask and never overwrites a file without `--force`; treat it as you
+  would the database.
+- Settings (`config.json`, ADR-024) cannot make steward start a stopped WSL
+  distro on its own. `wsl.stopped` is `skip` or `ask`: the GUI asks first,
+  the CLI skips the distro. Starting one always needs an explicit request
+  (`--allow-start`, or the user's answer in the GUI), as ADR-007 requires.
 
 ## Trust boundaries
 
 | Boundary | Phase 1 handling |
 |---|---|
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
-| Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start`. |
+| Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
 | steward ↔ public data sources over HTTPS (Phase 2, from M5) | Only in an online check the user starts. Responses are untrusted text; see "Network access". |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |

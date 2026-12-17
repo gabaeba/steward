@@ -251,6 +251,34 @@ any machine here: Scoop (not installed), Homebrew (macOS), dnf, pacman and
 flatpak candidates (not installed in this distro). winget is never run (owner
 decision 5, 2026-12-16).
 
+## Phase 2, M4 part A: shared app crate and settings (2026-12-16)
+
+Groundwork for the GUI, no GUI code yet.
+
+- `steward-app` holds what the CLI and the GUI share: data locations, the
+  scan orchestration, read helpers, data deletion and export. The CLI's
+  output did not change.
+- Settings file `config.json` (ADR-024): theme, where the GUI opens, scan on
+  launch, which WSL distros to scan, what to do with a stopped one (skip or
+  ask; nothing starts one without asking), and scans kept per environment.
+  `steward config path` and `steward config show`.
+- "Mark as expected" for findings (schema v4): `steward health --expect` and
+  `--unexpect`; a marked finding shows again when its items change.
+- `steward data export [--output FILE]`.
+
+Tested:
+
+- Gates: Windows 115 passed, 2 ignored; Ubuntu-26.04 115 passed, 1 ignored;
+  aarch64 cross build passes.
+- Real runs (release build, PowerShell): a v3 database migrated to v4 during
+  a scan and the M3 binary refused the result; a settings file with
+  `"scan": "all_running"` made a plain `steward scan` include Ubuntu-26.04;
+  marking this PC's real "go installed twice" finding moved it to "expected
+  (marked)" in text and JSON; the export wrote 2.9 MB covering 3
+  environments and a second export without `--force` was refused; an invalid
+  theme value stopped the scan with "invalid settings file <path>", exit
+  code 1.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

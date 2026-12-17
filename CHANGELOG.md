@@ -49,6 +49,20 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   or keys and invalid values are reported as a `wsl.config` notice.
 - `steward environments` shows, for scanned WSL distros, the size of the
   virtual disk file and the space `df` reports as used inside it.
+- A JSON settings file shared with the coming GUI (`config.json` in the
+  platform's configuration directory, or `--config` / `STEWARD_CONFIG`).
+  `steward scan` without `--wsl` or `--all-running-wsl` scans the distros
+  `wsl.scan` selects, and `history.scans_per_environment` sets how many scans
+  are kept (default 50). No setting starts a stopped distro.
+- `steward config path` and `steward config show` print the settings file's
+  location and the settings in effect.
+- `steward health --expect <finding-id>` marks a finding as expected for an
+  environment and `--unexpect` removes the mark. Expected findings are listed
+  apart (`"expected"` in `--json`) and show again when their items change;
+  `steward scan` counts only the others and lists their ids under
+  `"expected_findings"` in `--json`.
+- `steward data export [--output FILE] [--force]` writes every environment,
+  its retained scans and its expected findings as one JSON document.
 
 ### Changed
 
@@ -58,6 +72,11 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema version 3 (update candidates). steward
   upgrades an older database automatically the first time it opens it; a
   steward built before this change refuses the upgraded file.
+- The database moves to schema version 4 (expected findings). steward
+  upgrades an older database automatically the first time it opens it; a
+  steward built before this change refuses the upgraded file.
+- `steward health --json` lists findings marked as expected under
+  `"expected"` instead of `"findings"`.
 - rpm package versions include the epoch when the package has one. On rpm
   systems the first scan after this change reports a version change, marked
   as an upgrade, for those packages, although nothing was installed.
