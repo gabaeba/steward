@@ -4,24 +4,43 @@
 //! saving the small settings file.
 
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, anyhow};
 use gpui::{
-    AccessibleAction, AnyElement, App, Context, Div, ElementId, FocusHandle, FontWeight, Global,
-    PromptLevel, Rgba, Role, SharedString, Stateful, Subscription, Toggled,
-    UniformListScrollHandle, Window, WindowAppearance, actions, div, prelude::*, px, relative, rgb,
-    uniform_list,
+    AccessibleAction, AnyElement, App, Context, Div, ElementId, Entity, FocusHandle, FontWeight,
+    Global, PromptLevel, Rgba, Role, SharedString, Stateful, Subscription, SystemNotification,
+    Toggled, UniformListScrollHandle, Window, WindowAppearance, actions, div, prelude::*, px,
+    relative, rgb, uniform_list,
 };
-use steward_app::settings::{HISTORY_RANGE, OpenOn, Settings, Stopped, Theme};
+use steward_app::check::{self, CheckOptions, CheckReport, Plan};
+use steward_app::settings::{HISTORY_RANGE, OpenOn, Settings, Stopped, Theme, UpdateSettings};
+use steward_app::updates::{self, Judged, Label, NOT_JUDGED, Updates};
 use steward_app::{ScanOptions, ScanResult};
-use steward_core::text::now_ms;
+use steward_core::text::{format_day, now_ms};
 use steward_core::{ComponentKind, EnvKind, Finding, Severity};
+use steward_online::Source;
+use steward_online::http::Https;
 
 use crate::input::{Changed, TextInput};
-use crate::model::{self, Column, Data, EnvData, Page, Selection, Sort};
+use crate::model::{self, Column, Data, EnvData, Page, Selection, Sort, UpdateRow};
 
 actions!(steward, [Tab, TabPrev, FocusSearch, ClearSearch]);
+
+/// A monospace font every platform has.
+const MONO: &str = if cfg!(windows) {
+    "Consolas"
+} else if cfg!(target_os = "macos") {
+    "Menlo"
+} else {
+    "DejaVu Sans Mono"
+};
+
+/// ponytail: release notes drawn in the evidence panel; a scrolling text view if people want
+/// whole changelogs in the window.
+const MAX_NOTES_CHARS: usize = 3000;
 
 /// Colors of the light and dark themes, from the approved mockup.
 #[derive(Clone, Copy)]
@@ -108,6 +127,59 @@ enum Msg {
     Export,
     Delete,
     DismissError,
+    Check,
+    SendCheck,
+    CancelCheck,
+    StopCheck,
+    /// An update group by its accessible name.
+    SelectUpdate(String),
+    /// Opened only when `model::openable` holds.
+    OpenUrl(String),
+    Source(Source),
+    Notifications,
+}
+
+/// Where the online check is.
+enum CheckState {
+    Idle,
+    /// Building the list of what it sends; nothing is sent.
+    Planning,
+    /// The list is shown; nothing was sent.
+    Listed(Box<Listed>),
+    Running {
+        started: Instant,
+        stop: Arc<AtomicBool>,
+    },
+}
+
+/// What Check online shows before anything is sent.
+struct Listed {
+    heading: String,
+    /// Environments left out, with why.
+    left_out: Vec<String>,
+    /// Everything the check sends in words, or why there is no list.
+    text: Result<String, String>,
+    /// `None` when there is nothing to send.
+    pending: Option<Pending>,
+}
+
+/// One check, built when Check online was pressed. Send this list moves it whole into the check
+/// thread: nothing is rebuilt after the user's yes, and settings changed while the list is open
+/// do not change what is sent.
+struct Pending {
+    plan: Plan,
+    opts: CheckOptions,
+    selectors: Vec<String>,
+    /// (selector, name) of each environment, for the attention summary.
+    names: Vec<(String, String)>,
+    periods: UpdateSettings,
+}
+
+/// What the check thread returns.
+struct CheckDone {
+    report: CheckReport,
+    /// What needs attention now, or why the updates could not be judged.
+    summary: anyhow::Result<Option<String>>,
 }
 
 pub struct Root {
@@ -126,10 +198,24 @@ pub struct Root {
     rows: Vec<(usize, usize)>,
     counts: (usize, [usize; 4]),
     search: gpui::Entity<TextInput>,
-    history: gpui::Entity<TextInput>,
+    history: Entity<TextInput>,
     history_error: Option<String>,
+    exclude: Entity<TextInput>,
+    exclude_error: Option<String>,
+    wait: Entity<TextInput>,
+    wait_error: Option<String>,
+    line_wait: Entity<TextInput>,
+    line_wait_error: Option<String>,
     scanning: Option<Instant>,
     busy: bool,
+    check: CheckState,
+    /// (selector, name) of the environments the last check covered, until the next one: the
+    /// attention banner is worked out from the current data for them.
+    last_check: Option<Vec<(String, String)>>,
+    /// The update group the evidence panel shows, by accessible name.
+    update_sel: Option<String>,
+    /// Only the newest store read is shown.
+    generation: u64,
     status: Option<String>,
     error: Option<String>,
     focus: FocusHandle,
@@ -155,24 +241,92 @@ impl Root {
                 cx,
             )
         });
-        let history_text = settings.history.scans_per_environment.to_string();
-        let history = cx.new(|cx| {
-            TextInput::new(
-                "history",
-                "History to keep, scans per environment",
-                "50",
-                history_text,
-                cx,
-            )
-        });
+        let mut field = |id, label, placeholder, text: String| {
+            cx.new(|cx| TextInput::new(id, label, placeholder, text, cx))
+        };
+        let history = field(
+            "history",
+            "History to keep, scans per environment",
+            "50",
+            settings.history.scans_per_environment.to_string(),
+        );
+        let exclude = field(
+            "exclude",
+            "Exclude names",
+            "@company/*, internal-tool",
+            settings.check.exclude.join(", "),
+        );
+        let wait = field(
+            "wait-days",
+            "Wait before calling an update safe",
+            "7",
+            settings.updates.wait_days.to_string(),
+        );
+        let line_wait = field(
+            "line-wait-days",
+            "Wait for a new release line of a runtime",
+            "30",
+            settings.updates.new_runtime_line_wait_days.to_string(),
+        );
+        let text = |input: &Entity<TextInput>, cx: &App| input.read(cx).text().to_string();
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, _: &Changed, cx| this.search_changed(cx)),
-            cx.subscribe(&history, |this, input, _: &Changed, cx| {
-                let text = input.read(cx).text().trim().to_string();
+            cx.subscribe(&history, move |this, input, _: &Changed, cx| {
+                let text = text(&input, cx).trim().to_string();
                 this.history_changed(&text, cx);
             }),
+            cx.subscribe_in(
+                &exclude,
+                window,
+                move |this, input, _: &Changed, window, cx| {
+                    let result = model::with_exclude(&this.settings, &text(input, cx));
+                    this.exclude_error = result
+                        .as_ref()
+                        .err()
+                        .map(|e| format!("{e}; the saved list stays as it was."));
+                    this.apply_settings(result, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &wait,
+                window,
+                move |this, input, _: &Changed, window, cx| {
+                    let saved = this.settings.updates.wait_days;
+                    let result = model::with_wait(&this.settings, &text(input, cx), false);
+                    this.wait_error = result
+                        .as_ref()
+                        .err()
+                        .map(|e| format!("{e}; the saved value stays {saved}."));
+                    this.apply_settings(result, window, cx);
+                },
+            ),
+            cx.subscribe_in(
+                &line_wait,
+                window,
+                move |this, input, _: &Changed, window, cx| {
+                    let saved = this.settings.updates.new_runtime_line_wait_days;
+                    let result = model::with_wait(&this.settings, &text(input, cx), true);
+                    this.line_wait_error = result
+                        .as_ref()
+                        .err()
+                        .map(|e| format!("{e}; the saved value stays {saved}."));
+                    this.apply_settings(result, window, cx);
+                },
+            ),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
         ];
+        // A click on the notification after a check opens the Updates page.
+        if let Some(handle) = window.window_handle().downcast::<Root>() {
+            cx.on_system_notification_response(move |_, cx| {
+                handle
+                    .update(cx, |this, window, cx| {
+                        this.page = Page::Updates;
+                        window.activate_window();
+                        cx.notify();
+                    })
+                    .ok();
+            });
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut this = Self {
@@ -191,8 +345,18 @@ impl Root {
             search,
             history,
             history_error: None,
+            exclude,
+            exclude_error: None,
+            wait,
+            wait_error: None,
+            line_wait,
+            line_wait_error: None,
             scanning: None,
             busy: false,
+            check: CheckState::Idle,
+            last_check: None,
+            update_sel: None,
+            generation: 0,
             status: None,
             error: None,
             focus,
@@ -206,6 +370,18 @@ impl Root {
 
     fn envs(&self) -> &[EnvData] {
         self.data.as_ref().map_or(&[], |d| &d.envs)
+    }
+
+    fn updates(&self) -> Option<&Updates> {
+        self.data.as_ref().and_then(|d| d.updates.as_ref().ok())
+    }
+
+    /// "Windows host" or "WSL · Ubuntu" for a selector.
+    fn env_label(&self, selector: &str) -> String {
+        self.envs()
+            .iter()
+            .find(|e| e.env.selector() == selector)
+            .map_or_else(|| selector.to_string(), model::env_title)
     }
 
     fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,16 +442,45 @@ impl Root {
         }
     }
 
-    /// Reads the store off the UI thread and shows the result.
+    /// Saves changed settings, and reads the store again when they change what the update
+    /// labels say. An error leaves the settings as they are.
+    fn apply_settings(
+        &mut self,
+        new: Result<Settings, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Ok(new) = new
+            && new != self.settings
+        {
+            let judged = new.check != self.settings.check || new.updates != self.settings.updates;
+            self.settings = new;
+            self.save_settings();
+            if judged {
+                self.reload(window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reads the store off the UI thread and shows the result, unless a newer read started.
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.generation += 1;
+        let generation = self.generation;
         let db = self.db.clone();
+        let opts = CheckOptions::from_settings(&self.settings, false);
+        let periods = self.settings.updates;
         let task = cx
             .background_executor()
-            .spawn(async move { model::load(&db) });
+            .spawn(async move { model::load(&db, &opts, &periods, now_ms()) });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
-            this.update_in(cx, |this, window, cx| this.loaded(result, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                if this.generation == generation {
+                    this.loaded(result, window, cx);
+                }
+            })
+            .ok();
         })
         .detach();
     }
@@ -362,12 +567,218 @@ impl Root {
             Msg::Export => self.export(window, cx),
             Msg::Delete => self.delete(window, cx),
             Msg::DismissError => self.error = None,
+            Msg::Check => self.start_check(window, cx),
+            Msg::SendCheck => self.send_check(window, cx),
+            Msg::CancelCheck => {
+                if matches!(self.check, CheckState::Listed(_)) {
+                    self.check = CheckState::Idle;
+                    self.status = Some("Nothing was sent.".into());
+                }
+            }
+            Msg::StopCheck => {
+                if let CheckState::Running { stop, .. } = &self.check {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+            Msg::SelectUpdate(name) => self.update_sel = Some(name),
+            Msg::OpenUrl(url) => {
+                if model::openable(&url) {
+                    cx.open_url(&url);
+                }
+            }
+            Msg::Source(source) => {
+                let mut new = self.settings.clone();
+                let disabled = &mut new.check.disabled_sources;
+                if disabled.iter().any(|d| d == source.id()) {
+                    disabled.retain(|d| d != source.id());
+                } else {
+                    disabled.push(source.id().to_string());
+                }
+                self.apply_settings(Ok(new), window, cx);
+            }
+            Msg::Notifications => {
+                self.settings.notifications.enabled = !self.settings.notifications.enabled;
+                self.save_settings();
+            }
         }
         cx.notify();
     }
 
+    fn check_idle(&self) -> bool {
+        matches!(self.check, CheckState::Idle)
+    }
+
+    /// Check online: works out the environments (owner decision 3) and the list of what a check
+    /// sends, off the UI thread, and shows it. Nothing is sent.
+    fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.check_idle() || self.scanning.is_some() || self.busy {
+            return;
+        }
+        self.page = Page::Updates;
+        let c = model::checkable(self.envs(), &self.selection);
+        let mut left_out: Vec<String> = c
+            .never_scanned
+            .iter()
+            .map(|n| format!("{n}: never scanned"))
+            .collect();
+        left_out.extend(c.old_scans.iter().map(|n| {
+            format!("{n}: its latest scan is from an older steward; scan it again first")
+        }));
+        let names: Vec<&str> = c.names.iter().map(|(_, n)| n.as_str()).collect();
+        let heading = if names.is_empty() {
+            "Check online: no environment to check".to_string()
+        } else {
+            format!("Check online: {}", names.join(", "))
+        };
+        // As the CLI does, never check with defaults in place of a settings file that could not
+        // be read: they would drop its excluded names and disabled sources.
+        let refused = match &self.settings_error {
+            Some(e) => Some(format!(
+                "Nothing is checked while the settings file is invalid, because its excluded \
+                 names and disabled sources would not apply. Fix or delete it, then reopen \
+                 steward: {e}"
+            )),
+            None if c.selectors.is_empty() => {
+                Some("No selected environment has a scan an online check can use.".into())
+            }
+            None => None,
+        };
+        if let Some(why) = refused {
+            self.check = CheckState::Listed(Box::new(Listed {
+                heading,
+                left_out,
+                text: Err(why),
+                pending: None,
+            }));
+            return;
+        }
+        self.check = CheckState::Planning;
+        let opts = CheckOptions::from_settings(&self.settings, false);
+        let periods = self.settings.updates;
+        let db = self.db.clone();
+        let selectors = c.selectors.clone();
+        let task = cx.background_executor().spawn(async move {
+            let store = steward_app::open_existing(&db)?;
+            check::plan(&store, &selectors, &opts, now_ms()).map(|plan| (plan, opts))
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let (text, pending) = match result {
+                    Ok((plan, opts)) => {
+                        let send = plan.disclosures.iter().any(|d| d.contacted);
+                        let text = check::disclosure_text(&plan);
+                        let pending = send.then_some(Pending {
+                            plan,
+                            opts,
+                            selectors: c.selectors,
+                            names: c.names,
+                            periods,
+                        });
+                        (Ok(text), pending)
+                    }
+                    Err(e) => (Err(format!("{e:#}")), None),
+                };
+                this.check = CheckState::Listed(Box::new(Listed {
+                    heading,
+                    left_out,
+                    text,
+                    pending,
+                }));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Send this list: runs the pending check on its own thread, then shows what needs
+    /// attention, and at most one system notification.
+    fn send_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Only a listed check with something to send starts one; any other state stays as it is.
+        let CheckState::Listed(listed) = &mut self.check else {
+            return;
+        };
+        let Some(pending) = listed.pending.take() else {
+            return;
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.check = CheckState::Running {
+            started: Instant::now(),
+            stop: stop.clone(),
+        };
+        self.last_check = None;
+        self.status = None;
+        let names = pending.names.clone();
+        let db = self.db.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = run_check(db, pending, stop).await;
+            this.update_in(cx, |this, window, cx| {
+                this.check = CheckState::Idle;
+                match result {
+                    Ok(done) => {
+                        this.status = Some(model::check_summary(&done.report));
+                        this.last_check = Some(names);
+                        let summary = match done.summary {
+                            Ok(s) => s,
+                            Err(e) => {
+                                this.error = Some(format!(
+                                    "The check finished, but its updates could not be judged: \
+                                     {e:#}"
+                                ));
+                                None
+                            }
+                        };
+                        let enabled = this.settings.notifications.enabled;
+                        if let Some(text) = model::notification(enabled, summary.as_deref()) {
+                            // The only notification steward shows; a newer one replaces it.
+                            cx.show_system_notification(SystemNotification {
+                                tag: "check".into(),
+                                title: "Updates need your attention".into(),
+                                body: text.to_string().into(),
+                                actions: Vec::new(),
+                            });
+                        }
+                    }
+                    Err(e) => this.error = Some(format!("Check failed: {e:#}")),
+                }
+                this.reload(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.redraw_while(window, cx, |this| {
+            matches!(this.check, CheckState::Running { .. })
+        });
+    }
+
+    /// Redraws once a second while `running` holds, for the elapsed seconds.
+    fn redraw_while(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        running: fn(&Self) -> bool,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let more = this
+                    .update(cx, |this, cx| {
+                        cx.notify();
+                        running(this)
+                    })
+                    .unwrap_or(false);
+                if !more {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn start_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning.is_some() || self.busy {
+        if self.scanning.is_some() || self.busy || !self.check_idle() {
             return;
         }
         let mut opts = ScanOptions::from_settings(&self.settings);
@@ -409,22 +820,7 @@ impl Root {
             .ok();
         })
         .detach();
-        // Redraw the elapsed time once a second while the scan runs.
-        cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                let running = this
-                    .update(cx, |this, cx| {
-                        cx.notify();
-                        this.scanning.is_some()
-                    })
-                    .unwrap_or(false);
-                if !running {
-                    break;
-                }
-            }
-        })
-        .detach();
+        self.redraw_while(window, cx, |this| this.scanning.is_some());
     }
 
     fn set_expected(
@@ -516,9 +912,25 @@ impl Root {
             self.status = Some("Wait for the scan to finish before deleting data.".into());
             return;
         }
+        if !self.check_idle() {
+            self.status = Some(
+                "Wait for the online check to finish, or close its list, before deleting data."
+                    .into(),
+            );
+            return;
+        }
+        let default = steward_app::default_db().ok().as_deref() == Some(self.db.as_path());
+        let registry = if cfg!(windows) && default {
+            format!(
+                ", and the notification registration HKCU\\{}",
+                steward_app::NOTIFICATION_KEY
+            )
+        } else {
+            String::new()
+        };
         let detail = format!(
-            "This deletes the database {} with all scan history, and the settings file {}. \
-             It cannot be undone.",
+            "This deletes the database {} with all scan history and stored answers, the \
+             settings file {}{registry}. It cannot be undone.",
             self.db.display(),
             self.config.display()
         );
@@ -536,7 +948,7 @@ impl Root {
             }
             let ok = this
                 .update(cx, |this, _| {
-                    let free = this.scanning.is_none() && !this.busy;
+                    let free = this.scanning.is_none() && !this.busy && this.check_idle();
                     this.busy = free;
                     free
                 })
@@ -545,31 +957,56 @@ impl Root {
                 return;
             }
             let task = cx.background_executor().spawn(async move {
-                let mut deleted = steward_app::delete_data(&db)?;
+                let mut deleted: Vec<String> = steward_app::delete_data(&db)?
+                    .iter()
+                    .map(|p| p.display().to_string())
+                    .collect();
                 match std::fs::remove_file(&config) {
-                    Ok(()) => deleted.push(config),
+                    Ok(()) => deleted.push(config.display().to_string()),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => {
                         return Err(anyhow!(e).context(format!("deleting {}", config.display())));
                     }
                 }
-                anyhow::Ok(deleted.len())
+                deleted.extend(steward_app::delete_notification_registration(&db)?);
+                anyhow::Ok(deleted)
             });
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 match result {
-                    Ok(n) => {
+                    Ok(deleted) => {
                         this.settings = Settings::default();
                         this.settings_error = None;
                         this.history_error = None;
-                        let text = this.settings.history.scans_per_environment.to_string();
-                        this.history
-                            .update(cx, |h, cx| h.set_text(text, window, cx));
-                        this.status = Some(format!(
-                            "Deleted all steward data ({}).",
-                            model::plural(n, "file or folder", "files or folders")
-                        ));
+                        this.exclude_error = None;
+                        this.wait_error = None;
+                        this.line_wait_error = None;
+                        this.last_check = None;
+                        let s = &this.settings;
+                        for (input, text) in [
+                            (&this.history, s.history.scans_per_environment.to_string()),
+                            (&this.exclude, s.check.exclude.join(", ")),
+                            (&this.wait, s.updates.wait_days.to_string()),
+                            (
+                                &this.line_wait,
+                                s.updates.new_runtime_line_wait_days.to_string(),
+                            ),
+                        ] {
+                            input.update(cx, |i, cx| i.set_text(text, window, cx));
+                        }
+                        // GPUI registers the id once per process, so with the key gone this
+                        // window's next notifications may not show.
+                        let restart = if deleted.iter().any(|d| d.starts_with("HKCU\\")) {
+                            " System notifications show again after steward is restarted."
+                        } else {
+                            ""
+                        };
+                        this.status = Some(if deleted.is_empty() {
+                            "There was no steward data to delete.".to_string()
+                        } else {
+                            format!("Deleted all steward data: {}.{restart}", deleted.join(", "))
+                        });
                         this.apply_theme(window, cx);
                     }
                     Err(e) => this.error = Some(format!("Delete failed: {e:#}")),
@@ -685,6 +1122,11 @@ impl Root {
             Some(t) => format!("Scanning… {} s", t.elapsed().as_secs()),
             None => "Scan now".into(),
         };
+        let last = match self.updates().and_then(model::last_answer_ms) {
+            Some(ms) => format!("last answer {}", model::ago(now_ms(), ms)),
+            None => "never run".into(),
+        };
+        let blocked = !self.check_idle();
         div()
             .flex()
             .items_center()
@@ -727,15 +1169,21 @@ impl Root {
                     ),
             )
             .child(
-                div()
-                    .text_xs()
-                    .text_color(p.muted)
-                    .border_1()
-                    .border_color(p.line)
-                    .rounded_full()
-                    .px_2()
-                    .py(px(2.))
-                    .child("Online checks: arrive later in Phase 2"),
+                self.control(
+                    "online-checks",
+                    Role::Button,
+                    "Online checks",
+                    Msg::Page(Page::Updates),
+                    cx,
+                )
+                .text_xs()
+                .text_color(p.muted)
+                .border_color(p.line)
+                .rounded_full()
+                .px_2()
+                .py(px(2.))
+                .hover(move |s| s.bg(p.hover))
+                .child(format!("Online checks: on request · {last}")),
             )
             .child(div().flex_1())
             .child(
@@ -758,6 +1206,10 @@ impl Root {
                     .hover(|s| s.opacity(0.9))
                     .when(self.scanning.is_some(), |d| {
                         d.opacity(0.7).aria_description("A scan is running")
+                    })
+                    .when(blocked && self.scanning.is_none(), |d| {
+                        d.opacity(0.5)
+                            .aria_description("Unavailable while an online check is open")
                     })
                     .child(scan_label),
             )
@@ -820,11 +1272,17 @@ impl Root {
                     .map(model::change_count)
                     .sum(),
                 Page::Health => picked.iter().map(|e| e.open.len() + e.failed().len()).sum(),
+                Page::Updates => match self.updates() {
+                    Some(u) => model::label_groups(&model::of_envs(u, &picked))
+                        .iter()
+                        .map(|(_, rows)| rows.len())
+                        .sum(),
+                    None => return String::new(),
+                },
             };
             n.to_string()
         };
         let later = [
-            ("Updates and recommendations", "later in Phase 2"),
             ("Development environments", "Phase 4"),
             ("Configuration management", "Phase 4"),
             ("Performance history", "Phase 4"),
@@ -925,6 +1383,7 @@ impl Root {
             Page::Environments => self.environments(cx),
             Page::Inventory => self.inventory(cx),
             Page::Changes => self.changes(cx),
+            Page::Updates => self.updates_page(cx),
             Page::Health | Page::Settings => self.health(cx),
         }
     }
@@ -960,7 +1419,7 @@ impl Root {
     fn overview(&self, cx: &Context<Self>) -> AnyElement {
         let p = *cx.global::<Palette>();
         let picked = self.selection.pick(self.envs());
-        let answers = model::overview(&picked);
+        let answers = model::overview(&picked, self.updates());
         let attention = model::attention(&picked);
         let mut cards = div().flex().flex_wrap().gap_3();
         for (i, a) in answers.into_iter().enumerate() {
@@ -1040,9 +1499,33 @@ impl Root {
             .flex()
             .flex_col()
             .gap_4()
+            .children(self.attention_banner(cx))
             .child(cards)
             .child(attention_card)
             .into_any_element()
+    }
+
+    /// What needed attention after the last check, on Overview and Updates.
+    fn attention_banner(&self, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let p = *cx.global::<Palette>();
+        let text = model::attention_now(self.updates()?, self.last_check.as_ref()?)?;
+        Some(
+            div()
+                .id("attention-banner")
+                .role(Role::Status)
+                .aria_label(SharedString::from(format!("After the check: {text}")))
+                .flex()
+                .gap_2()
+                .items_center()
+                .px_3()
+                .py_2()
+                .border_1()
+                .border_color(p.warn)
+                .rounded_md()
+                .bg(p.panel)
+                .child(chip("After the check", p.warn))
+                .child(div().flex_1().min_w_0().child(text)),
+        )
     }
 
     fn environments(&self, cx: &Context<Self>) -> AnyElement {
@@ -1282,6 +1765,612 @@ impl Root {
             .into_any_element()
     }
 
+    fn updates_page(&self, cx: &Context<Self>) -> AnyElement {
+        let p = *cx.global::<Palette>();
+        let picked = self.selection.pick(self.envs());
+        let page = div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(self.updates_header(&picked, cx))
+            .children(self.check_panel(cx));
+        let u = match self.data.as_ref().map(|d| &d.updates) {
+            Some(Ok(u)) => u,
+            Some(Err(e)) => {
+                return page
+                    .child(card(p).border_color(p.danger).child(format!(
+                        "The updates could not be judged from the stored answers: {e}"
+                    )))
+                    .into_any_element();
+            }
+            None => return page.into_any_element(),
+        };
+        let items = model::of_envs(u, &picked);
+        let groups = model::label_groups(&items);
+        let ended = model::ended_lines(&items);
+        // Every selectable row by its accessible name; an ended line can also be an update.
+        let all: Vec<(String, &UpdateRow)> = groups
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .map(|r| (model::update_control_name(r.item), r))
+            .chain(ended.iter().map(|r| (model::ended_control_name(r.item), r)))
+            .collect();
+        let selected = all
+            .iter()
+            .find(|(n, _)| Some(n) == self.update_sel.as_ref())
+            .or_else(|| all.first());
+        let sel_name = selected.map(|(n, _)| n.as_str());
+
+        let mut left = div().flex().flex_col().gap_2().flex_1().min_w(px(380.));
+        for (i, (label, rows)) in groups.iter().enumerate() {
+            left = left
+                .child(heading2(("label", i), format!("{} ({})", label.text(), rows.len())).pt_2());
+            for row in rows {
+                left = left.child(self.update_row(*label, row, sel_name, cx));
+            }
+        }
+        if !ended.is_empty() {
+            left = left.child(
+                heading2(
+                    "ended-lines",
+                    format!("Release lines past their end of support ({})", ended.len()),
+                )
+                .pt_2(),
+            );
+            for row in &ended {
+                left = left.child(self.ended_row(row, sel_name, cx));
+            }
+        }
+        let current = items.iter().filter(|i| i.verdict.label.is_none()).count();
+        let left_out: usize = u.not_asked.iter().map(|n| n.names.len()).sum();
+        // NotAsked has no environment, so the count is never of one environment alone.
+        let left_out = match self.selection {
+            Selection::All => format!("{left_out} components no source is asked about:"),
+            Selection::Env(_) => {
+                format!("{left_out} components in all environments: no source is asked about them:")
+            }
+        };
+        let empty = if model::checked(&items) {
+            "No update with a label in this selection."
+        } else {
+            "This selection has not been checked online yet: press Check online."
+        };
+        left = left
+            .when(groups.is_empty(), |d| {
+                d.child(div().text_color(p.muted).child(empty))
+            })
+            .child(
+                div()
+                    .pt_2()
+                    .text_color(p.muted)
+                    .child(format!("No newer version known: {current}")),
+            )
+            .child(div().text_color(p.muted).child(left_out))
+            .children(u.not_asked.iter().map(|n| {
+                div().text_xs().text_color(p.muted).pl_3().child(format!(
+                    "{}: {}",
+                    n.reason,
+                    n.names.len()
+                ))
+            }));
+
+        let right = match selected {
+            Some((_, row)) => self.evidence_panel(row, u, cx),
+            None => card(p).flex_1().min_w(px(380.)).child(
+                div()
+                    .text_color(p.muted)
+                    .child("Select an update to see why it has its label."),
+            ),
+        };
+        page.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .gap_4()
+                .child(left)
+                .child(right),
+        )
+        .child(legend(p))
+        .into_any_element()
+    }
+
+    /// The environments the Updates page covers, the Check online button and what needed
+    /// attention after the last check.
+    fn updates_header(&self, picked: &[&EnvData], cx: &Context<Self>) -> Div {
+        let p = *cx.global::<Palette>();
+        let now = now_ms();
+        let c = model::checkable(self.envs(), &self.selection);
+        let lines = c.names.iter().map(|(selector, name)| {
+            let scanned = picked
+                .iter()
+                .find(|e| e.env.selector() == *selector)
+                .and_then(|e| e.latest.as_ref())
+                .map(|r| r.started_at_ms);
+            let items: Vec<&Judged> = self
+                .updates()
+                .map(|u| {
+                    u.items
+                        .iter()
+                        .filter(|i| i.report.environment == *selector)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let answered = match items.iter().filter_map(|i| i.answered_ms).min() {
+                Some(ms) => format!("oldest answer used {}", model::ago(now, ms)),
+                None => "never checked online".into(),
+            };
+            let scan = scanned.map_or(String::new(), |ms| format!("scan of {}; ", model::utc(ms)));
+            div().child(format!("{name}: {scan}{answered}"))
+        });
+        let button = match &self.check {
+            CheckState::Running { started, stop } => {
+                let what = if stop.load(Ordering::SeqCst) {
+                    "Stopping: waiting for requests already sent".to_string()
+                } else {
+                    format!("Checking… {} s", started.elapsed().as_secs())
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_color(p.muted).child(what))
+                    .child(self.button(
+                        "stop-check",
+                        "Stop check",
+                        "Stop check",
+                        Msg::StopCheck,
+                        cx,
+                    ))
+            }
+            state => {
+                let free = matches!(state, CheckState::Idle)
+                    && self.scanning.is_none()
+                    && !self.busy
+                    && !c.selectors.is_empty();
+                div().child(
+                    self.control("check", Role::Button, "Check online", Msg::Check, cx)
+                        .px_4()
+                        .py_1()
+                        .bg(p.accent)
+                        .text_color(p.on_accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .when(free, |d| d.hover(|s| s.opacity(0.9)))
+                        .when(!free, |d| {
+                            d.opacity(0.5).aria_description(
+                                "Unavailable while a scan, a deletion or another check is open, \
+                                 or with nothing to check",
+                            )
+                        })
+                        .child("Check online"),
+                )
+            }
+        };
+        card(p)
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(320.))
+                            .children(lines),
+                    )
+                    .child(button),
+            )
+            .children(c.old_scans.iter().map(|n| {
+                div()
+                    .text_color(p.muted)
+                    .child(format!("{n}: Scan again so its updates can be judged."))
+            }))
+            .child(div().text_xs().text_color(p.muted).child(
+                "Labels come from the latest scan and the answers of the last 7 days. Checks run \
+                 only when you press Check online, after you have seen what they send.",
+            ))
+            .children(self.attention_banner(cx))
+    }
+
+    /// What Check online would send, with Send this list and Cancel, or Close when nothing
+    /// would be sent.
+    fn check_panel(&self, cx: &Context<Self>) -> Option<Div> {
+        let p = *cx.global::<Palette>();
+        let listed = match &self.check {
+            CheckState::Planning => {
+                return Some(
+                    card(p)
+                        .gap_2()
+                        .child(heading2("check-heading", "Check online"))
+                        .child(div().text_color(p.muted).child(
+                            "Preparing the list of what a check sends. Nothing has been sent.",
+                        )),
+                );
+            }
+            CheckState::Listed(l) => l,
+            CheckState::Idle | CheckState::Running { .. } => return None,
+        };
+        let mut panel = card(p)
+            .gap_2()
+            .border_color(p.accent)
+            .child(heading2("check-heading", listed.heading.clone()))
+            .children(
+                listed
+                    .left_out
+                    .iter()
+                    .map(|l| div().text_color(p.muted).child(format!("Left out: {l}"))),
+            );
+        if listed.pending.is_some() {
+            panel = panel.child(
+                "Nothing has been sent yet. Only what is listed below is sent, over HTTPS, after \
+                 you press Send this list.",
+            );
+        }
+        panel = match &listed.text {
+            Ok(text) => panel.child(
+                div()
+                    .id("check-list")
+                    .max_h(px(320.))
+                    .overflow_y_scroll()
+                    .p_2()
+                    .rounded_md()
+                    .bg(p.bg)
+                    .font_family(MONO)
+                    .text_xs()
+                    .child(text.clone()),
+            ),
+            Err(e) => panel.child(div().text_color(p.danger).child(e.clone())),
+        };
+        let buttons = div().flex().gap_2();
+        let buttons = if listed.pending.is_some() {
+            buttons
+                .child(
+                    self.control(
+                        "send-check",
+                        Role::Button,
+                        "Send this list",
+                        Msg::SendCheck,
+                        cx,
+                    )
+                    .px_4()
+                    .py_1()
+                    .bg(p.accent)
+                    .text_color(p.on_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .hover(|s| s.opacity(0.9))
+                    .child("Send this list"),
+                )
+                .child(self.button("cancel-check", "Cancel", "Cancel", Msg::CancelCheck, cx))
+        } else {
+            buttons.child(self.button(
+                "close-check",
+                "Close the list",
+                "Close",
+                Msg::CancelCheck,
+                cx,
+            ))
+        };
+        Some(panel.child(buttons))
+    }
+
+    /// One update group: name and versions, environment and first reason, and a label chip that
+    /// looks less certain when the confidence is low.
+    fn update_row(
+        &self,
+        label: Label,
+        row: &UpdateRow,
+        selected: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = *cx.global::<Palette>();
+        let j = row.item;
+        let name = model::update_control_name(j);
+        let on = selected == Some(name.as_str());
+        let reason = j
+            .verdict
+            .reasons
+            .first()
+            .map_or(String::new(), |r| r.text.clone());
+        self.control(
+            ElementId::Name(format!("update-{name}").into()),
+            Role::RadioButton,
+            name.clone(),
+            Msg::SelectUpdate(name),
+            cx,
+        )
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .border_color(p.line)
+        .when(on, |d| d.bg(p.sel))
+        .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(label_chip(label, row.low, p))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(model::update_title(j, row.installs)),
+                )
+                .when(row.low, |d| d.child(low_tag(p))),
+        )
+        .child(div().text_xs().text_color(p.muted).child(format!(
+            "{} · {reason}",
+            self.env_label(&j.report.environment)
+        )))
+    }
+
+    /// An installed release line past its end of support, as `steward updates` lists it.
+    fn ended_row(
+        &self,
+        row: &UpdateRow,
+        selected: Option<&str>,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let p = *cx.global::<Palette>();
+        let j = row.item;
+        let name = model::ended_control_name(j);
+        let on = selected == Some(name.as_str());
+        let support = j
+            .out_of_support()
+            .map(|s| format!("{} {}", s.line, check::support_text(s)))
+            .unwrap_or_default();
+        self.control(
+            ElementId::Name(format!("ended-{name}").into()),
+            Role::RadioButton,
+            name.clone(),
+            Msg::SelectUpdate(name),
+            cx,
+        )
+        .aria_toggled(if on { Toggled::True } else { Toggled::False })
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .border_color(p.line)
+        .when(on, |d| d.bg(p.sel))
+        .when(!on, |d| d.hover(move |s| s.bg(p.hover)))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(chip("Ended", p.warn))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(model::update_title(j, row.installs)),
+                ),
+        )
+        .child(div().text_xs().text_color(p.muted).child(format!(
+            "{} · support {support}, according to endoflife.date",
+            self.env_label(&j.report.environment)
+        )))
+    }
+
+    /// Everything `steward explain` shows about one update group.
+    fn evidence_panel(&self, row: &UpdateRow, u: &Updates, cx: &Context<Self>) -> Div {
+        let p = *cx.global::<Palette>();
+        let now = now_ms();
+        let j = row.item;
+        let scanned = u
+            .environments
+            .iter()
+            .find(|(e, _)| *e == j.report.environment)
+            .map_or(0, |(_, at)| *at);
+        let e = updates::explanation(j, row.installs, &u.evidence, scanned);
+        let title = model::update_title(j, row.installs);
+        let small = |text: String| div().text_xs().text_color(p.muted).child(text);
+        let part = |text: &'static str| {
+            div()
+                .pt_2()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.muted)
+                .child(text)
+        };
+        let mut panel = card(p)
+            .flex_1()
+            .min_w(px(380.))
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(match e.label {
+                        Some(l) => label_chip(l, row.low, p),
+                        None => chip("No newer version known", p.line),
+                    })
+                    .when(row.low, |d| d.child(low_tag(p)))
+                    .child(small(self.env_label(&e.environment))),
+            )
+            .child(
+                div()
+                    .id("evidence-heading")
+                    .role(Role::Heading)
+                    .aria_level(2)
+                    .aria_label(SharedString::from(format!("Evidence: {title}")))
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+        if e.label.is_none() {
+            panel = panel.child(small("Nothing to decide.".into()));
+        }
+        panel = panel.children(e.reasons.iter().map(|r| {
+            let mut marks: Vec<String> = r.sources.iter().map(usize::to_string).collect();
+            if r.from_scan {
+                marks.push("scan".into());
+            }
+            let marks = if marks.is_empty() {
+                String::new()
+            } else {
+                format!(" [{}]", marks.join(", "))
+            };
+            div().child(format!("• {}{marks}", r.text))
+        }));
+        if let Some(d) = &e.dimensions {
+            let age = d.age_days.map_or("not known".into(), |n| {
+                model::plural(n.max(0) as usize, "day", "days")
+            });
+            let tiles = [
+                ("Security", d.security.clone()),
+                ("Stability", d.stability.clone()),
+                ("Breaking changes", d.breaking_changes.clone()),
+                ("Rollback", d.rollback.clone()),
+                ("Confidence", d.confidence.clone()),
+                ("Age", age),
+            ];
+            panel = panel
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_2()
+                        .children(tiles.into_iter().map(|(what, value)| {
+                            let low = what == "Confidence" && row.low;
+                            div()
+                                .w(px(150.))
+                                .p_2()
+                                .border_1()
+                                .border_color(p.line)
+                                .rounded_md()
+                                .when(low, |d| d.border_dashed().border_color(p.warn))
+                                .child(small(what.to_string()))
+                                .child(div().child(value))
+                        })),
+                )
+                .child(small(format!(
+                    "Not judged, no source: {}",
+                    NOT_JUDGED.join(", ")
+                )));
+        }
+        for f in &e.failed {
+            let on = format_day(f.failed_at_ms);
+            let what = if f.asked {
+                format!("The last attempt to ask {} on {on} failed", f.source)
+            } else {
+                format!("The check on {on} did not ask {}", f.source)
+            };
+            panel = panel.child(div().text_color(p.warn).child(format!(
+                "{what} ({}); this uses its answer of {}.",
+                f.why,
+                format_day(f.answer_retrieved_ms)
+            )));
+        }
+        if let Some(s) = j.out_of_support() {
+            panel = panel.child(div().text_color(p.warn).child(format!(
+                "Release line past its end of support, according to endoflife.date: {} {}",
+                s.line,
+                check::support_text(s)
+            )));
+        }
+        if let Some(s) = &e.support {
+            panel = panel.child(div().child(format!(
+                "Support, according to endoflife.date: {} {}",
+                s.line,
+                check::support_text(s)
+            )));
+        }
+        for (title, notes) in [
+            ("Advisories it fixes", &e.fixes),
+            ("Advisories it brings", &e.brings),
+        ] {
+            if notes.is_empty() {
+                continue;
+            }
+            panel = panel.child(part(title)).children(notes.iter().map(|a| {
+                let mut line = a.id.clone();
+                if let Some(s) = &a.summary {
+                    line.push_str(&format!(": {s}"));
+                }
+                if !a.aliases.is_empty() {
+                    line.push_str(&format!(" (also {})", a.aliases.join(", ")));
+                }
+                div().text_xs().child(line)
+            }));
+        }
+        if let Some(notes) = &e.notes {
+            panel = panel
+                .child(part("Release notes"))
+                .child(if model::openable(&notes.url) {
+                    self.control(
+                        "release-notes",
+                        Role::Link,
+                        format!("Open release notes {}", notes.tag),
+                        Msg::OpenUrl(notes.url.clone()),
+                        cx,
+                    )
+                    .text_color(p.accent)
+                    .underline()
+                    .child(format!("{} on GitHub: {}", notes.tag, notes.url))
+                    .into_any_element()
+                } else {
+                    div()
+                        .child(format!("{}: {}", notes.tag, notes.url))
+                        .into_any_element()
+                });
+            let text = u
+                .evidence
+                .get(&notes.evidence)
+                .and_then(|ev| ev.text.as_deref());
+            if let Some(text) = text {
+                let (shown, cut) = model::capped(text, MAX_NOTES_CHARS);
+                panel = panel
+                    .child(div().p_2().rounded_md().bg(p.bg).text_xs().child(shown))
+                    .when(cut, |d| {
+                        d.child(small(format!(
+                            "Cut at {MAX_NOTES_CHARS} characters; the link has all of it."
+                        )))
+                    });
+            }
+        } else if let Some(why) = &e.notes_missing {
+            panel = panel.child(div().child(format!("Release notes: none, {why}")));
+        }
+        panel
+            .child(part("Sources"))
+            .child(small(format!(
+                "[scan] steward scan of {}",
+                model::utc(e.scanned_ms)
+            )))
+            .children(e.sources.iter().map(|s| {
+                let about = s.about.as_ref().map(|a| format!(" about {a}"));
+                small(format!(
+                    "[{}] {}{} ({}, retrieved {}): {}",
+                    s.number,
+                    s.title,
+                    about.unwrap_or_default(),
+                    s.kind,
+                    model::ago(now, s.retrieved_at_ms),
+                    s.url
+                ))
+            }))
+            .child(
+                div()
+                    .pt_2()
+                    .text_color(p.muted)
+                    .child("Installing updates arrives in Phase 3."),
+            )
+    }
+
     fn health(&self, cx: &Context<Self>) -> AnyElement {
         let p = *cx.global::<Palette>();
         let mut out = div().flex().flex_col().gap_3();
@@ -1470,6 +2559,30 @@ impl Root {
             (Stopped::Ask, "Ask before starting one"),
         ];
 
+        // A text field with its error below; an invalid value is never saved.
+        let field = |input: &Entity<TextInput>, error: &Option<String>, width: f32| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .w(px(width))
+                        .flex()
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(if error.is_some() { p.danger } else { p.line })
+                        .rounded_md()
+                        .bg(p.bg)
+                        .child(input.clone()),
+                )
+                .when_some(error.clone(), |d, e| {
+                    d.child(div().w(px(260.)).text_xs().text_color(p.danger).child(e))
+                })
+                .into_any_element()
+        };
+
         let appearance = section(p, "Appearance")
             .child(row(
                 "Theme",
@@ -1568,39 +2681,73 @@ impl Root {
             .child(row(
                 "History to keep",
                 "Scans per environment, 2 to 1000. Older scans are deleted at the next scan.",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(
-                        div()
-                            .w(px(90.))
-                            .flex()
-                            .px_2()
-                            .py_1()
-                            .border_1()
-                            .border_color(if self.history_error.is_some() {
-                                p.danger
-                            } else {
-                                p.line
-                            })
-                            .rounded_md()
-                            .bg(p.bg)
-                            .child(self.history.clone()),
-                    )
-                    .when_some(self.history_error.clone(), |d, e| {
-                        d.child(div().w(px(260.)).text_xs().text_color(p.danger).child(e))
-                    })
-                    .into_any_element(),
+                field(&self.history, &self.history_error, 90.),
             ));
 
-        let later = |title: &'static str, what: &'static str| {
-            section(p, title).opacity(0.6).child(row(
-                what,
-                "Arrives later in Phase 2.",
-                div().into_any_element(),
+        let mut online =
+            section(p, "Online checks").child(div().text_xs().text_color(p.muted).child(
+                "Checks run only when you press Check online. Free sources, no account; no user, \
+             host or machine identifiers are sent.",
+            ));
+        for source in Source::ALL {
+            let on = !s.check.disabled_sources.iter().any(|d| d == source.id());
+            online = online.child(row(
+                source.title(),
+                source.host(),
+                self.switch(
+                    ElementId::Name(format!("source-{}", source.id()).into()),
+                    format!("Ask {}", source.title()),
+                    on,
+                    Msg::Source(source),
+                    cx,
+                )
+                .into_any_element(),
+            ));
+        }
+        online = online.child(row(
+            "Exclude names",
+            "Package names a check never sends: an exact name, or a prefix ending in * \
+             (@company/*). Separate them with commas.",
+            field(&self.exclude, &self.exclude_error, 260.),
+        ));
+
+        let recommendations = section(p, "Update recommendations")
+            .child(row(
+                "Wait before calling an update safe",
+                "Days from the release of a version, 0 to 365. Security updates do not wait.",
+                field(&self.wait, &self.wait_error, 90.),
             ))
+            .child(row(
+                "Wait for a new release line of a runtime",
+                "Days from the start of a line such as Node.js 26, 0 to 365.",
+                field(&self.line_wait, &self.line_wait_error, 90.),
+            ));
+
+        let platform = if cfg!(windows) {
+            "The first notification registers steward with Windows under \
+             HKCU\\Software\\Classes\\AppUserModelId\\steward.gui; Delete all steward data \
+             removes it with the default database."
+        } else if cfg!(target_os = "macos") {
+            "macOS shows steward's notifications only for an app bundle, which steward does not \
+             have yet; the result shows in this window."
+        } else {
+            "Sent through the desktop's notification service."
         };
+        let notifications = section(p, "Notifications")
+            .child(row(
+                "System notifications after a check",
+                "At most one per check, grouped, only when security updates, migrations or \
+                 ended release lines need attention.",
+                self.switch(
+                    "notifications",
+                    "System notifications",
+                    s.notifications.enabled,
+                    Msg::Notifications,
+                    cx,
+                )
+                .into_any_element(),
+            ))
+            .child(div().text_xs().text_color(p.muted).child(platform));
 
         let db_line = match &self.data {
             Some(d) => format!("{} · {}", self.db.display(), model::mib(d.db_bytes)),
@@ -1628,8 +2775,15 @@ impl Root {
             .child(row(
                 "Delete all steward data",
                 &format!(
-                    "Scans, history and the settings file ({}). Asks you to confirm first.",
-                    self.config.display()
+                    "Scans, history, stored answers and the settings file ({}){}. Asks you to \
+                     confirm first.",
+                    self.config.display(),
+                    if cfg!(windows) {
+                        ", and with the default database the notification registration in \
+                         the registry"
+                    } else {
+                        ""
+                    }
                 ),
                 self.button(
                     "delete",
@@ -1644,7 +2798,8 @@ impl Root {
             ))
             .child(row(
                 "Telemetry",
-                "None. steward sends nothing anywhere.",
+                "None. steward contacts public sources only during an online check you start, \
+                 after showing everything it sends; nothing else is sent anywhere.",
                 div().into_any_element(),
             ));
 
@@ -1655,12 +2810,9 @@ impl Root {
             .max_w(px(960.))
             .child(appearance)
             .child(scanning)
-            .child(later("Online checks", "When to check, sources, cache"))
-            .child(later(
-                "Update recommendations",
-                "Waiting periods, beta and nightly releases",
-            ))
-            .child(later("Notifications", "System notifications after a check"))
+            .child(online)
+            .child(recommendations)
+            .child(notifications)
             .child(data)
             .into_any_element()
     }
@@ -1682,6 +2834,35 @@ async fn run_scan(db: PathBuf, opts: ScanOptions) -> anyhow::Result<ScanResult> 
         .context("starting the scan thread")?;
     rx.await
         .unwrap_or_else(|_| Err(anyhow!("the scan stopped without a result")))
+}
+
+/// Runs the pending check on its own thread with the only HTTP client, then judges the checked
+/// environments again for the attention summary. `stop` ends it between requests.
+async fn run_check(
+    db: PathBuf,
+    pending: Pending,
+    stop: Arc<AtomicBool>,
+) -> anyhow::Result<CheckDone> {
+    fn work(db: &std::path::Path, p: &Pending, stop: &AtomicBool) -> anyhow::Result<CheckDone> {
+        let mut store = steward_app::open_existing(db)?;
+        let https = Https::new().map_err(anyhow::Error::msg)?;
+        let report = check::run(&mut store, &p.plan, &p.opts, &https, stop)?;
+        let summary =
+            updates::updates(&store, &p.selectors, &p.opts, &p.periods, now_ms()).map(|u| {
+                let items: Vec<&Judged> = u.items.iter().collect();
+                model::attention_summary(&items, &p.names)
+            });
+        Ok(CheckDone { report, summary })
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name("steward-check".into())
+        .spawn(move || {
+            let _ = tx.send(work(&db, &pending, &stop));
+        })
+        .context("starting the check thread")?;
+    rx.await
+        .unwrap_or_else(|_| Err(anyhow!("the check stopped without a result")))
 }
 
 fn card(p: Palette) -> Div {
@@ -1727,6 +2908,77 @@ fn chip(label: &'static str, color: Rgba) -> Div {
         .rounded_full()
         .px_2()
         .child(label)
+}
+
+/// A label's chip. With low confidence it is dashed and muted, so it never looks as certain as
+/// the others.
+fn label_chip(label: Label, low: bool, p: Palette) -> Div {
+    let color = match label {
+        Label::SecurityUpdateRecommended | Label::SkipThisRelease => p.danger,
+        Label::ManualMigrationRequired | Label::UpdateWithCaution => p.warn,
+        Label::SafeToUpdate => p.accent,
+        Label::WaitForFurtherValidation | Label::InsufficientInformation => p.muted,
+    };
+    let c = chip(label.text(), color);
+    if low {
+        c.border_dashed()
+            .text_color(p.muted)
+            .font_weight(FontWeight::NORMAL)
+    } else {
+        c.text_color(color)
+    }
+}
+
+fn low_tag(p: Palette) -> Div {
+    div()
+        .flex_none()
+        .text_xs()
+        .italic()
+        .text_color(p.muted)
+        .child("low confidence")
+}
+
+/// The seven labels with one line each, as in the approved mockup.
+fn legend(p: Palette) -> Div {
+    let meaning = |l: Label| match l {
+        Label::SecurityUpdateRecommended => {
+            "A security fix applies to what you run. Evaluated now, without the waiting period."
+        }
+        Label::SafeToUpdate => {
+            "Evidence supports updating and nothing listed argues against it. That is not proof \
+             that nothing will."
+        }
+        Label::UpdateWithCaution => "Worth having, with a known risk or side effect to plan for.",
+        Label::WaitForFurtherValidation => "Too new for your waiting period.",
+        Label::SkipThisRelease => "This version has a known problem.",
+        Label::ManualMigrationRequired => "Not an in-place update: a migration with its own steps.",
+        Label::InsufficientInformation => "steward could not collect enough evidence to judge.",
+    };
+    card(p)
+        .gap_1()
+        .child(heading2("legend", "What the labels mean"))
+        .children(Label::ALL.into_iter().map(|l| {
+            div()
+                .flex()
+                .items_start()
+                .gap_2()
+                .py_1()
+                .child(div().w(px(230.)).flex_none().child(label_chip(l, false, p)))
+                .child(div().flex_1().min_w_0().child(meaning(l)))
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pt_1()
+                .child(label_chip(Label::SafeToUpdate, true, p))
+                .child(low_tag(p))
+                .child(div().text_xs().text_color(p.muted).child(
+                    "A dashed chip: part of the label rests on a community report alone, or is \
+                     missing.",
+                )),
+        )
 }
 
 impl Render for Root {

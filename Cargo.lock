@@ -4970,6 +4970,7 @@ dependencies = [
  "steward-store",
  "tempfile",
  "tracing",
+ "winreg",
 ]
 
 [[package]]
@@ -5027,6 +5028,7 @@ dependencies = [
  "steward-app",
  "steward-core",
  "steward-discovery",
+ "steward-online",
  "steward-store",
  "tempfile",
  "tokio",

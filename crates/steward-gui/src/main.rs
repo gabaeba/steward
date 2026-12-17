@@ -1,5 +1,6 @@
 //! `steward-gui`: the desktop window over the same local data as the `steward` CLI.
-//! Reads the store and runs scans through `steward-app`; never uses the network.
+//! Reads the store and runs scans through `steward-app`. It contacts public sources only for an
+//! online check, after showing everything the check sends and the user pressing Send this list.
 
 use std::path::PathBuf;
 
@@ -18,7 +19,9 @@ mod view;
 #[command(
     name = "steward-gui",
     version,
-    about = "Desktop window for steward: local-first, read-only workstation inventory"
+    about = "Desktop window for steward: local-first, read-only workstation inventory. It \
+             contacts public sources only after Check online has shown what it sends and you \
+             press Send this list"
 )]
 struct Args {
     /// Database file. Defaults to steward.db in the platform's local data directory.
@@ -52,6 +55,8 @@ fn main() -> anyhow::Result<()> {
     };
 
     application().run(move |cx: &mut App| {
+        // On Windows this names the process; the first notification registers the id.
+        cx.set_app_identity(steward_app::APP_ID, steward_app::APP_NAME);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

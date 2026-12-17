@@ -1,11 +1,16 @@
 //! What the window shows, without GPUI: the data read from the store, the environment
 //! selection, the overview answers, the attention list, inventory filtering and sorting,
-//! the change groups and the settings changes behind the scan toggles. Unit-tested.
+//! the change groups, the updates and what a check is about, and the settings changes behind
+//! the controls. Unit-tested.
 
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use steward_app::settings::{OpenOn, Settings, Stopped, WslScan, WslSettings};
+use steward_app::check::{CheckOptions, CheckReport};
+use steward_app::settings::{
+    MAX_WAIT_DAYS, OpenOn, Settings, Stopped, UpdateSettings, WslScan, WslSettings,
+};
+use steward_app::updates::{Confidence, Judged, Label, Updates, same_update};
 use steward_app::{ScanOptions, ScanResult};
 use steward_core::diff::{Changes, Direction, diff};
 use steward_core::text::format_utc;
@@ -22,6 +27,8 @@ pub struct EnvData {
     pub scan_count: i64,
     /// `None` when the environment has never been scanned (a WSL distro seen in the list).
     pub latest: Option<ScanReport>,
+    /// False when the latest scan is from a steward before v5, whose updates cannot be judged.
+    pub origins_known: bool,
     pub previous_ms: Option<i64>,
     /// Latest scan against the previous one; `None` with fewer than two scans.
     pub changes: Option<Changes>,
@@ -52,10 +59,19 @@ pub struct Data {
     pub envs: Vec<EnvData>,
     /// Database file plus its write-ahead log.
     pub db_bytes: u64,
+    /// The updates of every environment the store can answer for ([`checkable`]), or why they
+    /// could not be judged.
+    pub updates: std::result::Result<Updates, String>,
 }
 
-/// Reads everything the window shows. `None` when there is no database yet.
-pub fn load(db: &Path) -> Result<Option<Data>> {
+/// Reads everything the window shows. `None` when there is no database yet. `opts` and
+/// `periods` come from the settings: the labels depend on them.
+pub fn load(
+    db: &Path,
+    opts: &CheckOptions,
+    periods: &UpdateSettings,
+    now_ms: i64,
+) -> Result<Option<Data>> {
     if !db.exists() {
         return Ok(None);
     }
@@ -63,7 +79,9 @@ pub fn load(db: &Path) -> Result<Option<Data>> {
     let mut envs = Vec::new();
     for s in store.environments()? {
         let mut scans = store.recent_scans(&s.environment, 2)?.into_iter();
-        let latest = scans.next().map(|x| x.report);
+        let latest = scans.next();
+        let origins_known = latest.as_ref().is_some_and(|x| x.origins_known);
+        let latest = latest.map(|x| x.report);
         let previous = scans.next().map(|x| x.report);
         let changes = latest
             .as_ref()
@@ -79,11 +97,15 @@ pub fn load(db: &Path) -> Result<Option<Data>> {
             env: s.environment,
             scan_count: s.scan_count,
             latest,
+            origins_known,
             changes,
             open,
             expected,
         });
     }
+    let selectors = checkable(&envs, &Selection::All).selectors;
+    let updates = steward_app::updates::updates(&store, &selectors, opts, periods, now_ms)
+        .map_err(|e| format!("{e:#}"));
     let db_bytes = ["", "-wal"]
         .iter()
         .filter_map(|suffix| {
@@ -93,7 +115,11 @@ pub fn load(db: &Path) -> Result<Option<Data>> {
         })
         .map(|m| m.len())
         .sum();
-    Ok(Some(Data { envs, db_bytes }))
+    Ok(Some(Data {
+        envs,
+        db_bytes,
+        updates,
+    }))
 }
 
 /// Marks or unmarks a finding of an environment's latest scan as expected.
@@ -116,16 +142,18 @@ pub enum Page {
     Environments,
     Inventory,
     Changes,
+    Updates,
     Health,
     Settings,
 }
 
 impl Page {
-    pub const SECTIONS: [Page; 5] = [
+    pub const SECTIONS: [Page; 6] = [
         Page::Overview,
         Page::Environments,
         Page::Inventory,
         Page::Changes,
+        Page::Updates,
         Page::Health,
     ];
 
@@ -136,6 +164,7 @@ impl Page {
             Page::Environments => "Environments",
             Page::Inventory => "Inventory",
             Page::Changes => "Changes",
+            Page::Updates => "Updates",
             Page::Health => "Health",
             Page::Settings => "Settings",
         }
@@ -148,6 +177,7 @@ impl Page {
             Page::Environments => "Machines and environments",
             Page::Inventory => "Software inventory",
             Page::Changes => "Changes since last scan",
+            Page::Updates => "Updates and recommendations",
             Page::Health => "System health",
             Page::Settings => "Settings",
         }
@@ -452,8 +482,8 @@ fn answer(question: &'static str, answer: &str, evidence: &str, page: Option<Pag
 
 const LOW_DISK: &str = "disk.low_free_space";
 
-/// The brief's questions, answered from the latest scans of `envs`.
-pub fn overview(envs: &[&EnvData]) -> Vec<Answer> {
+/// The brief's questions, answered from the latest scans of `envs` and their updates.
+pub fn overview(envs: &[&EnvData], updates: Option<&Updates>) -> Vec<Answer> {
     let scanned = envs.iter().filter(|e| e.latest.is_some()).count();
     let open: usize = envs.iter().map(|e| e.open.len()).sum();
     let failed: usize = envs.iter().map(|e| e.failed().len()).sum();
@@ -462,11 +492,9 @@ pub fn overview(envs: &[&EnvData]) -> Vec<Answer> {
         .flat_map(|e| e.open.iter().map(move |f| (*e, f)))
         .filter(|(_, f)| f.severity == Severity::Warning)
         .collect();
-    let candidates = envs
-        .iter()
-        .flat_map(|e| e.components())
-        .filter(|c| c.candidate.is_some())
-        .count();
+    let items = updates.map(|u| of_envs(u, envs)).unwrap_or_default();
+    let checked = checked(&items);
+    let groups = |labels: &[Label]| groups_labelled(&items, labels);
     let affected: Vec<String> = envs
         .iter()
         .filter(|e| !e.open.is_empty() || !e.failed().is_empty())
@@ -529,19 +557,33 @@ pub fn overview(envs: &[&EnvData]) -> Vec<Answer> {
         ));
     }
 
-    out.push(match warnings.first() {
-        Some((e, f)) => answer(
-            "Is anything urgent?",
-            "Yes",
-            &format!("{} ({})", f.summary, env_title(e)),
-            Some(Page::Health),
-        ),
-        None => answer(
+    let security = groups(&[Label::SecurityUpdateRecommended]).len();
+    let warning = warnings
+        .first()
+        .map(|(e, f)| format!("{} ({})", f.summary, env_title(e)));
+    out.push(match (security, warning) {
+        (0, Some(w)) => answer("Is anything urgent?", "Yes", &w, Some(Page::Health)),
+        (0, None) => answer(
             "Is anything urgent?",
             "No",
-            "Nothing at warning level. Security updates need online checks, later in Phase 2",
+            if checked {
+                "Nothing at warning level, and no security update recommended"
+            } else {
+                "Nothing at warning level. Security updates: not checked online yet"
+            },
             Some(Page::Health),
         ),
+        (n, w) => {
+            let mut evidence = plural(
+                n,
+                "security update recommended",
+                "security updates recommended",
+            );
+            if let Some(w) = w {
+                evidence.push_str(&format!("; also {w}"));
+            }
+            answer("Is anything urgent?", "Yes", &evidence, Some(Page::Updates))
+        }
     });
 
     let low_disk = envs
@@ -598,34 +640,59 @@ pub fn overview(envs: &[&EnvData]) -> Vec<Answer> {
         )
     });
 
-    out.push(if candidates > 0 {
+    const NOT_CHECKED: &str = "Not checked online yet: press Check online on Updates";
+    let safe = groups(&[Label::SafeToUpdate]);
+    let low = safe.iter().filter(|(i, _)| low_confidence(i)).count();
+    out.push(if !checked {
         answer(
             "Updates worth installing?",
-            "Later in Phase 2",
-            &format!(
-                "Needs online checks. {} already known offline (Inventory)",
-                plural(
-                    candidates,
-                    "newer package version is",
-                    "newer package versions are"
-                )
-            ),
-            Some(Page::Inventory),
+            "Not checked",
+            NOT_CHECKED,
+            Some(Page::Updates),
+        )
+    } else if safe.is_empty() {
+        answer(
+            "Updates worth installing?",
+            "None",
+            "No update is labelled Safe to update",
+            Some(Page::Updates),
         )
     } else {
         answer(
             "Updates worth installing?",
-            "Later in Phase 2",
-            "Needs online checks, which arrive later in Phase 2",
-            None,
+            &format!("{} safe to update", safe.len()),
+            &format!("{low} of {} with low confidence", safe.len()),
+            Some(Page::Updates),
         )
     });
-    out.push(answer(
-        "Updates to avoid for now?",
-        "Later in Phase 2",
-        "Needs online checks and update labels, later in Phase 2",
-        None,
-    ));
+    let skip = groups(&[Label::SkipThisRelease]).len();
+    let wait = groups(&[Label::WaitForFurtherValidation]).len();
+    out.push(if !checked {
+        answer(
+            "Updates to avoid for now?",
+            "Not checked",
+            NOT_CHECKED,
+            Some(Page::Updates),
+        )
+    } else if skip + wait == 0 {
+        answer(
+            "Updates to avoid for now?",
+            "None",
+            "No update is labelled Skip this release or Wait for further validation",
+            Some(Page::Updates),
+        )
+    } else {
+        answer(
+            "Updates to avoid for now?",
+            &format!("{} to avoid for now", skip + wait),
+            &format!(
+                "{}: {skip}; {}: {wait}",
+                Label::SkipThisRelease.text(),
+                Label::WaitForFurtherValidation.text()
+            ),
+            Some(Page::Updates),
+        )
+    });
     out.push(answer(
         "Has performance regressed?",
         "Not tracked",
@@ -1063,13 +1130,419 @@ pub fn scan_summary(r: &ScanResult) -> String {
     s
 }
 
+/// The environments of a selection that a check, and the Updates page, can use, and the others.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Checkable {
+    pub selectors: Vec<String>,
+    /// (selector, name) of each, in the same order.
+    pub names: Vec<(String, String)>,
+    /// Names of environments never scanned.
+    pub never_scanned: Vec<String>,
+    /// Names of environments whose latest scan is from a steward before v5.
+    pub old_scans: Vec<String>,
+}
+
+/// Owner decision 3: the selected environment, or with "All environments" every one whose latest
+/// scan the store can answer for. Never scanned distros and scans from before v5, which did not
+/// tell private packages from public ones, are left out.
+pub fn checkable(envs: &[EnvData], sel: &Selection) -> Checkable {
+    let mut out = Checkable::default();
+    for e in sel.pick(envs) {
+        let name = env_title(e);
+        match (&e.latest, e.origins_known) {
+            (None, _) => out.never_scanned.push(name),
+            (Some(_), false) => out.old_scans.push(name),
+            (Some(_), true) => {
+                out.selectors.push(e.env.selector());
+                out.names.push((e.env.selector(), name));
+            }
+        }
+    }
+    out
+}
+
+/// The judged components of `envs`.
+pub fn of_envs<'a>(u: &'a Updates, envs: &[&EnvData]) -> Vec<&'a Judged> {
+    let selectors: Vec<String> = envs.iter().map(|e| e.env.selector()).collect();
+    u.items
+        .iter()
+        .filter(|i| selectors.contains(&i.report.environment))
+        .collect()
+}
+
+/// Groups of installs (`same_update`) with one of `labels`.
+fn groups_labelled<'a>(items: &[&'a Judged], labels: &[Label]) -> Vec<(&'a Judged, usize)> {
+    let with: Vec<&Judged> = items
+        .iter()
+        .filter(|i| i.verdict.label.is_some_and(|l| labels.contains(&l)))
+        .copied()
+        .collect();
+    same_update(&with)
+}
+
+/// Part of the label rests on a community report alone, or is missing: it must not look as
+/// certain as the others.
+pub fn low_confidence(j: &Judged) -> bool {
+    j.verdict.dimensions.confidence == Confidence::Low
+}
+
+/// Owner decision 1: security updates, manual migrations and installed release lines past their
+/// end of support need attention.
+fn needs_attention(j: &Judged) -> bool {
+    matches!(
+        j.verdict.label,
+        Some(Label::SecurityUpdateRecommended | Label::ManualMigrationRequired)
+    ) || j.out_of_support().is_some()
+}
+
+/// [`attention_summary`] for the environments of the last check (`names`), from the current
+/// data, so a new scan or a settings change shows at once.
+pub fn attention_now(u: &Updates, names: &[(String, String)]) -> Option<String> {
+    let items: Vec<&Judged> = u
+        .items
+        .iter()
+        .filter(|i| names.iter().any(|(s, _)| *s == i.report.environment))
+        .collect();
+    attention_summary(&items, names)
+}
+
+/// Whether any of `items` was judged from an online answer: otherwise they were never checked
+/// online, or not in the last 7 days.
+pub fn checked(items: &[&Judged]) -> bool {
+    items.iter().any(|i| i.answered_ms.is_some())
+}
+
+/// Installs whose release line has ended (`Judged::out_of_support`), grouped as `same_update`
+/// does, as `steward updates` lists them.
+pub fn ended_lines<'a>(items: &[&'a Judged]) -> Vec<UpdateRow<'a>> {
+    let ended: Vec<&Judged> = items
+        .iter()
+        .copied()
+        .filter(|i| i.out_of_support().is_some())
+        .collect();
+    same_update(&ended)
+        .into_iter()
+        .map(|(item, installs)| UpdateRow {
+            item,
+            installs,
+            low: low_confidence(item),
+        })
+        .collect()
+}
+
+/// Accessible name of an ended release line: `Ended line runtime nodejs 20.10.0 in wsl:Ubuntu`.
+pub fn ended_control_name(j: &Judged) -> String {
+    format!("Ended line {} in {}", update_name(j), j.report.environment)
+}
+
+/// What needs attention after a check, in one line: update groups (`same_update`, so a source
+/// package installed as five binary packages counts once) and the environments they are in, in
+/// the order of `names` ((selector, name) pairs). `None` when nothing needs attention.
+pub fn attention_summary(items: &[&Judged], names: &[(String, String)]) -> Option<String> {
+    let needing: Vec<&Judged> = items
+        .iter()
+        .copied()
+        .filter(|i| needs_attention(i))
+        .collect();
+    let groups = same_update(&needing);
+    let count = |f: fn(&Judged) -> bool| groups.iter().filter(|(i, _)| f(i)).count();
+    let parts: Vec<String> = [
+        (
+            count(|i| i.verdict.label == Some(Label::SecurityUpdateRecommended)),
+            "security update recommended",
+            "security updates recommended",
+        ),
+        (
+            count(|i| i.verdict.label == Some(Label::ManualMigrationRequired)),
+            "manual migration required",
+            "manual migrations required",
+        ),
+        (
+            count(|i| i.out_of_support().is_some()),
+            "release line past its end of support",
+            "release lines past their end of support",
+        ),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let envs: Vec<&str> = names
+        .iter()
+        .filter(|(sel, _)| needing.iter().any(|i| i.report.environment == *sel))
+        .map(|(_, name)| name.as_str())
+        .collect();
+    Some(format!("{}: {}", parts.join(", "), envs.join(", ")))
+}
+
+/// The text of the system notification after a check, if one is shown: only with the setting on
+/// and something that needs attention.
+pub fn notification(enabled: bool, summary: Option<&str>) -> Option<&str> {
+    summary.filter(|_| enabled)
+}
+
+/// Whether a link from a source may become a control that opens a browser: a GitHub page over
+/// HTTPS and nothing else. Anything else shows as plain text.
+pub fn openable(url: &str) -> bool {
+    url.starts_with("https://github.com/")
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// One update group on the Updates page.
+pub struct UpdateRow<'a> {
+    pub item: &'a Judged,
+    pub installs: usize,
+    pub low: bool,
+}
+
+/// The labelled update groups of `items`, in `Label::ALL` order; labels without one are left out.
+pub fn label_groups<'a>(items: &[&'a Judged]) -> Vec<(Label, Vec<UpdateRow<'a>>)> {
+    Label::ALL
+        .into_iter()
+        .filter_map(|l| {
+            let rows: Vec<UpdateRow> = groups_labelled(items, &[l])
+                .into_iter()
+                .map(|(item, installs)| UpdateRow {
+                    item,
+                    installs,
+                    low: low_confidence(item),
+                })
+                .collect();
+            (!rows.is_empty()).then_some((l, rows))
+        })
+        .collect()
+}
+
+/// `deb vim 2:9.1.2141-1ubuntu4.9`, as the CLI heads it, or the operating system's name.
+pub fn update_name(j: &Judged) -> String {
+    let r = &j.report;
+    if j.is_os() {
+        r.name.clone()
+    } else {
+        format!("{} {} {}", r.ecosystem, r.package, r.installed)
+    }
+}
+
+/// `deb vim 2:9.1.2141-1ubuntu4.9 → 2:9.1.2141-1ubuntu4.12 (5 packages)`.
+pub fn update_title(j: &Judged, installs: usize) -> String {
+    let mut s = update_name(j);
+    if let Some(v) = &j.verdict.version {
+        s.push_str(&format!(" → {v}"));
+    }
+    if installs > 1 {
+        let what = if j.report.ecosystem == "deb" {
+            "packages"
+        } else {
+            "installs"
+        };
+        s.push_str(&format!(" ({installs} {what})"));
+    }
+    s
+}
+
+/// Accessible name of an update group: `Update deb vim 2:9.1.2141-1ubuntu4.9 in wsl:Ubuntu-26.04`.
+pub fn update_control_name(j: &Judged) -> String {
+    format!("Update {} in {}", update_name(j), j.report.environment)
+}
+
+/// When the newest stored answer was retrieved; `None` when nothing was ever checked.
+pub fn last_answer_ms(u: &Updates) -> Option<i64> {
+    u.evidence.values().map(|e| e.retrieved_at_ms).max()
+}
+
+/// `text` up to `max` characters, with "…" and `true` when it was cut.
+pub fn capped(text: &str, max: usize) -> (String, bool) {
+    match text.char_indices().nth(max) {
+        Some((i, _)) => (format!("{}…", &text[..i]), true),
+        None => (text.to_string(), false),
+    }
+}
+
+/// The short line shown after a check, as `steward check` ends.
+pub fn check_summary(r: &CheckReport) -> String {
+    let mut s = format!("Checked online in {:.1} s", r.duration_ms as f64 / 1000.0);
+    let usage: Vec<String> = r
+        .usage
+        .iter()
+        .map(|u| {
+            let mut t = format!(
+                "{}: {}, {} unchanged (304)",
+                u.host,
+                plural(u.requests as usize, "request", "requests"),
+                u.not_modified
+            );
+            if let Some(why) = &u.stopped {
+                t.push_str(&format!(", stopped: {why}"));
+            }
+            t
+        })
+        .collect();
+    if usage.is_empty() {
+        s.push_str(". No request was sent");
+    } else {
+        s.push_str(&format!(". {}", usage.join("; ")));
+    }
+    if r.stopped {
+        s.push_str(". The check was stopped: what it did not ask is insufficient information");
+    }
+    if r.advisories_unread > 0 {
+        s.push_str(&format!(
+            ". {} left for the next check",
+            plural(
+                r.advisories_unread,
+                "advisory record is",
+                "advisory records are"
+            )
+        ));
+    }
+    if r.notes_unread > 0 {
+        s.push_str(&format!(
+            ". Release notes from {} can be asked for by the next check",
+            plural(
+                r.notes_unread,
+                "more GitHub repository",
+                "more GitHub repositories"
+            )
+        ));
+    }
+    s.push('.');
+    s
+}
+
+/// The settings with the "Exclude names" field's text as `check.exclude`: one entry per line or
+/// separated by commas, trimmed, empty ones dropped. An error says which rule it breaks.
+pub fn with_exclude(s: &Settings, text: &str) -> std::result::Result<Settings, String> {
+    let mut new = s.clone();
+    new.check.exclude = text
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .map(String::from)
+        .collect();
+    new.validate().map_err(|e| format!("{e:#}"))?;
+    Ok(new)
+}
+
+/// The settings with a waiting period from its field: `updates.new_runtime_line_wait_days` when
+/// `new_line`, else `updates.wait_days`.
+pub fn with_wait(
+    s: &Settings,
+    text: &str,
+    new_line: bool,
+) -> std::result::Result<Settings, String> {
+    let wrong = || format!("Enter a whole number of days from 0 to {MAX_WAIT_DAYS}");
+    let days: u32 = text.trim().parse().map_err(|_| wrong())?;
+    let mut new = s.clone();
+    if new_line {
+        new.updates.new_runtime_line_wait_days = days;
+    } else {
+        new.updates.wait_days = days;
+    }
+    new.validate().map_err(|_| wrong())?;
+    Ok(new)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
 
     use super::*;
+    use std::collections::HashMap;
+    use steward_app::check::{ItemReport, Support};
+    use steward_app::updates::Verdict;
+    use steward_app::updates::{
+        BreakingChanges, Dimensions, Reason, Rollback, Security, Stability,
+    };
     use steward_core::diff::NotCompared;
+    use steward_core::evidence::{Evidence, EvidenceKind, Facts, Release, Releases, Subject};
     use steward_core::{CandidateVersion, OsInfo};
+
+    /// One install of `package` in `env` with `label`.
+    fn judged(env: &str, package: &str, installed: &str, label: Option<Label>) -> Judged {
+        Judged {
+            report: ItemReport {
+                environment: env.into(),
+                key: format!("deb:{package}:{installed}"),
+                name: package.into(),
+                ecosystem: "deb".into(),
+                package: package.into(),
+                installed: installed.into(),
+                ..ItemReport::default()
+            },
+            verdict: Verdict {
+                label,
+                version: label.map(|_| format!("{installed}.1")),
+                dimensions: Dimensions {
+                    security: Security::Unknown,
+                    stability: Stability::Unknown,
+                    breaking_changes: BreakingChanges::Unknown,
+                    rollback: Rollback::Unknown,
+                    confidence: Confidence::Medium,
+                    age_days: None,
+                },
+                reasons: vec![Reason {
+                    text: "because".into(),
+                    evidence: Vec::new(),
+                    from_scan: true,
+                }],
+            },
+            answered_ms: Some(0),
+        }
+    }
+
+    fn low(mut j: Judged) -> Judged {
+        j.verdict.dimensions.confidence = Confidence::Low;
+        j
+    }
+
+    fn ended(mut j: Judged) -> Judged {
+        j.report.support = Some(Support {
+            line: "20".into(),
+            what: None,
+            ended: true,
+            ends_ms: None,
+            dropped_by_vendor: false,
+        });
+        j
+    }
+
+    fn evidence(retrieved_at_ms: i64) -> Evidence {
+        Evidence {
+            id: 0,
+            source: "npm".into(),
+            kind: EvidenceKind::ObservedFact,
+            url: "https://registry.npmjs.org/left-pad".into(),
+            subject: Subject::new("npm", "left-pad", ""),
+            facts: Facts::Releases(Releases {
+                latest: Some("1.3.0".into()),
+                releases: vec![Release {
+                    version: "1.3.0".into(),
+                    published_ms: Some(retrieved_at_ms - 30 * 86_400_000),
+                    withdrawn: None,
+                }],
+                repository: None,
+            }),
+            text: None,
+            http_status: 200,
+            content_sha256: String::new(),
+            etag: None,
+            last_modified: None,
+            retrieved_at_ms,
+            expires_at_ms: retrieved_at_ms + 3_600_000,
+        }
+    }
+
+    fn updates_of(items: Vec<Judged>) -> Updates {
+        Updates {
+            environments: Vec::new(),
+            items,
+            not_asked: Vec::new(),
+            evidence: HashMap::new(),
+        }
+    }
 
     fn comp(key: &str, kind: ComponentKind, name: &str, version: &str) -> Component {
         Component {
@@ -1137,6 +1610,7 @@ mod tests {
             )),
             env,
             scan_count: 1,
+            origins_known: true,
             previous_ms: None,
             changes: None,
             open: Vec::new(),
@@ -1168,6 +1642,7 @@ mod tests {
             env,
             scan_count: i64::from(scanned),
             latest,
+            origins_known: scanned,
             previous_ms: None,
             changes: None,
             open: Vec::new(),
@@ -1180,13 +1655,13 @@ mod tests {
     fn a_healthy_machine_answers_briefly_and_shows_no_attention_lines() {
         let envs = [host(), wsl("Ubuntu", "Running", true)];
         let picked = Selection::All.pick(&envs);
-        let a = overview(&picked);
+        let a = overview(&picked, None);
         assert_eq!(a[0].answer, "Yes");
         assert_eq!(a[1].answer, "No");
         assert_eq!(a[2].answer, "Nothing found");
         assert_eq!(a[3].answer, "None");
         assert_eq!(a[3].evidence, "Every scanned environment is clear");
-        assert!(a[4..].iter().all(|x| x.page.is_none()), "later milestones");
+        assert!(a[6..].iter().all(|x| x.page.is_none()), "later phases");
         assert!(attention(&picked).is_empty());
     }
 
@@ -1203,7 +1678,7 @@ mod tests {
             .push(Capability::new("packages.npm", CapabilityStatus::Failed).detail("exit 1"));
         let envs = [h, u, wsl("Debian", "Stopped", false)];
         let picked = Selection::All.pick(&envs);
-        let a = overview(&picked);
+        let a = overview(&picked, None);
         assert_eq!(a[0].answer, "No");
         assert_eq!(
             a[0].evidence,
@@ -1220,9 +1695,9 @@ mod tests {
         assert_eq!(lines[1].env, "WSL · Ubuntu");
 
         let only_host = Selection::Env("host".into()).pick(&envs);
-        assert_eq!(overview(&only_host)[0].answer, "Mostly");
+        assert_eq!(overview(&only_host, None)[0].answer, "Mostly");
         assert_eq!(
-            overview(&only_host)[0].evidence,
+            overview(&only_host, None)[0].evidence,
             "1 finding; nothing at warning level"
         );
         assert_eq!(attention(&only_host).len(), 1);
@@ -1231,7 +1706,7 @@ mod tests {
     #[test]
     fn nothing_scanned_says_so() {
         let envs = [wsl("Ubuntu", "Stopped", false)];
-        let a = overview(&Selection::All.pick(&envs));
+        let a = overview(&Selection::All.pick(&envs), None);
         assert_eq!(a[0].answer, "Not scanned yet");
         assert_eq!(a[3].answer, "Unknown");
     }
@@ -1479,7 +1954,10 @@ mod tests {
     fn load_reads_the_store_and_marks_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("steward.db");
-        assert!(load(&db).unwrap().is_none(), "no database yet");
+        const NOW: i64 = 1_797_000_000_000;
+        let (opts, periods) = (CheckOptions::default(), UpdateSettings::default());
+        let read = |db: &Path| load(db, &opts, &periods, NOW).unwrap();
+        assert!(read(&db).is_none(), "no database yet");
         let mut store = steward_store::Store::open(&db).unwrap();
         store
             .save_machine(&steward_core::Machine {
@@ -1491,13 +1969,33 @@ mod tests {
             .unwrap();
         let mut r = host().latest.unwrap();
         r.findings = vec![finding("path.missing_entries", Severity::Notice)];
+        let mut pad = comp("npm:left-pad", ComponentKind::Package, "left-pad", "1.0.0");
+        pad.ecosystem = Some("npm".into());
+        pad.package_id = Some("left-pad".into());
+        pad.scheme = Some(steward_core::version::Scheme::Semver);
+        r.components.insert(0, pad);
         store.save_scan(&r).unwrap();
         r.started_at_ms += 1;
         r.components.pop();
         store.save_scan(&r).unwrap();
+        store.save_evidence(&[evidence(NOW)]).unwrap();
         drop(store);
 
-        let data = load(&db).unwrap().unwrap();
+        let data = read(&db).unwrap();
+        let u = data.updates.as_ref().unwrap();
+        let judged = u.items.iter().find(|i| i.report.package == "left-pad");
+        let judged = judged.expect("the stored answer judges left-pad");
+        assert_eq!(judged.verdict.version.as_deref(), Some("1.3.0"));
+        assert_eq!(judged.answered_ms, Some(NOW));
+        assert_eq!(last_answer_ms(u), Some(NOW));
+        let mut excluding = opts.clone();
+        excluding.exclude = vec!["left-pad".into()];
+        let data2 = load(&db, &excluding, &periods, NOW).unwrap().unwrap();
+        let u2 = data2.updates.unwrap();
+        assert!(
+            u2.items.iter().all(|i| i.report.package != "left-pad"),
+            "the settings passed in decide what is judged"
+        );
         assert!(data.db_bytes > 0);
         let h = &data.envs[0];
         assert_eq!(h.scan_count, 2);
@@ -1505,11 +2003,402 @@ mod tests {
         assert_eq!(h.open.len(), 1);
 
         set_expected(&db, "host", &h.open[0], true).unwrap();
-        let data = load(&db).unwrap().unwrap();
+        let data = read(&db).unwrap();
         assert!(data.envs[0].open.is_empty());
         assert_eq!(data.envs[0].expected.len(), 1);
         set_expected(&db, "host", &data.envs[0].expected[0], false).unwrap();
-        assert_eq!(load(&db).unwrap().unwrap().envs[0].open.len(), 1);
+        assert_eq!(read(&db).unwrap().envs[0].open.len(), 1);
         assert!(set_expected(&db, "wsl:Nope", &r.findings[0], true).is_err());
+    }
+
+    #[test]
+    fn a_check_covers_the_selection_and_names_what_it_leaves_out() {
+        let mut old = wsl("Old", "Running", true);
+        old.origins_known = false;
+        let envs = [
+            host(),
+            wsl("Ubuntu", "Running", true),
+            wsl("Debian", "Stopped", false),
+            old,
+        ];
+        let all = checkable(&envs, &Selection::All);
+        assert_eq!(all.selectors, ["host", "wsl:Ubuntu"], "one plan for all");
+        assert_eq!(
+            all.names,
+            [
+                ("host".to_string(), "Windows host".to_string()),
+                ("wsl:Ubuntu".to_string(), "WSL · Ubuntu".to_string())
+            ]
+        );
+        assert_eq!(all.never_scanned, ["WSL · Debian"]);
+        assert_eq!(all.old_scans, ["WSL · Old"]);
+
+        let one = checkable(&envs, &Selection::Env("wsl:Ubuntu".into()));
+        assert_eq!(one.selectors, ["wsl:Ubuntu"], "only the selected one");
+        assert!(one.never_scanned.is_empty() && one.old_scans.is_empty());
+        let none = checkable(&envs, &Selection::Env("wsl:Debian".into()));
+        assert!(none.selectors.is_empty());
+        assert_eq!(none.never_scanned, ["WSL · Debian"]);
+        let old = checkable(&envs, &Selection::Env("wsl:Old".into()));
+        assert!(old.selectors.is_empty());
+        assert_eq!(old.old_scans, ["WSL · Old"]);
+    }
+
+    #[test]
+    fn attention_counts_update_groups_and_names_their_environments() {
+        let security = Some(Label::SecurityUpdateRecommended);
+        let items = [
+            judged("host", "nodejs", "24.19.0", security),
+            // Three installs of one Go: one update.
+            judged("host", "go", "1.26.5", security),
+            judged("host", "go", "1.26.5", security),
+            judged("host", "go", "1.26.5", security),
+            ended(judged(
+                "host",
+                "oracle-jdk",
+                "1.8.0_501",
+                Some(Label::InsufficientInformation),
+            )),
+            judged("host", "left-pad", "1.0.0", Some(Label::SafeToUpdate)),
+            judged("wsl:Debian", "curl", "8.0", Some(Label::SafeToUpdate)),
+            ended(judged("wsl:Ubuntu", "nodejs", "20.10.0", security)),
+            // Five binary packages of one source package: one update.
+            judged("wsl:Ubuntu", "vim", "9.1", security),
+            judged("wsl:Ubuntu", "vim", "9.1", security),
+            judged("wsl:Ubuntu", "vim", "9.1", security),
+            judged("wsl:Ubuntu", "vim", "9.1", security),
+            judged("wsl:Ubuntu", "vim", "9.1", security),
+            // An ended line without a newer version, and a migration that already says it.
+            ended(judged("wsl:Ubuntu", "python", "3.8.10", None)),
+            ended(judged(
+                "wsl:Ubuntu",
+                "php",
+                "7.4",
+                Some(Label::ManualMigrationRequired),
+            )),
+        ];
+        let names = [
+            ("host".to_string(), "Windows host".to_string()),
+            ("wsl:Debian".to_string(), "WSL · Debian".to_string()),
+            ("wsl:Ubuntu".to_string(), "WSL · Ubuntu".to_string()),
+        ];
+        let all: Vec<&Judged> = items.iter().collect();
+        assert_eq!(
+            attention_summary(&all, &names).as_deref(),
+            Some(
+                "4 security updates recommended, 1 manual migration required, 3 release lines \
+                 past their end of support: Windows host, WSL · Ubuntu"
+            )
+        );
+        let safe: Vec<&Judged> = items
+            .iter()
+            .filter(|i| i.report.package == "left-pad")
+            .collect();
+        assert_eq!(
+            attention_summary(&safe, &names),
+            None,
+            "nothing to attend to"
+        );
+        let one = [ended(judged("host", "oracle-jdk", "8", None))];
+        let one: Vec<&Judged> = one.iter().collect();
+        assert_eq!(
+            attention_summary(&one, &names).as_deref(),
+            Some("1 release line past its end of support: Windows host")
+        );
+
+        assert_eq!(notification(true, Some("x")), Some("x"));
+        assert_eq!(notification(false, Some("x")), None, "the setting is off");
+        assert_eq!(notification(true, None), None, "nothing needs attention");
+    }
+
+    #[test]
+    fn only_https_github_pages_become_links() {
+        for good in [
+            "https://github.com/nodejs/node/releases/tag/v24.24.0",
+            "https://github.com/a/b",
+        ] {
+            assert!(openable(good), "{good}");
+        }
+        for bad in [
+            "file:///C:/x",
+            r"\\server\share",
+            "steward:x",
+            "javascript:x",
+            "http://github.com/a/b",
+            "https://github.com.evil.example/",
+            "https://github.com@evil.example/",
+            "https://github.com/a/b c",
+            "https://github.com/a/b\nhttps://evil.example/",
+            "https://github.com/a/b\u{7}",
+            "",
+        ] {
+            assert!(!openable(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn settings_fields_save_only_valid_values() {
+        let s = Settings::default();
+        let new = with_exclude(&s, " @acme/* , left-pad\n\ninternal_tool ,, ").unwrap();
+        assert_eq!(new.check.exclude, ["@acme/*", "left-pad", "internal_tool"]);
+        assert!(with_exclude(&s, "").unwrap().check.exclude.is_empty());
+        let e = with_exclude(&s, "left-pad, @acme/*/x").unwrap_err();
+        assert!(e.contains("@acme/*/x"), "{e}");
+
+        assert_eq!(with_wait(&s, "0", false).unwrap().updates.wait_days, 0);
+        let new = with_wait(&s, " 365 ", true).unwrap();
+        assert_eq!(new.updates.new_runtime_line_wait_days, 365);
+        assert_eq!(
+            new.updates.wait_days, s.updates.wait_days,
+            "the other one stays"
+        );
+        for bad in ["366", "-1", "seven", "", "1.5"] {
+            assert!(with_wait(&s, bad, false).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn overview_answers_from_the_updates() {
+        let envs = [host(), wsl("Ubuntu", "Running", true)];
+        let picked = Selection::All.pick(&envs);
+        let u = updates_of(vec![
+            judged(
+                "wsl:Ubuntu",
+                "vim",
+                "9.1",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+            judged(
+                "wsl:Ubuntu",
+                "vim",
+                "9.1",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+            low(judged(
+                "wsl:Ubuntu",
+                "apt",
+                "3.2",
+                Some(Label::SafeToUpdate),
+            )),
+            low(judged(
+                "wsl:Ubuntu",
+                "tmux",
+                "3.6",
+                Some(Label::SafeToUpdate),
+            )),
+            judged("host", "left-pad", "1.0.0", Some(Label::SafeToUpdate)),
+            judged(
+                "host",
+                "codex",
+                "0.175.0",
+                Some(Label::WaitForFurtherValidation),
+            ),
+            judged("host", "bad", "1.0", Some(Label::SkipThisRelease)),
+        ]);
+        let a = overview(&picked, Some(&u));
+        assert_eq!(a[1].question, "Is anything urgent?");
+        assert_eq!(
+            (a[1].answer.as_str(), a[1].evidence.as_str()),
+            ("Yes", "1 security update recommended")
+        );
+        assert_eq!(a[1].page, Some(Page::Updates));
+        assert_eq!(a[4].answer, "3 safe to update");
+        assert_eq!(a[4].evidence, "2 of 3 with low confidence");
+        assert_eq!(a[5].answer, "2 to avoid for now");
+        assert_eq!(
+            a[5].evidence,
+            "Skip this release: 1; Wait for further validation: 1"
+        );
+        assert!(a[4..6].iter().all(|x| x.page == Some(Page::Updates)));
+
+        let host_only = Selection::Env("host".into()).pick(&envs);
+        let a = overview(&host_only, Some(&u));
+        assert_eq!(a[1].answer, "No", "the security update is in the distro");
+        assert_eq!(a[4].evidence, "0 of 1 with low confidence");
+
+        // Only the distro was checked online: the host's answers must not claim "None".
+        let mut only_distro = u.items.clone();
+        for i in only_distro
+            .iter_mut()
+            .filter(|i| i.report.environment == "host")
+        {
+            i.answered_ms = None;
+        }
+        let only_distro = updates_of(only_distro);
+        let a = overview(&host_only, Some(&only_distro));
+        assert_eq!(
+            (a[4].answer.as_str(), a[5].answer.as_str()),
+            ("Not checked", "Not checked")
+        );
+        assert!(a[1].evidence.contains("not checked online yet"));
+        assert_eq!(
+            overview(&picked, Some(&only_distro))[4].answer,
+            "3 safe to update"
+        );
+
+        let never = updates_of(Vec::new());
+        let a = overview(&picked, Some(&never));
+        assert_eq!(a[4].answer, "Not checked");
+        assert_eq!(a[5].answer, "Not checked");
+        assert!(a[1].evidence.contains("not checked online yet"));
+    }
+
+    #[test]
+    fn updates_are_grouped_by_label_and_low_confidence_is_marked() {
+        let items = [
+            low(judged(
+                "wsl:Ubuntu",
+                "apt",
+                "3.2",
+                Some(Label::SafeToUpdate),
+            )),
+            judged(
+                "wsl:Ubuntu",
+                "vim",
+                "9.1",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+            judged(
+                "wsl:Ubuntu",
+                "vim",
+                "9.1",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+            judged("host", "left-pad", "1.0.0", Some(Label::SafeToUpdate)),
+            judged("host", "git", "2.55.0", None),
+        ];
+        let refs: Vec<&Judged> = items.iter().collect();
+        let groups = label_groups(&refs);
+        let labels: Vec<Label> = groups.iter().map(|(l, _)| *l).collect();
+        assert_eq!(
+            labels,
+            [Label::SecurityUpdateRecommended, Label::SafeToUpdate],
+            "Label::ALL order, unlabelled left out"
+        );
+        let vim = &groups[0].1;
+        assert_eq!(vim.len(), 1);
+        assert_eq!(vim[0].installs, 2);
+        assert!(!vim[0].low);
+        assert_eq!(
+            update_title(vim[0].item, vim[0].installs),
+            "deb vim 9.1 → 9.1.1 (2 packages)"
+        );
+        assert_eq!(
+            update_control_name(vim[0].item),
+            "Update deb vim 9.1 in wsl:Ubuntu"
+        );
+        let safe: Vec<(&str, bool)> = groups[1]
+            .1
+            .iter()
+            .map(|r| (r.item.report.package.as_str(), r.low))
+            .collect();
+        assert_eq!(safe, [("apt", true), ("left-pad", false)]);
+    }
+
+    #[test]
+    fn a_package_and_a_runtime_of_one_name_and_version_are_told_apart() {
+        let mut choco = judged("host", "nodejs", "24.11.0", Some(Label::SafeToUpdate));
+        choco.report.ecosystem = "chocolatey".into();
+        let mut runtime = judged(
+            "host",
+            "nodejs",
+            "24.11.0",
+            Some(Label::SecurityUpdateRecommended),
+        );
+        runtime.report.ecosystem = "runtime".into();
+        let both = [choco, runtime];
+        let refs: Vec<&Judged> = both.iter().collect();
+        let names: Vec<String> = label_groups(&refs)
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().map(|r| update_control_name(r.item)))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Update runtime nodejs 24.11.0 in host",
+                "Update chocolatey nodejs 24.11.0 in host"
+            ]
+        );
+        assert_eq!(
+            update_title(&both[0], 1),
+            "chocolatey nodejs 24.11.0 → 24.11.0.1"
+        );
+    }
+
+    #[test]
+    fn ended_release_lines_are_listed_with_their_own_names() {
+        let items = [
+            ended(judged(
+                "host",
+                "oracle-jdk",
+                "1.8.0_501",
+                Some(Label::InsufficientInformation),
+            )),
+            ended(judged(
+                "wsl:Ubuntu",
+                "nodejs",
+                "20.10.0",
+                Some(Label::SecurityUpdateRecommended),
+            )),
+            ended(judged(
+                "wsl:Ubuntu",
+                "nodejs",
+                "20.10.0",
+                Some(Label::SecurityUpdateRecommended),
+            )),
+            // A migration says so in its label, and a supported line is not listed.
+            ended(judged(
+                "wsl:Ubuntu",
+                "php",
+                "7.4",
+                Some(Label::ManualMigrationRequired),
+            )),
+            judged("host", "left-pad", "1.0.0", Some(Label::SafeToUpdate)),
+        ];
+        let refs: Vec<&Judged> = items.iter().collect();
+        let rows = ended_lines(&refs);
+        let listed: Vec<(String, usize)> = rows
+            .iter()
+            .map(|r| (ended_control_name(r.item), r.installs))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("Ended line deb oracle-jdk 1.8.0_501 in host".to_string(), 1),
+                ("Ended line deb nodejs 20.10.0 in wsl:Ubuntu".to_string(), 2)
+            ]
+        );
+        // Its update row has another name, so both can be on the page at once.
+        assert_ne!(
+            ended_control_name(&items[1]),
+            update_control_name(&items[1])
+        );
+    }
+
+    #[test]
+    fn the_banner_follows_the_current_data_of_the_checked_environments() {
+        let names = [("wsl:Ubuntu".to_string(), "WSL · Ubuntu".to_string())];
+        let mut u = updates_of(vec![
+            judged(
+                "wsl:Ubuntu",
+                "vim",
+                "9.1",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+            // Not part of the last check.
+            judged(
+                "host",
+                "go",
+                "1.26.5",
+                Some(Label::SecurityUpdateRecommended),
+            ),
+        ]);
+        assert_eq!(
+            attention_now(&u, &names).as_deref(),
+            Some("1 security update recommended: WSL · Ubuntu")
+        );
+        // vim updated and scanned again: nothing is left to say.
+        u.items.remove(0);
+        assert_eq!(attention_now(&u, &names), None);
     }
 }

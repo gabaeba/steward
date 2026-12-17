@@ -149,7 +149,8 @@ enum DataCommand {
         #[arg(long, requires = "output")]
         force: bool,
     },
-    /// Delete the database and steward's probe directory.
+    /// Delete the database and steward's probe directory. On Windows, deleting the default
+    /// database also removes the desktop window's notification registration.
     Delete {
         /// Confirm deletion.
         #[arg(long)]
@@ -469,10 +470,11 @@ fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
             db.display()
         );
     }
-    let deleted: Vec<String> = steward_app::delete_data(db)?
+    let mut deleted: Vec<String> = steward_app::delete_data(db)?
         .iter()
         .map(|p| p.display().to_string())
         .collect();
+    deleted.extend(steward_app::delete_notification_registration(db)?);
     if json {
         println!("{}", json!({ "deleted": deleted }));
     } else if deleted.is_empty() {

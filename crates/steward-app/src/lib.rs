@@ -256,6 +256,50 @@ pub fn delete_data(db: &Path) -> Result<Vec<PathBuf>> {
     Ok(deleted)
 }
 
+/// The desktop window's application id, and its name. On Windows the first system notification
+/// registers the id under [`NOTIFICATION_KEY`].
+pub const APP_ID: &str = "steward.gui";
+pub const APP_NAME: &str = "steward";
+
+/// Where Windows keeps the window's notification registration, under HKEY_CURRENT_USER.
+pub const NOTIFICATION_KEY: &str = r"Software\Classes\AppUserModelId\steward.gui";
+
+/// Removes the window's notification registration on Windows when `db` is the default
+/// database, and only when the key names steward, so another program's key is never touched.
+/// Another database (tests, a copy) leaves the registry alone. Returns what was removed.
+pub fn delete_notification_registration(db: &Path) -> Result<Option<String>> {
+    #[cfg(windows)]
+    {
+        if default_db().ok().as_deref() != Some(db) {
+            return Ok(None);
+        }
+        delete_registration(NOTIFICATION_KEY)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = db;
+        Ok(None)
+    }
+}
+
+#[cfg(windows)]
+fn delete_registration(key: &str) -> Result<Option<String>> {
+    use winreg::RegKey;
+    use winreg::enums::HKEY_CURRENT_USER;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let name = match hkcu.open_subkey(key) {
+        Ok(k) => k.get_value::<String, _>("DisplayName").ok(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading HKCU\\{key}")),
+    };
+    if name.as_deref() != Some(APP_NAME) {
+        return Ok(None);
+    }
+    hkcu.delete_subkey_all(key)
+        .with_context(|| format!("deleting HKCU\\{key}"))?;
+    Ok(Some(format!("HKCU\\{key}")))
+}
+
 /// Everything the store holds as one JSON document: machines, for every environment its
 /// summary, its retained scans (newest first, with components and findings) and its
 /// expected findings, and the stored answers of online sources and their failed attempts.

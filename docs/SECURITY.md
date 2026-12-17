@@ -6,9 +6,10 @@ nothing it does not have to, and keep what it learns local.
 ## Principles
 
 - Local-first: no telemetry, no account, no cloud. The core works without
-  any LLM. steward contacts public data sources only when you run
-  `steward check` (see "Network access"); scans, every other command and the
-  desktop window stay offline.
+  any LLM. steward contacts public data sources only in an online check you
+  start: `steward check`, or Check online in the desktop window followed by Send
+  this list (see "Network access"). Scans, every other command and the rest of
+  the desktop window stay offline.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights, and Phase 1 has no code path that elevates.
 - Read-only discovery: no install, update, removal, service start or config
@@ -38,7 +39,7 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
-| Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, exports and deletes. It never uses the network and loads no remote content. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans is drawn as plain text, never interpreted. |
+| Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
@@ -67,9 +68,11 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
 
 ### When steward goes online
 
-- Only during an online check the user starts: `steward check` or the
-  Check button in the GUI. Never during `scan`, never at startup, never in
-  the background. Scheduled checks are Phase 5 and will be opt-in.
+- Only during an online check the user starts: `steward check`, or Check
+  online in the desktop window, which shows the same list in the window and
+  sends it only after Send this list (Cancel sends nothing; Stop check sends
+  nothing more). Never during `scan`, never at startup, never in the background.
+  Scheduled checks are Phase 5 and will be opt-in.
 - `steward check --dry-run` prints every host it would contact and what it
   would send, and contacts nothing. `steward check` prints the same list, asks
   on the terminal whether to send it, and sends no name and contacts no host that is not in it
@@ -225,6 +228,10 @@ and cannot change a classification or start an action.
 | Terms-of-service violations | Documented APIs only, no HTML scraping, sources and budgets listed in an ADR. |
 
 ## Known limitations
+
+- On Windows GPUI registers the window's notification name only once per run. After
+  "Delete all steward data" removed the registry key, the same window's later
+  notifications may not show until steward is restarted, which registers it again.
 
 - Some managers do not say where a package came from, so an online check would
   send its name unless `check.exclude` lists it: npm packages installed from a

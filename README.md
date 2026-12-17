@@ -179,9 +179,31 @@ overview that answers "is my machine healthy, is anything urgent, is
 anything using too many resources, which environment is affected", the
 environments (the host apart from its WSL distros), the inventory with
 filter, sort and search, the changes since the previous scan, health
-findings with "Mark as expected", and the settings. It reads the database
-through the same library as the CLI, runs the same scan (Scan now), and
-never uses the network.
+findings with "Mark as expected", the updates and their evidence, and the
+settings. It reads the database through the same library as the CLI and runs
+the same scan (Scan now).
+
+Updates and recommendations shows what `steward updates` and `steward explain`
+show: the updates of the selected environments grouped by label, each with its
+first reason and named as the CLI names it (`npm lodash 4.17.15`), then the
+installed release lines past their end of support, and for the selected one every reason with its sources, the
+dimensions, failed attempts, support dates, advisories, release notes and the
+numbered sources. A label with low confidence has a dashed chip and a "low
+confidence" tag. A release-notes link opens in the browser only when you click it,
+and only for a `https://github.com/` address; every other address shows as
+text. Check online is the window's only way onto the network: it first shows
+the full list of what the check would send, from the same plan as
+`steward check --dry-run`, and sends nothing until you press Send this list
+(Cancel sends nothing). While the settings file is invalid it checks nothing,
+as `steward check` refuses to run then. With one environment selected it checks that one; with
+All environments it checks every environment with a usable scan and names the
+ones it leaves out. Stop check ends it between requests. Afterwards a line on
+Updates and Overview says how many security updates, manual migrations and ended
+release lines of the checked environments need attention, worked out again from the
+current data after each scan or settings change, and with Settings > Notifications on (the default)
+one grouped system notification says the same; it is shown only when something
+needs attention, and a click on it opens Updates. Windows and Linux show it;
+macOS shows none until steward has an app bundle.
 
 ```sh
 cargo run --release -p steward-gui
@@ -252,7 +274,8 @@ with an error naming the file. Fields steward does not know are ignored.
   "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
   "history": { "scans_per_environment": 50 },
   "check": { "disabled_sources": [], "exclude": [] },
-  "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 }
+  "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
+  "notifications": { "enabled": true }
 }
 ```
 
@@ -273,8 +296,11 @@ with an error naming the file. Fields steward does not know are ignored.
   update safe, 0 to 365. `updates.new_runtime_line_wait_days`: the same for a new
   release line of a runtime (Node.js 26, Python 3.15), from the day the line
   started. Security updates do not wait.
-- `theme`, `open_on` (`all`, `host` or `last`), `last_environment` and
-  `scan_on_launch` are for the GUI; the CLI ignores them.
+- `notifications.enabled`: whether the window shows a system notification after
+  a check that finds something needing attention (at most one per check).
+- `theme`, `open_on` (`all`, `host` or `last`), `last_environment`,
+  `scan_on_launch` and `notifications` are for the GUI; the CLI ignores them.
+  The window's Settings page has a control for every field.
 
 ## Your data
 
@@ -309,6 +335,14 @@ refuses to overwrite a file unless you pass `--force`.
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the
 settings file.
+
+On Windows the window's first system notification registers it with Windows
+under `HKCU\Software\Classes\AppUserModelId\steward.gui` (the name shown on the
+notification). Both `data delete --yes` and "Delete all steward data" remove that
+key when they delete the default database, and only when it names steward. Another
+database (`--db`, `STEWARD_DB`) leaves the registry alone. GPUI registers the name only
+once per run of the window, so after the window deleted the key its later notifications
+may not show until steward is restarted; the delete message says so.
 
 The database is a plain SQLite file you can open with any SQLite client.
 Machine identity is stored only as a salted hash.

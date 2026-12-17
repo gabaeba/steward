@@ -113,9 +113,30 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   not wait.
 - Settings `check.disabled_sources` and `check.exclude` turn sources off and
   keep package names from being sent.
+- The desktop window has an Updates and recommendations page: the updates of
+  the selected environments by label, with low-confidence labels drawn dashed
+  and tagged, the installed release lines past their end of support, and an
+  evidence panel with everything `steward explain` shows.
+  A GitHub release-notes link opens in the browser only when clicked.
+- Check online in the window shows the full list of what a check sends and
+  sends it only after Send this list; Stop check ends it between requests.
+  Afterwards a line on Updates and Overview, and at most one grouped system
+  notification, say which security updates, manual migrations and ended
+  release lines need attention. A click on the notification opens Updates.
+  While the settings file is invalid, Check online sends nothing.
+- Setting `notifications.enabled` (on by default) and window controls for the
+  online sources, Exclude names, both waiting periods and notifications.
+- On Windows, `steward data delete` and the window's "Delete all steward data"
+  also remove the notification registration
+  `HKCU\Software\Classes\AppUserModelId\steward.gui` when they delete the default
+  database and the key names steward.
 
 ### Changed
 
+- The desktop window contacts public sources, but only for an online check the
+  user started and confirmed; its Overview now answers "Is anything urgent?",
+  "Updates worth installing?" and "Updates to avoid for now?" from the stored
+  answers.
 - Building the whole workspace also builds `steward-gui`, which needs
   GPUI's platform tools: Linux libraries and a Vulkan driver, full Xcode on
   macOS (or `--features runtime_shaders`). `cargo build -p steward-cli`
@@ -148,7 +169,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   `newest_line` is an object with the version and its dates. Newer Rust releases are
   reported as `newer`, not as a later release line.
 - `steward check --json` says whether the check was stopped before it ended
-  (`"stopped"`). Nothing stops it from the command line; the window will.
+  (`"stopped"`). Nothing stops it from the command line; the window's Stop check
+  does. A request that failed before the stop keeps its failed attempt; what the
+  stop kept from being asked does not count as a failure of its source.
 - `steward check` no longer asks OSV.dev about an apt candidate from an archive that
   is not the distribution's. When a runtime is the newest of its release line, it
   asks about the newest later release.

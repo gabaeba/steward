@@ -2109,6 +2109,29 @@ fn a_stopped_check_sends_nothing_more_and_blames_no_source() {
     assert!(r.stopped);
     assert_eq!(stopped(&r), 2);
 
+    // Pressed during the last retry of a request that keeps failing: that failure is the
+    // source's own and is kept; what the stop kept from being asked is not.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = chocolatey(&dir);
+    let net = Net::new(|r: &Request| {
+        if r.url.contains("7zip") {
+            return status(500);
+        }
+        recorded(r)
+    });
+    net.stop_after.store(3, Ordering::SeqCst);
+    let p = plan_for(&store, &envs, net.now_ms());
+    let r = run(&mut store, &p, &options(), &net, &net.stop).unwrap();
+    assert_eq!(net.take().len(), 3, "7zip and its two retries");
+    assert!(r.stopped);
+    let failed = store.all_failed_attempts().unwrap();
+    let failed: Vec<(&str, &str, bool)> = failed
+        .iter()
+        .map(|f| (f.subject.package.as_str(), f.why.as_str(), f.asked))
+        .collect();
+    let why = "community.chocolatey.org did not answer: HTTP 500";
+    assert_eq!(failed, [("7zip", why, true)]);
+
     // Pressed one second into Chocolatey's six-second wait before its second request.
     let dir = tempfile::tempdir().unwrap();
     let mut store = chocolatey(&dir);

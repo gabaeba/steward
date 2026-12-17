@@ -26,7 +26,7 @@ cargo test --workspace --locked
 | Language packages in the simulated Ubuntu (npm per nvm node with distinct keys, npm exit 1 with problems, cargo, rustup with its toolchain's rustc, Go with a missing binary dir, pnpm/pip/uv unavailable), garbage from one listing, a timed-out install, skipped when the locate step fails; Windows mode (managers run directly, pip/pip3 per directory, pnpm global dir listed once, a failing toolchain rustc) | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | Fresh migration, idempotent reopen, newer schema refused, v1 database (`tests/fixtures/v1.sql`) migrated to v8 with every scan intact, identity backfilled per source, no candidates, no expected findings, no evidence and no failed attempts, four concurrent opens of one v1 file, unknown stored scheme, exact roundtrip (with candidates), retention (default and set, never below the scan just saved), previous-scan lookup, component order; expected findings: mark and unmark, per environment, item order ignored, changed or added items not expected, re-marking replaces, deleted with their environment; evidence: exact roundtrip, replaced per question under the same id, deleted after it expired, emptied by v6, only endoflife.date's deleted by v7, while the scans stay; failed attempts: exact roundtrip, a later one replaces the earlier, reason cut at 500 bytes, deleted by an answer to the same question only, pruned by the time they failed | `steward-store/tests/store.rs` | temp SQLite |
 | v1 to v7 code refuse a v8 database | `steward-store/src/lib.rs` | temp SQLite |
-| Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000, waiting periods over 365 days, unknown sources and exclude patterns with a star in the middle named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines, marks and failed attempts; data deletion | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
+| Settings: missing file gives defaults (and their JSON form), partial file with unknown fields and a BOM, invalid JSON, unknown enum values (including `"stopped": "start"`), history out of 2 to 1000, waiting periods over 365 days, notifications on unless the file turns them off, unknown sources and exclude patterns with a star in the middle named with the file, atomic save creating the directory and leaving no temporary file; scan options from settings never start a distro; expected findings split out until their items change; export with every scan newest first, machines, marks and failed attempts; data deletion. No test calls `delete_notification_registration`: that it leaves the registry alone for any database but the default one is checked by a real run, not by a test | `steward-app/src/lib.rs`, `steward-app/src/settings.rs` | unit, temp files |
 | Update candidates in the simulated Ubuntu (55 attached to a recorded dpkg listing; base packages with 52 unmatched), apt-get failing or printing garbage, no dpkg packages, no apt-get; `/etc/wsl.conf` present, with issues, missing (exit 3), unreadable; Chocolatey listing through the probed `choco`, failing and missing; its packages public only when the community repository is the one source, others never named | `steward-discovery/tests/orchestration.rs` | fixture runner |
 | The rules of ADR-021 row by row and where two apply at once, with the edges of both waiting periods and a date in the future; the user's own periods; what an explanation says besides its first reason | `steward-app/src/updates.rs` | unit |
 | Labels of a whole check from the store alone, equal to what the check reported: one expected label per component; answers count for exactly 7 days, and not when the clock was ahead; each of the ten sources down in turn takes labels away and improves none, and what it failed to answer never reads "not asked yet" (asked and failed, or not asked because the source was given up on); nothing asked yet; a source refusing during a later check keeps its labels from answers of 3 days before, names the source, day, reason and whether it was asked, also in JSON, leaves out failed release notes and advisory records and failures older than the answer, adds the failure to "too long ago", and is cleared by the next answer; a sent failure named before a later one not sent; no failure named for OSV answers of a release OSV does not cover; a document asked again for one product names no failure for another whose answer was still fresh; a later OSV page never sent and a batch never sent after a refusal, worded as asked and not asked; release notes and advisories that give orders; a candidate from another apt archive; advisories fixed, brought and known under other names; runtimes that are the newest of their line, supported and ended; macOS | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
@@ -39,14 +39,14 @@ cargo test --workspace --locked
 | Which installed components are which product: Java versions across spellings, distribution runtimes left out, PyPy and a user's own Go program too, packages named like a runtime, Windows editions | `steward-app/src/products.rs` | unit |
 | One request per second, ten per minute for Chocolatey, thirty per check for GitHub with their retries, a repository GitHub blocks or cannot serve does not stop the others, retries with growing waits then a full stop, 403 and 429, `Retry-After` short, long and as a date, redirects within the host and refused elsewhere, size cap, expiry from `max-age` | `steward-online/src/fetch.rs` | scripted answers and clock |
 | The real client refuses plain HTTP before connecting, and reads a 304 that says gzip without a body (a server on loopback) | `steward-online/src/http.rs` | unit |
-| The whole check: every request of a run compared with the dry run's list, a check stopped during a request or during Chocolatey's wait for its turn (nothing sent after it, the answer on its way kept, only sent requests counted, no failed attempt stored, the rest asked by the next check), private and excluded names never sent, newer versions and fixed advisories, apt candidates with an unknown source version, a distribution release OSV does not cover, scans from before origins were known, excluded names however they are spelled, part of the answers stored or expiring during the check, fresh answers not asked again, expired ones revalidated with `If-None-Match` and kept on 304, `--refresh`, no network (also with expired answers stored), advisory pages combined or the list refused, disabled sources, a package the registry does not have; seven checks in a row over two days with every source, each compared with its list; runtimes within their release line, support dates also after time passed; a runtime installed later not hidden by a 304; repositories asked for only when the list names them, also when the registry names another one meanwhile; 35 repositories all asked within two checks; notes from another time refused; answers still fresh kept when asking again for another product fails; beta and nightly toolchains | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
-| Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding | `steward-gui/src/model.rs` | unit, temp SQLite |
+| The whole check: every request of a run compared with the dry run's list, a check stopped during a request or during Chocolatey's wait for its turn (nothing sent after it, the answer on its way kept, only sent requests counted, no failed attempt stored for what the stop kept from being asked, while a request that failed with its retries before the stop keeps its failed attempt, the rest asked by the next check), private and excluded names never sent, newer versions and fixed advisories, apt candidates with an unknown source version, a distribution release OSV does not cover, scans from before origins were known, excluded names however they are spelled, part of the answers stored or expiring during the check, fresh answers not asked again, expired ones revalidated with `If-None-Match` and kept on 304, `--refresh`, no network (also with expired answers stored), advisory pages combined or the list refused, disabled sources, a package the registry does not have; seven checks in a row over two days with every source, each compared with its list; runtimes within their release line, support dates also after time passed; a runtime installed later not hidden by a 304; repositories asked for only when the list names them, also when the registry names another one meanwhile; 35 repositories all asked within two checks; notes from another time refused; answers still fresh kept when asking again for another product fails; beta and nightly toolchains | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
+| Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding, and judging its updates from a stored answer with the settings passed in; the environments a check covers (one, or all with a usable scan, never scanned and pre-v5 scans named); the attention summary counted by update groups (a security update, a migration, an ended line with or without a label), its environments, singular and nothing; the notification decision; links that may open (`https://github.com/` only, hostile addresses refused); the Exclude names and waiting-period fields (valid values saved, invalid ones refused with the settings rules); overview answers from updates (security updates urgent, safe ones with the low-confidence count, ones to avoid, never checked, and a selection not checked although another environment was); update groups in label order with low confidence marked; a Chocolatey package and a runtime of one name and version told apart; ended release lines listed once per group with names that differ from their update rows; the attention banner worked out again from the current data | `steward-gui/src/model.rs` | unit, temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `check` without a terminal refused unless `--yes`, `updates` and `explain` before any check (no failed attempts in `--json`), `data export` to stdout and to a file (schema 8, no failed attempts) (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`), all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 
-On Windows: 217 tests pass and 2 are ignored (opt-in), measured 2026-12-17
-after the first part of M7. On Linux and macOS the PATH-walk test
+On Windows: 226 tests pass and 2 are ignored (opt-in), measured 2026-12-17
+after the desktop window of M7. On Linux and macOS the PATH-walk test
 is Windows-only, the locate-script test is unix-only and the real-WSL file is
-empty: 217 pass and 1 is ignored (Ubuntu-26.04 on WSL2, same day).
+empty: 226 pass and 1 is ignored (Ubuntu-26.04 on WSL2, same day).
 
 ## Linux gates from Windows
 
@@ -97,11 +97,15 @@ does not run it. It needs Windows PowerShell 5.1 and the release binaries:
 cargo build --release -p steward-cli -p steward-gui
 powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1
 powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -NoScan   # empty state
+powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -Database C:\path\to\copy-of-checked.db
 ```
 
-It creates a temporary database and settings file, fills the database with
-one scan by the release CLI (host only; WSL distros are listed, never
-started), starts `steward-gui --display 1 --no-activate` on them, and then:
+It creates a temporary database and settings file (with system notifications
+off, so it never shows one), fills the database with one scan by the release
+CLI (host only; WSL distros are listed, never started), or with `-Database`
+copies that file instead (use a copy of a database a real check filled, which
+has sources and release-notes links), starts `steward-gui --display 1
+--no-activate` on them, and then:
 
 - lists every control with an Invoke, Toggle, SelectionItem or Value
   pattern, with its name and control type, on each page it visits, and
@@ -109,22 +113,39 @@ started), starts `steward-gui --display 1 --no-activate` on them, and then:
 - selects each section and checks the page heading and the selected state,
   then each environment;
 - marks the first finding on Health as expected and unmarks it;
+- on Updates, selects every update group and checks that the evidence
+  panel's heading names it, and lists the release-notes links without opening
+  them;
+- presses Check online, waits for the list with Send this list and Cancel (or
+  "Close the list" when nothing would be sent), presses it, and checks that
+  the database file is unchanged (hash before and after) and that the window
+  has no TCP connection. It never presses Send this list: a real check is a
+  separate manual run;
+- checks that "Online checks" in the top bar opens Updates;
 - selects each theme in Settings and checks the settings file;
 - types `git` into "Search everything" through the Value pattern and checks
   that Inventory opens;
 - invokes every remaining control: each Overview answer, each Kind filter,
   each column sort in both directions, each Open on and Stopped WSL distros
   choice (checked in the settings file), each toggle on and off, History to
-  keep (10, checked in the settings file, then back), Export data and Delete
-  all steward data (each must open a dialog, which the script closes, and
-  the database must survive), and Scan now (waits until the button is enabled
-  again). Open folder is listed but not invoked: it opens the system file
-  manager on the owner's screen;
+  keep (10, checked in the settings file, then back), every online source off
+  and on and the System notifications switch on and off (each checked in the
+  settings file), Exclude names and both waiting periods with a valid value
+  (saved) and an invalid one (the file keeps the valid one), Export data
+  without a database (it must say there is nothing to export), and Scan now
+  (waits until the button is enabled again). Open folder is listed but not
+  invoked: it opens the system file manager on the owner's screen. Export data
+  with a database and Delete all steward data open native dialogs, which
+  Windows brings to the front, so they are pressed only with `-Dialogs` (each
+  must open a dialog, which the script closes, and the database must survive);
 - closes the window and checks the exit code is 0.
 
 It exits with 1 on any failure. `-Display` picks another display (default
 1, the second display on the owner's PC). The window opens without taking
-focus.
+focus, and the script must never take it from whoever uses the computer: after
+every action it checks the foreground window and stops at once, closing
+steward, when it belongs to steward. Run `-Dialogs` only when nobody else is
+using the computer.
 
 ## Online sources
 

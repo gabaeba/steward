@@ -10,7 +10,8 @@ use steward_online::Source;
 /// Valid range of `history.scans_per_environment`. Two scans are the least a diff needs.
 pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 2..=1000;
 
-const MAX_WAIT_DAYS: u32 = 365;
+/// Longest waiting period in `updates.*`, in days.
+pub const MAX_WAIT_DAYS: u32 = 365;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -27,6 +28,7 @@ pub struct Settings {
     pub history: History,
     pub check: CheckSettings,
     pub updates: UpdateSettings,
+    pub notifications: Notifications,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +126,20 @@ impl Default for UpdateSettings {
     }
 }
 
+/// System notifications after an online check. GUI only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notifications {
+    /// At most one grouped notification per check, only when something needs attention.
+    pub enabled: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
+}
+
 /// `config.json` in the platform's configuration directory for steward.
 pub fn default_path() -> Result<PathBuf> {
     Ok(directories::ProjectDirs::from("", "", "steward")
@@ -179,7 +195,9 @@ impl Settings {
         Ok(())
     }
 
-    fn validate(&self) -> Result<()> {
+    /// The rules [`Settings::load`] and [`Settings::save`] apply, for a front end to check a
+    /// value before it saves it.
+    pub fn validate(&self) -> Result<()> {
         let n = self.history.scans_per_environment;
         if !HISTORY_RANGE.contains(&n) {
             bail!(
@@ -242,6 +260,7 @@ mod tests {
                 "history": { "scans_per_environment": 50 },
                 "check": { "disabled_sources": [], "exclude": [] },
                 "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
+                "notifications": { "enabled": true },
             })
         );
     }
@@ -263,6 +282,7 @@ mod tests {
         assert_eq!(s.wsl.stopped, Stopped::Skip);
         assert_eq!(s.open_on, OpenOn::All);
         assert_eq!(s.history, History::default());
+        assert!(s.notifications.enabled, "on unless the file turns them off");
     }
 
     #[test]

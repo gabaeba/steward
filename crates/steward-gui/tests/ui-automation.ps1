@@ -9,22 +9,48 @@ the release `steward` CLI (offline and read-only, host only; WSL distros are lis
 started), starts the release `steward-gui` on the second display without taking focus,
 lists every control that has an Invoke, Toggle, SelectionItem or Value pattern, selects each
 section and environment and checks the view followed, marks a finding as expected and
-unmarks it, switches the theme, searches, closes the window and checks the exit code.
-Exits with 1 on any failure. Windows PowerShell 5.1.
+unmarks it, selects every update group and checks the evidence panel followed, opens Check
+online and cancels it (nothing is sent: the database is unchanged and the window has no TCP
+connection), switches the theme, sets every setting and checks the settings file, searches,
+closes the window and checks the exit code. It never presses Send this list and never opens a
+release-notes link. The settings file turns system notifications off, so no notification is
+shown. It never takes the focus from whoever uses the computer: Export and Delete open native
+dialogs, which Windows brings to the front, so they are pressed only with -Dialogs; and after
+every action the script checks the foreground window and stops at once, closing steward, if it
+belongs to steward. Exits with 1 on any failure. Windows PowerShell 5.1.
 
 .PARAMETER NoScan
 Skip the CLI scan and check the empty state instead.
+
+.PARAMETER Database
+Copy this database into the temporary folder instead of scanning: a copy of a database a
+real check filled has updates with sources and release-notes links. The file itself is never
+opened.
+
+.PARAMETER Dialogs
+Also press Export data and Delete all steward data, whose native dialogs take the focus, and
+cancel them. Only when nobody else is using the computer.
 
 .PARAMETER Display
 Display index passed to --display (1 is the second display on the owner's PC).
 #>
 param(
     [switch]$NoScan,
+    [string]$Database,
+    [switch]$Dialogs,
     [int]$Display = 1
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Foreground {
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+  public static uint Pid() { uint pid; GetWindowThreadProcessId(GetForegroundWindow(), out pid); return pid; }
+}
+'@
 
 $repo = Resolve-Path (Join-Path $PSScriptRoot '..\..\..')
 $gui = Join-Path $repo 'target\release\steward-gui.exe'
@@ -36,6 +62,7 @@ foreach ($exe in $gui, $cli) {
 $A = [System.Windows.Automation.AutomationElement]
 $Scope = [System.Windows.Automation.TreeScope]
 $script:failures = 0
+$script:focusExpected = $false
 function Write-Fail([string]$text) { $script:failures++; Write-Host "FAIL $text" }
 function Write-Pass([string]$text) { Write-Host "ok   $text" }
 
@@ -45,8 +72,15 @@ $db = Join-Path $tmp 'steward.db'
 $config = Join-Path $tmp 'config.json'
 $proc = $null
 
+# A window run by this script never shows a system notification.
+[System.IO.File]::WriteAllText($config, '{ "notifications": { "enabled": false } }')
+$hasData = $Database -or -not $NoScan
+
 try {
-    if (-not $NoScan) {
+    if ($Database) {
+        Write-Output "Copying $Database to $db ..."
+        Copy-Item -LiteralPath $Database -Destination $db
+    } elseif (-not $NoScan) {
         Write-Output "Scanning into $db ..."
         & $cli --db $db --config $config scan | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "steward scan exited with $LASTEXITCODE" }
@@ -66,6 +100,13 @@ try {
     if ($win.Current.Name -ne 'steward') { Write-Fail "window title is '$($win.Current.Name)'" }
     Start-Sleep -Seconds 2  # first data load
 
+    # Stops the run, and so closes steward, when a steward window is in the foreground.
+    function Assert-NoFocus([string]$after) {
+        if (-not $script:focusExpected -and $proc -and [Foreground]::Pid() -eq [uint32]$proc.Id) {
+            throw "steward took the focus after $after; stopped so it does not keep it"
+        }
+    }
+    Assert-NoFocus 'opening'
     function Find-Named([string]$name) {
         $c = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)
         $win.FindFirst($Scope::Descendants, $c)
@@ -84,6 +125,7 @@ try {
         if ($sel) { $sel.Select() } elseif ($inv) { $inv.Invoke() } elseif ($tog) { $tog.Toggle() }
         else { Write-Fail "'$name' has no Invoke, Toggle or SelectionItem pattern"; return $false }
         Start-Sleep -Milliseconds 500
+        Assert-NoFocus $name
         return $true
     }
     function Test-Heading([string]$title) {
@@ -125,7 +167,8 @@ try {
     Add-Controls
     $sections = [ordered]@{
         'Overview' = 'Overview'; 'Environments' = 'Machines and environments'; 'Inventory' = 'Software inventory'
-        'Changes' = 'Changes since last scan'; 'Health' = 'System health'
+        'Changes' = 'Changes since last scan'; 'Updates' = 'Updates and recommendations'
+        'Health' = 'System health'
     }
     foreach ($s in $sections.Keys) {
         if (Invoke-Named "Section $s") {
@@ -138,14 +181,14 @@ try {
 
     $envNames = @($controls.Values | Where-Object { $_.Name -like 'Environment *' } | ForEach-Object Name)
     if ($envNames.Count -lt 1) { Write-Fail 'no environment buttons' }
-    if (-not $NoScan -and $envNames -notcontains 'Environment host') { Write-Fail "no 'Environment host' button" }
+    if ($hasData -and $envNames -notcontains 'Environment host') { Write-Fail "no 'Environment host' button" }
     Invoke-Named 'Section Environments' | Out-Null
     foreach ($name in $envNames + 'Environment all') {
         if ((Invoke-Named $name) -and (Test-Selected $name)) { Write-Pass "$name selected" }
         else { Write-Fail "$name did not become selected" }
     }
 
-    if (-not $NoScan) {
+    if ($hasData) {
         Invoke-Named 'Section Health' | Out-Null
         $mark = @($controls.Values | Where-Object { $_.Name -like 'Mark * as expected (*)' })
         if ($mark.Count -gt 0) {
@@ -163,6 +206,56 @@ try {
         }
     } else {
         if (Find-Named 'Start the first scan') { Write-Pass 'empty state offers a first scan' } else { Write-Fail 'empty state without Start the first scan' }
+    }
+
+    if ($hasData) {
+        # Each update group shows its evidence; release-notes links are listed, never opened.
+        Invoke-Named 'Section Updates' | Out-Null
+        Add-Controls
+        $updates = @($controls.Values | Where-Object { $_.Name -match '^Update .+ in \S+$' } | ForEach-Object Name | Sort-Object)
+        Write-Output "Update groups: $($updates.Count)"
+        $isText = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+        $isLink = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)
+        $links = @{}
+        $followed = 0
+        foreach ($u in $updates) {
+            if (-not (Invoke-Named $u)) { continue }
+            $part = 'Evidence: ' + ($u -replace '^Update (.+) in \S+$', '$1')
+            $heading = @($win.FindAll($Scope::Descendants, $isText) | Where-Object { $_.Current.Name.StartsWith($part) })
+            if ($heading.Count -eq 1 -and (Test-Selected $u)) { $followed++ } else { Write-Fail "'$u': the evidence panel does not show '$part'" }
+            foreach ($l in $win.FindAll($Scope::Descendants, $isLink)) { $links[$l.Current.Name] = $true }
+        }
+        if ($updates.Count -gt 0) { Write-Pass "the evidence panel followed $followed of $($updates.Count) update groups" }
+        else { Write-Output 'note: no update group in this database' }
+        Write-Output "Release-notes links (listed, not opened): $($links.Count)"
+        $links.Keys | Sort-Object | ForEach-Object { Write-Output "  $_" }
+        Add-Controls
+
+        # Check online shows the list and sends nothing before Send this list, which is never pressed.
+        $hashBefore = (Get-FileHash -LiteralPath $db).Hash
+        if (Invoke-Named 'Check online') {
+            $answer = $null
+            for ($i = 0; $i -lt 100 -and -not $answer; $i++) {
+                Start-Sleep -Milliseconds 200
+                if (Find-Named 'Send this list') { $answer = 'Cancel' } elseif (Find-Named 'Close the list') { $answer = 'Close the list' }
+            }
+            if (-not $answer) { Write-Fail 'Check online showed no list within 20 s' }
+            else {
+                $heading = @($win.FindAll($Scope::Descendants, $isText) | Where-Object { $_.Current.Name.StartsWith('Check online:') })
+                if ($heading.Count -eq 1) { Write-Pass "Check online lists what it sends: '$($heading[0].Current.Name)', with '$answer'" }
+                else { Write-Fail 'the check panel has no heading' }
+                if ($answer -eq 'Cancel' -and -not (Find-Named 'Cancel')) { Write-Fail "'Send this list' without 'Cancel'" }
+                Add-Controls
+                Invoke-Named $answer | Out-Null
+                if ((Find-Named 'Send this list') -or (Find-Named 'Close the list')) { Write-Fail "$answer did not close the list" } else { Write-Pass "$answer closed the list" }
+            }
+        }
+        $sockets = @(Get-NetTCPConnection -OwningProcess $proc.Id -ErrorAction SilentlyContinue)
+        if ($sockets.Count -eq 0) { Write-Pass 'the window has no TCP connection' } else { Write-Fail "the window has $($sockets.Count) TCP connection(s)" }
+        if ((Get-FileHash -LiteralPath $db).Hash -eq $hashBefore) { Write-Pass 'the database is unchanged after Check online and cancel' }
+        else { Write-Fail 'the database changed although nothing was sent' }
+        if ((Invoke-Named 'Section Overview') -and (Invoke-Named 'Online checks') -and (Test-Heading 'Updates and recommendations')) { Write-Pass "'Online checks' opens Updates" }
+        else { Write-Fail "'Online checks' did not open Updates" }
     }
 
     if (Invoke-Named 'Settings') {
@@ -205,7 +298,7 @@ try {
     function Test-Alive([string]$what) {
         if ($proc.HasExited) { Write-Fail "the window exited after $what"; $false } else { $true }
     }
-    if (-not $NoScan) {
+    if ($hasData) {
         Invoke-Named 'Section Overview' | Out-Null
         foreach ($q in @($controls.Values | Where-Object { $_.Name.Contains('?') -and $_.Patterns -eq 'Invoke' } | ForEach-Object Name)) {
             # Each answer opens the page with its evidence, so go back to Overview first.
@@ -240,6 +333,7 @@ try {
             $tp = Get-Pattern (Find-Named $t) ([System.Windows.Automation.TogglePattern]::Pattern)
             $tp.Toggle(); Start-Sleep -Milliseconds 400
             $after = (Get-Pattern (Find-Named $t) ([System.Windows.Automation.TogglePattern]::Pattern)).Current.ToggleState
+            Assert-NoFocus $t
             if ($flipped -ne $before -and $after -eq $before) { Write-Pass "'$t' toggles on and off" } else { Write-Fail "'$t' states $before, $flipped, $after" }
         }
         $hist = Find-Named 'History to keep, scans per environment'
@@ -249,16 +343,77 @@ try {
             $n = (Get-Content $config -Raw | ConvertFrom-Json).history.scans_per_environment
             if ($n -eq 10) { Write-Pass 'History to keep saved as 10' } else { Write-Fail "history saved as '$n'" }
             $hv.SetValue('50'); Start-Sleep -Milliseconds 300
+            Assert-NoFocus 'History to keep'
         } else { Write-Fail 'History to keep has no Value pattern' }
-        foreach ($d in 'Export data', 'Delete all steward data') {
-            if (Invoke-Named $d) {
+        function Read-Settings { Get-Content $config -Raw | ConvertFrom-Json }
+        function Get-Toggle([string]$name) {
+            $e = Find-Named $name
+            if ($e) { Get-Pattern $e ([System.Windows.Automation.TogglePattern]::Pattern) }
+        }
+        foreach ($src in @($controls.Values | Where-Object { $_.Name -like 'Ask *' -and $_.Patterns -eq 'Toggle' } | ForEach-Object Name)) {
+            $before = @((Read-Settings).check.disabled_sources).Count
+            (Get-Toggle $src).Toggle(); Start-Sleep -Milliseconds 400
+            $off = @((Read-Settings).check.disabled_sources).Count
+            (Get-Toggle $src).Toggle(); Start-Sleep -Milliseconds 400
+            $on = @((Read-Settings).check.disabled_sources).Count
+            Assert-NoFocus $src
+            if ($off -eq $before + 1 -and $on -eq $before) { Write-Pass "'$src' off and on, saved" } else { Write-Fail "'${src}': disabled sources $before, $off, $on" }
+        }
+        # A valid value is saved; an invalid one leaves the file as it was.
+        $fields = @(
+            @{ Name = 'Exclude names'; Good = 'left-pad, @acme/*'; Bad = '@acme/*/x'; Back = ''; Want = 'left-pad|@acme/*'; Empty = ''
+               Read = { @((Read-Settings).check.exclude) -join '|' } },
+            @{ Name = 'Wait before calling an update safe'; Good = '14'; Bad = '366'; Back = '7'; Want = '14'; Empty = '7'
+               Read = { [string](Read-Settings).updates.wait_days } },
+            @{ Name = 'Wait for a new release line of a runtime'; Good = '45'; Bad = 'soon'; Back = '30'; Want = '45'; Empty = '30'
+               Read = { [string](Read-Settings).updates.new_runtime_line_wait_days } }
+        )
+        foreach ($f in $fields) {
+            $e = Find-Named $f.Name
+            $vp = if ($e) { Get-Pattern $e ([System.Windows.Automation.ValuePattern]::Pattern) }
+            if (-not $vp) { Write-Fail "'$($f.Name)' has no Value pattern"; continue }
+            $vp.SetValue($f.Good); Start-Sleep -Milliseconds 500
+            $good = & $f.Read
+            $vp.SetValue($f.Bad); Start-Sleep -Milliseconds 500
+            $bad = & $f.Read
+            $vp.SetValue($f.Back); Start-Sleep -Milliseconds 500
+            $back = & $f.Read
+            Assert-NoFocus $f.Name
+            if ($good -eq $f.Want -and $bad -eq $f.Want -and $back -eq $f.Empty) { Write-Pass "'$($f.Name)' saves '$($f.Good)' and keeps it for '$($f.Bad)'" }
+            else { Write-Fail "'$($f.Name)': saved '$good', then '$bad', then '$back'" }
+        }
+        $n = Get-Toggle 'System notifications'
+        if ($n) {
+            $n.Toggle(); Start-Sleep -Milliseconds 400
+            $onSaved = (Read-Settings).notifications.enabled
+            (Get-Toggle 'System notifications').Toggle(); Start-Sleep -Milliseconds 400
+            $offSaved = (Read-Settings).notifications.enabled
+            Assert-NoFocus 'System notifications'
+            if ($onSaved -eq $true -and $offSaved -eq $false) { Write-Pass "'System notifications' on and off, saved" } else { Write-Fail "'System notifications' saved $onSaved, then $offSaved" }
+        } else { Write-Fail "no 'System notifications' switch" }
+        # Without a database Export only says there is nothing to export.
+        if (-not $hasData -and (Invoke-Named 'Export data')) {
+            if (Find-Named 'Nothing to export yet: run a scan first.') { Write-Pass "'Export data' says there is nothing to export" } else { Write-Fail "'Export data' said nothing without a database" }
+        }
+        $withDialogs = @('Export data' | Where-Object { $hasData }) + 'Delete all steward data'
+        if (-not $Dialogs) {
+            Write-Output "note: $($withDialogs -join ' and ') found but not pressed: their native dialogs take the focus (pass -Dialogs when nobody uses the computer)"
+            $withDialogs = @()
+        }
+        foreach ($d in $withDialogs) {
+            # A native dialog comes to the front, and steward after it: expected with -Dialogs.
+            $script:focusExpected = $true
+            $e = Find-Named $d
+            $ip = if ($e) { Get-Pattern $e ([System.Windows.Automation.InvokePattern]::Pattern) }
+            if ($ip) {
+                $ip.Invoke()
                 $n = 0
                 for ($i = 0; $i -lt 25 -and $n -eq 0; $i++) { Start-Sleep -Milliseconds 200; $n = Close-Dialogs }
                 if ($n -gt 0) { Write-Pass "'$d' opened a dialog, closed (cancelled)" } else { Write-Fail "'$d' opened no dialog" }
                 Start-Sleep -Milliseconds 500
             }
         }
-        if (-not $NoScan) {
+        if ($hasData -and $Dialogs) {
             if (Test-Path $db) { Write-Pass 'database still there after the cancelled delete' } else { Write-Fail 'database deleted although the prompt was cancelled' }
         }
         Write-Output "note: 'Open folder' is found but not invoked: it opens the system file manager on the owner's screen"
@@ -274,7 +429,7 @@ try {
     }
 
     Write-Output ''
-    Write-Output 'Controls found (name, control type, patterns):'
+    Write-Output "Controls found: $($controls.Count) (name, control type, patterns):"
     $controls.Values | Sort-Object Name | Format-Table -AutoSize | Out-String -Width 220 | Write-Output
 
     $winPattern = Get-Pattern $win ([System.Windows.Automation.WindowPattern]::Pattern)

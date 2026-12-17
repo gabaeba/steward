@@ -13,8 +13,9 @@ steward-gui ─┘        │                                    ▲
 ```
 
 `steward-online` is the only crate with an HTTP client. `steward-cli` creates
-the client (`steward_online::http::Https`) for `steward check`; nothing else
-does.
+the client (`steward_online::http::Https`) for `steward check`, and
+`steward-gui` for its check after Send this list; nothing else does. Both
+front ends depend on `steward-online` for that type and for `Source`.
 
 `steward-cli` also uses `steward-core` and `steward-store` types and
 `steward_discovery::local_selector` directly, for printing and the default
@@ -29,7 +30,7 @@ does.
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers | read the store or the machine, or decide what is asked |
 | `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
-| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network |
+| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list |
 
 ## Scan flow
 
@@ -91,12 +92,14 @@ with `--env` (default: the one steward runs in). It runs no discovery.
    their line, and how long the line is supported; release notes are a link and an
    evidence row.
 
-`run` can be stopped between requests (for the window's Stop button, still to come): it
+`run` can be stopped between requests (the window's Stop check button): it
 wraps the transport so that once the flag is set nothing more is sent
 (`TransportError::Stopped`, which `Session` does not count as a request) and waits end
 within 200 ms, while a request already sent finishes and its answer is stored. Questions
 not asked by then are missing from its report ("not asked: the check was stopped") but
-are no failure of their source: no failed attempt is stored for them.
+are no failure of their source: no failed attempt is stored for them (only an error that is
+the stop itself, `fetch::STOPPED`, is left out; a request that failed before the stop keeps
+its failed attempt).
 `CheckReport::stopped` says so.
 
 `Reader` needs only the store. `run` gives it the questions that failed, so an
@@ -195,8 +198,9 @@ an error naming the file; steward never falls back to defaults silently.
 and renames it over the old one. Fields: `theme`, `open_on`,
 `last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
 `wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources`,
-`check.exclude`, `updates.wait_days` and `updates.new_runtime_line_wait_days`; see
-`README.md`.
+`check.exclude`, `updates.wait_days`, `updates.new_runtime_line_wait_days` and
+`notifications.enabled` (GUI only); see `README.md`. `Settings::validate` is public,
+so the window checks a value with the same rules before it saves it.
 
 ## Expected findings
 
@@ -222,8 +226,12 @@ to `Root::handle`, from a click, Enter or Space on the focused control, or
 the accessibility "click" action (UI Automation Invoke, Toggle or Select).
 What the pages show is computed in `model`, which has no GPUI types and is
 unit-tested: the overview answers, the attention list, inventory filtering,
-sorting and kind counts, the change groups, the environment cards, and the
-mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`.
+sorting and kind counts, the change groups, the environment cards, the
+mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`, the
+environments a check covers (`checkable`), the update groups by label
+(`label_groups`, with low confidence marked), the attention summary and the
+notification decision, which links may open (`openable`), and the settings fields
+(`with_exclude`, `with_wait`, which validate with `Settings::validate`).
 
 Threads and data flow:
 
@@ -231,7 +239,9 @@ Threads and data flow:
   before the window opens and saves it on each change (`Settings::save`, a
   few hundred bytes); everything else runs elsewhere.
 - Store reads (`model::load`: every environment, its two latest scans, the
-  diff and the expected marks), mark/unmark, export and data deletion run
+  diff, the expected marks, and `updates::updates` for every environment whose
+  latest scan the store can answer for, with the `check.*` and `updates.*`
+  settings), mark/unmark, building a check's plan, export and data deletion run
   on GPUI's background executor. Results come back to the view through
   `cx.spawn_in`, which updates the view on the UI thread.
 - A scan runs `steward_app::scan` on a new `steward-scan` thread with its
@@ -239,14 +249,46 @@ Threads and data flow:
   through a oneshot channel. Scan now is disabled while it runs and shows
   the elapsed seconds.
 - The window reads the store when it opens and after each scan, mark,
-  unmark and deletion. Nothing polls.
+  unmark, deletion and check, and after a change to the `check.*` or
+  `updates.*` settings, which the labels depend on. Only the newest read is
+  shown. Nothing polls.
+- Check online works out the environments (the selected one, or every one with a
+  usable scan, naming those left out), builds `check::plan` on the background
+  executor with `CheckOptions::from_settings` and shows `check::disclosure_text`
+  in the window. Nothing is sent before Send this list. The pending value (plan,
+  options, environments and waiting periods) is built once, when Check online is
+  pressed, and Send moves it whole into a new `steward-check` thread, which opens
+  its own store, creates `Https`, runs `check::run` with an `AtomicBool` that Stop
+  check sets, then judges the checked environments again (`updates::updates`) and
+  computes the attention summary. The result comes back through a oneshot channel.
+  Settings changed while the list is open do not change what is sent. While a
+  check is listed or running, Scan and Delete are refused; while a scan or a
+  deletion runs, Check online is.
+- While the settings file is invalid, Check online builds no plan and sends
+  nothing, as `steward check` refuses: defaults would drop `check.exclude` and
+  `check.disabled_sources`.
+- After a check: a status line like the end of `steward check`; the attention
+  summary (security updates, manual migrations and ended release lines, counted
+  as `same_update` groups, with their environments) as a banner on Updates and
+  Overview until the next check, worked out on each render from the current data
+  of the environments the check covered (`model::attention_now`), so a new scan or
+  a settings change shows at once; and, when `notifications.enabled` is on and the
+  summary is not empty, one system notification with the fixed tag `check`, so a
+  newer one replaces the older. It is the only call to
+  `show_system_notification`; a click on it opens Updates. At startup the window
+  sets its identity (`steward.gui`, `steward`); on Windows GPUI registers it under
+  `HKCU\Software\Classes\AppUserModelId\steward.gui` at the first notification,
+  and `steward_app::delete_notification_registration` removes that key for both
+  front ends when they delete the default database and its `DisplayName` is `steward`. macOS shows no notification
+  without an app bundle.
 - Before a scan, when `wsl.stopped` is `ask` and `wsl.scan` is `selected`,
   each selected distro the store last saw as Stopped gets a native prompt
   ("Start <distro> to scan it?"). Declined distros are left out of the scan;
   `allow_start` is set only when the user answered yes.
 
 Views: Overview, Environments, Inventory (a virtualized `uniform_list`, so
-only the visible rows are built), Changes, Health and Settings, plus an
+only the visible rows are built), Changes, Updates (the labelled update groups and
+an evidence panel drawn from `updates::explanation`), Health and Settings, plus an
 empty state when there is no database. The environment selector in the
 sidebar ("All environments", the host, then the WSL distributions) filters
 every page. Searching switches to Inventory. Light and dark palettes come

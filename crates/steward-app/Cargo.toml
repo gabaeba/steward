@@ -22,3 +22,6 @@ workspace = true
 [dev-dependencies]
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile = "3.27.0"
+
+[target."cfg(windows)".dependencies]
+winreg = "0.56.0"

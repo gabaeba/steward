@@ -1533,7 +1533,8 @@ impl<T: Transport> Run<'_, T> {
     }
 
     /// Stores the answers, or remembers the failure for each question that needed one. `asked`:
-    /// the request was sent. After a stop the failures are remembered for this run only.
+    /// the request was sent. A question the stop kept from being asked is remembered for this run
+    /// only.
     fn keep(
         &mut self,
         source: Source,
@@ -1553,9 +1554,10 @@ impl<T: Transport> Run<'_, T> {
             if self.opts.refresh || stored.is_none_or(|e| !e.is_fresh(now)) {
                 self.failures
                     .insert((url.to_string(), s.clone()), why.clone());
-                // Also for `steward updates`, which keeps using a recent answer. A stop is not
-                // the source's failure.
-                if self.stop.load(SeqCst) {
+                // Also for `steward updates`, which keeps using a recent answer. A question not
+                // asked because of the stop is no failure of the source; one that failed before
+                // the stop, or while its request was on its way, is.
+                if why == STOPPED {
                     continue;
                 }
                 attempts.push(FailedAttempt {
