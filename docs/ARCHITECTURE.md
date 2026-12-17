@@ -91,6 +91,14 @@ with `--env` (default: the one steward runs in). It runs no discovery.
    their line, and how long the line is supported; release notes are a link and an
    evidence row.
 
+`run` can be stopped between requests (for the window's Stop button, still to come): it
+wraps the transport so that once the flag is set nothing more is sent
+(`TransportError::Stopped`, which `Session` does not count as a request) and waits end
+within 200 ms, while a request already sent finishes and its answer is stored. Questions
+not asked by then are missing from its report ("not asked: the check was stopped") but
+are no failure of their source: no failed attempt is stored for them.
+`CheckReport::stopped` says so.
+
 `Reader` needs only the store. `run` gives it the questions that failed, so an
 expired answer its source did not confirm does not count; `stored_reports` gives it a
 time window instead.

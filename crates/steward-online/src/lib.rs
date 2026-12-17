@@ -209,6 +209,8 @@ pub enum TransportError {
     TooLarge,
     /// No usable answer: DNS, connection, TLS or timeout.
     Network(String),
+    /// The check was stopped, so the request was not sent.
+    Stopped,
 }
 
 /// One request in, one answer out, plus the clock: everything a check needs from outside.

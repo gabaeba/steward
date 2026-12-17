@@ -661,6 +661,9 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
             report.notes_unread
         );
     }
+    if report.stopped {
+        println!("The check was stopped: what it did not ask is insufficient information.");
+    }
     println!("Done in {}.", secs(u128::from(report.duration_ms)));
 }
 

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -24,12 +24,19 @@ use steward_online::{Request, Response, Source, Transport, TransportError};
 use steward_store::{FailedAttempt, Store};
 
 const HOUR: i64 = 3_600_000;
+/// A stop flag nobody sets.
+static GO: AtomicBool = AtomicBool::new(false);
 
 /// Answers by address, like the recorded sources. The clock moves only while waiting.
 struct Net {
     sent: Mutex<Vec<Request>>,
     clock: AtomicI64,
     answer: Box<Answer>,
+    /// The Stop button, pressed during the request that makes `stop_after` sent, or once the
+    /// clock reaches `stop_at`.
+    stop: AtomicBool,
+    stop_after: AtomicUsize,
+    stop_at: AtomicI64,
 }
 
 type Answer = dyn Fn(&Request) -> Result<Response, TransportError> + Sync;
@@ -40,6 +47,9 @@ impl Net {
             sent: Mutex::default(),
             clock: AtomicI64::new(1_000 * HOUR),
             answer: Box::new(answer),
+            stop: AtomicBool::new(false),
+            stop_after: AtomicUsize::new(usize::MAX),
+            stop_at: AtomicI64::new(i64::MAX),
         }
     }
 
@@ -51,15 +61,25 @@ impl Net {
 
 impl Transport for Net {
     fn send(&self, r: &Request) -> Result<Response, TransportError> {
-        self.sent.lock().unwrap().push(r.clone());
+        let mut sent = self.sent.lock().unwrap();
+        sent.push(r.clone());
+        if sent.len() >= self.stop_after.load(Ordering::SeqCst) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
+        drop(sent);
         (self.answer)(r)
     }
     fn now_ms(&self) -> i64 {
         self.clock.load(Ordering::SeqCst)
     }
     fn wait(&self, time: Duration) {
-        self.clock
-            .fetch_add(time.as_millis() as i64, Ordering::SeqCst);
+        let now = self
+            .clock
+            .fetch_add(time.as_millis() as i64, Ordering::SeqCst)
+            + time.as_millis() as i64;
+        if now >= self.stop_at.load(Ordering::SeqCst) {
+            self.stop.store(true, Ordering::SeqCst);
+        }
     }
 }
 
@@ -318,7 +338,7 @@ fn check(store: &mut Store, opts: &CheckOptions, net: &Net) -> (Plan, CheckRepor
     let envs = ["host".to_string(), "wsl:Ubuntu".to_string()];
     let p = plan(store, &envs, opts, net.now_ms()).unwrap();
     assert!(net.take().is_empty(), "planning contacts nothing");
-    let report = run(store, &p, opts, net).unwrap();
+    let report = run(store, &p, opts, net, &GO).unwrap();
     (p, report)
 }
 
@@ -749,7 +769,7 @@ fn osv_questions_after_a_refusal_are_not_asked() {
         _ => recorded(r),
     });
     let p = plan_for(&store, &["host".to_string()], net.now_ms());
-    run(&mut store, &p, &options(), &net).unwrap();
+    run(&mut store, &p, &options(), &net, &GO).unwrap();
     let sent = net.take();
     assert_eq!(sent.iter().filter(|r| r.source == Source::Osv).count(), 1);
 
@@ -871,7 +891,7 @@ fn a_partly_fresh_check_still_lists_every_name_it_sends() {
     net.clock.store(listed_at, Ordering::SeqCst);
     let p = plan_for(&store, &envs, net.now_ms());
     net.clock.fetch_add(HOUR, Ordering::SeqCst);
-    run(&mut store, &p, &options(), &net).unwrap();
+    run(&mut store, &p, &options(), &net, &GO).unwrap();
     let sent = names_sent(&net.take());
     assert!(sent.contains(&("api.osv.dev".into(), "requests".into())));
     assert!(sent.is_subset(&names_listed(&p)), "{sent:?}");
@@ -1149,7 +1169,7 @@ fn a_runtime_installed_later_is_not_hidden_by_a_304() {
     let net = Net::new(recorded);
     let envs = ["wsl:Ubuntu".to_string()];
     let p = plan_for(&store, &envs, net.now_ms());
-    run(&mut store, &p, &options(), &net).unwrap();
+    run(&mut store, &p, &options(), &net, &GO).unwrap();
     add_runtimes(&mut store);
     net.take();
     net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
@@ -1266,14 +1286,14 @@ fn a_document_asked_again_can_name_a_newer_version_of_any_product() {
         _ => recorded(r),
     });
     let p = plan_for(&store, &envs, before.now_ms());
-    run(&mut store, &p, &options(), &before).unwrap();
+    run(&mut store, &p, &options(), &before, &GO).unwrap();
 
     store.save_scan(&with(&["1.25.3", "3.13.15"])).unwrap();
     let net = Net::new(recorded);
     net.clock
         .store(before.now_ms() + HOUR / 6, Ordering::SeqCst);
     let p = plan_for(&store, &envs, net.now_ms());
-    let r = run(&mut store, &p, &options(), &net).unwrap();
+    let r = run(&mut store, &p, &options(), &net, &GO).unwrap();
     let go = of(&r, "go");
     assert_eq!(go.newer.as_deref(), Some("1.25.14"));
     assert!(go.missing.is_empty(), "{:?}", go.missing);
@@ -1305,7 +1325,7 @@ fn every_repository_is_asked_sooner_or_later() {
     let mut left = Vec::new();
     for _ in 0..3 {
         let p = plan_for(&store, &envs, net.now_ms());
-        let r = run(&mut store, &p, &options(), &net).unwrap();
+        let r = run(&mut store, &p, &options(), &net, &GO).unwrap();
         left.push(r.notes_unread);
         let mut sent = net.take();
         sent.retain(|r| r.source == Source::GitHub);
@@ -1350,7 +1370,7 @@ fn answers_still_fresh_survive_a_failed_request_for_another_product() {
     let net = Net::new(recorded);
     let envs = ["wsl:Ubuntu".to_string()];
     let p = plan_for(&store, &envs, net.now_ms());
-    run(&mut store, &p, &options(), &net).unwrap();
+    run(&mut store, &p, &options(), &net, &GO).unwrap();
     add_runtimes(&mut store);
     let down = Net::new(|r: &Request| match r.source {
         Source::EndOfLife => Err(TransportError::Network("down".into())),
@@ -2052,4 +2072,71 @@ fn a_runtime_that_is_the_newest_of_its_line_is_judged_against_a_later_one() {
         "{:?}",
         node.reasons
     );
+}
+
+/// The window's Stop button: nothing is sent after it, not even a request waiting for its turn,
+/// an answer already on its way is kept, and what was not asked is no failure of its source.
+#[test]
+fn a_stopped_check_sends_nothing_more_and_blames_no_source() {
+    let stopped = |r: &CheckReport| {
+        let missing = r.items.iter().flat_map(|i| &i.missing);
+        missing
+            .filter(|m| m.why == "not asked: the check was stopped")
+            .count()
+    };
+    let chocolatey = |dir: &tempfile::TempDir| {
+        let mut store = store(dir);
+        let mut scan = latest_host(&store);
+        scan.components = ["7zip", "KB-gone", "git.install"]
+            .map(|n| component(Some("chocolatey"), Scheme::Dotted, n, "1.0"))
+            .into();
+        let origins = Capability::new("origins.choco", CapabilityStatus::Available);
+        scan.capabilities.push(origins);
+        store.save_scan(&scan).unwrap();
+        store
+    };
+    let envs = ["host".to_string()];
+
+    // Pressed while the first request is on its way.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = chocolatey(&dir);
+    let net = Net::new(recorded);
+    net.stop_after.store(1, Ordering::SeqCst);
+    let p = plan_for(&store, &envs, net.now_ms());
+    let r = run(&mut store, &p, &options(), &net, &net.stop).unwrap();
+    assert_eq!(net.take().len(), 1);
+    assert_eq!(store.all_evidence().unwrap().len(), 1, "its answer is kept");
+    assert!(r.stopped);
+    assert_eq!(stopped(&r), 2);
+
+    // Pressed one second into Chocolatey's six-second wait before its second request.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = chocolatey(&dir);
+    let net = Net::new(recorded);
+    let start = net.now_ms();
+    net.stop_at.store(start + 1000, Ordering::SeqCst);
+    let p = plan_for(&store, &envs, start);
+    let r = run(&mut store, &p, &options(), &net, &net.stop).unwrap();
+    let sent = net.take();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(names_sent(&sent).is_subset(&names_listed(&p)));
+    assert!(net.now_ms() < start + 6000, "the wait ends at the stop");
+    let requests: Vec<u32> = r.usage.iter().map(|u| u.requests).collect();
+    assert_eq!(requests, [1], "only what was sent is counted");
+    assert!(r.stopped);
+    assert_eq!(stopped(&r), 2);
+    assert_eq!(store.all_evidence().unwrap().len(), 1);
+    assert!(store.all_failed_attempts().unwrap().is_empty());
+
+    // The next check asks the rest.
+    net.stop.store(false, Ordering::SeqCst);
+    net.stop_at.store(i64::MAX, Ordering::SeqCst);
+    let p = plan_for(&store, &envs, net.now_ms());
+    let r = run(&mut store, &p, &options(), &net, &net.stop).unwrap();
+    let sent = net.take();
+    assert_eq!(sent.len(), 2);
+    assert!(names_sent(&sent).is_subset(&names_listed(&p)));
+    assert!(!r.stopped);
+    assert_eq!(stopped(&r), 0);
+    assert_eq!(store.all_evidence().unwrap().len(), 3);
 }

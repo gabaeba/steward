@@ -147,6 +147,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   (`versions`, `comparison`, `release_date`, `advisories`, `support`, `release_notes`), and
   `newest_line` is an object with the version and its dates. Newer Rust releases are
   reported as `newer`, not as a later release line.
+- `steward check --json` says whether the check was stopped before it ended
+  (`"stopped"`). Nothing stops it from the command line; the window will.
 - `steward check` no longer asks OSV.dev about an apt candidate from an archive that
   is not the distribution's. When a runtime is the newest of its release line, it
   asks about the newest later release.

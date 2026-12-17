@@ -7,6 +7,8 @@ use crate::{Request, Response, Source, Transport, TransportError};
 
 const RETRIES: u32 = 2;
 const REDIRECTS: u32 = 3;
+/// Why a question was not asked after the check was stopped.
+pub const STOPPED: &str = "not asked: the check was stopped";
 /// A server that asks for a longer pause than this is left alone for the rest of the check.
 const LONGEST_PAUSE: Duration = Duration::from_secs(30);
 /// Longest time a server can make steward keep an answer without asking again.
@@ -115,6 +117,10 @@ impl<'t, T: Transport> Session<'t, T> {
                         500..=599 => (format!("HTTP {}", r.status), retry_after(&r)),
                         status => return Err(format!("HTTP {status}")),
                     }
+                }
+                Err(TransportError::Stopped) => {
+                    self.requests -= 1;
+                    return Err(STOPPED.into());
                 }
                 Err(TransportError::TooLarge) => {
                     let mib = self.source.max_body() >> 20;

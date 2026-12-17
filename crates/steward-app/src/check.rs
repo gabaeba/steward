@@ -5,7 +5,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::SeqCst;
 use std::sync::mpsc;
+use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -20,9 +23,9 @@ use steward_discovery::unix::{
     APT_CANDIDATES, APT_ORIGINS, from_distribution, from_security_archive,
 };
 use steward_discovery::windows::CHOCO_ORIGINS;
-use steward_online::fetch::Session;
+use steward_online::fetch::{STOPPED, Session};
 use steward_online::parse::{self, OsvQuery};
-use steward_online::{Source, Transport, github, lines};
+use steward_online::{Request, Response, Source, Transport, TransportError, github, lines};
 use steward_store::{FailedAttempt, Store};
 
 use crate::latest;
@@ -321,6 +324,8 @@ pub struct CheckReport {
     /// during this one, or beyond GitHub's share of requests.
     pub notes_unread: usize,
     pub duration_ms: u64,
+    /// The check was stopped before it ended: questions not asked by then are missing.
+    pub stopped: bool,
 }
 
 /// One question: the address and the subject, as in the evidence table.
@@ -1300,23 +1305,31 @@ struct Run<'a, T> {
     store: &'a mut Store,
     transport: &'a T,
     opts: &'a CheckOptions,
+    stop: &'a AtomicBool,
     failures: Failures,
     usage: Vec<Usage>,
 }
 
 /// Asks what `plan` lists and stores every answer as it arrives, so an interrupted check
-/// keeps what it already has.
+/// keeps what it already has. Once `stop` is set nothing more is sent and waits end; a request
+/// already sent finishes and its answer is stored.
 pub fn run<T: Transport>(
     store: &mut Store,
     plan: &Plan,
     opts: &CheckOptions,
     transport: &T,
+    stop: &AtomicBool,
 ) -> Result<CheckReport> {
+    let transport = &Stoppable {
+        inner: transport,
+        stop,
+    };
     let started = transport.now_ms();
     let mut run = Run {
         store,
         transport,
         opts,
+        stop,
         failures: HashMap::new(),
         usage: Vec::new(),
     };
@@ -1360,7 +1373,40 @@ pub fn run<T: Transport>(
         advisories_unread: unread,
         notes_unread,
         duration_ms: u64::try_from(now - started).unwrap_or(0),
+        stopped: stop.load(SeqCst),
     })
+}
+
+/// Longest part of a wait between two looks at the stop flag.
+const WAIT_SLICE: Duration = Duration::from_millis(200);
+
+/// A transport that sends nothing once `stop` is set and cuts every wait short then.
+struct Stoppable<'a, T> {
+    inner: &'a T,
+    stop: &'a AtomicBool,
+}
+
+impl<T: Transport> Transport for Stoppable<'_, T> {
+    fn send(&self, request: &Request) -> std::result::Result<Response, TransportError> {
+        // After any pace wait, right before sending.
+        if self.stop.load(SeqCst) {
+            return Err(TransportError::Stopped);
+        }
+        self.inner.send(request)
+    }
+
+    fn now_ms(&self) -> i64 {
+        self.inner.now_ms()
+    }
+
+    fn wait(&self, time: Duration) {
+        let mut left = time;
+        while !left.is_zero() && !self.stop.load(SeqCst) {
+            let slice = left.min(WAIT_SLICE);
+            self.inner.wait(slice);
+            left -= slice;
+        }
+    }
 }
 
 fn usage<T: Transport>(source: Source, s: &Session<T>) -> Usage {
@@ -1403,13 +1449,17 @@ fn read(source: Source, subjects: &Subjects, body: &[u8]) -> Answer<Vec<(Facts, 
 }
 
 /// [`get`], and whether a request was sent: a source given up on earlier in the check, or whose
-/// share of requests is used, is not asked.
+/// share of requests is used, is not asked. Nothing is asked once the check is stopped.
 fn ask<T: Transport>(
     session: &mut Session<T>,
     source: Source,
     url: &str,
     subjects: Subjects,
+    stop: &AtomicBool,
 ) -> (Answer<Vec<Evidence>>, bool) {
+    if stop.load(SeqCst) {
+        return (Err(STOPPED.into()), false);
+    }
     let before = session.requests;
     let r = get(session, source, url, subjects);
     (r, session.requests > before)
@@ -1483,7 +1533,7 @@ impl<T: Transport> Run<'_, T> {
     }
 
     /// Stores the answers, or remembers the failure for each question that needed one. `asked`:
-    /// the request was sent.
+    /// the request was sent. After a stop the failures are remembered for this run only.
     fn keep(
         &mut self,
         source: Source,
@@ -1503,7 +1553,11 @@ impl<T: Transport> Run<'_, T> {
             if self.opts.refresh || stored.is_none_or(|e| !e.is_fresh(now)) {
                 self.failures
                     .insert((url.to_string(), s.clone()), why.clone());
-                // Also for `steward updates`, which keeps using a recent answer.
+                // Also for `steward updates`, which keeps using a recent answer. A stop is not
+                // the source's failure.
+                if self.stop.load(SeqCst) {
+                    continue;
+                }
                 attempts.push(FailedAttempt {
                     source: source.id().to_string(),
                     url: url.to_string(),
@@ -1555,7 +1609,7 @@ impl<T: Transport> Run<'_, T> {
             let last = self.store.last_answer_ms(source.id())?;
             paced.push((source, last, questions));
         }
-        let transport = self.transport;
+        let (transport, stop) = (self.transport, self.stop);
         let (tx, rx) = mpsc::channel();
         std::thread::scope(|scope| {
             let mut threads = Vec::new();
@@ -1565,7 +1619,7 @@ impl<T: Transport> Run<'_, T> {
                     let mut session = Session::new(transport, source).after(last);
                     for (url, subjects) in questions {
                         let about = subjects.iter().map(|(s, _)| s.clone()).collect();
-                        let r = ask(&mut session, source, &url, subjects);
+                        let r = ask(&mut session, source, &url, subjects, stop);
                         // The receiver is gone when storing an answer failed.
                         if tx.send((source, url, about, r)).is_err() {
                             break;
@@ -1638,7 +1692,9 @@ impl<T: Transport> Run<'_, T> {
                 })
                 .collect();
             let before = session.requests;
-            let answer = if page == OSV_PAGES {
+            let answer = if self.stop.load(SeqCst) {
+                Err(STOPPED.to_string())
+            } else if page == OSV_PAGES {
                 Err("more advisories than steward reads for one version".to_string())
             } else {
                 let body = parse::osv_batch_body(&queries);
@@ -1701,7 +1757,13 @@ impl<T: Transport> Run<'_, T> {
         let wanted = self.reader().wanted_advisories(items)?;
         let mut left = wanted.len();
         for ((url, subject), stored) in wanted.into_iter().take(MAX_ADVISORIES) {
-            let r = ask(session, Source::Osv, &url, vec![(subject.clone(), stored)]);
+            let r = ask(
+                session,
+                Source::Osv,
+                &url,
+                vec![(subject.clone(), stored)],
+                self.stop,
+            );
             left -= usize::from(r.0.is_ok());
             self.keep(Source::Osv, &url, vec![subject], r)?;
         }
@@ -1750,7 +1812,7 @@ impl<T: Transport> Run<'_, T> {
             subjects.iter().map(answered).min().flatten()
         });
         for (url, about, subjects) in queue {
-            let r = ask(session, Source::GitHub, &url, subjects);
+            let r = ask(session, Source::GitHub, &url, subjects, self.stop);
             self.keep(Source::GitHub, &url, about, r)?;
         }
         Ok(())

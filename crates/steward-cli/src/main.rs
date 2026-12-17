@@ -398,7 +398,9 @@ fn check(
         }
     }
     let https = Https::new().map_err(anyhow::Error::msg)?;
-    let report = steward_app::check::run(&mut store, &plan, opts, &https)?;
+    // Nothing stops a check from the command line.
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let report = steward_app::check::run(&mut store, &plan, opts, &https, &never)?;
     output::print_check(&plan, &report, json);
     Ok(())
 }
