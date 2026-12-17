@@ -408,6 +408,86 @@ remembered for the next check; a deprecated installed version is shown only
 when it is among the 100 newest stable releases; a new major version of a Go
 module is not seen.
 
+## Phase 2, M5b: runtimes, support dates, Chocolatey, release notes (2026-12-17)
+
+`steward check` now also asks the Node.js release index, Go's release list,
+endoflife.date, Chocolatey's community repository and GitHub releases, and it
+covers runtimes, rustup toolchains and the operating system (ADR-022). It asks
+before it sends (owner, 2026-12-17). Database schema v6. `cargo update` at the
+start offered only second versions of `skrifa` and `read-fonts`, so
+`Cargo.lock` changed only by `quick-xml` 0.42 becoming a direct dependency.
+
+Offline proof for the new scan command, `choco source list --limit-output`: no
+socket from its process tree in two runs (positive control seen), identical
+output with proxies pointing at a closed port.
+
+Found on the way and fixed:
+
+- OSV keeps Go's tools (`toolchain`) apart from its standard library. For Go
+  1.26.5 they add 15 advisories to 28.
+- A fresh-context review found no way to send anything the printed list lacks
+  (1,500 random checks, repeated after the fixes) and eight defects, most of them
+  wrong facts: release notes of another package, a user's own Go program read as
+  an outdated Go, GraalVM read as Oracle's JDK, Rust betas with nothing newer. Its
+  second look found that one fix let a single blocked GitHub repository keep the
+  notes from all others. All are fixed, except two limits now in `SECURITY.md`.
+  The fixes after the second look were not reviewed again.
+- The measured run showed that revalidation at GitHub failed: a 304 there says
+  `Content-Encoding: gzip` without a body. Fixed, with a test against a server on
+  loopback.
+- More than 30 rules were broken on purpose, one at a time. Each made a test
+  fail, after one missing test was added.
+
+Tested:
+
+- Gates: Windows 194 tests passed, 2 ignored, `cargo deny` clean; Ubuntu-26.04
+  194 passed, 1 ignored; the aarch64 cross build passes. macOS: not built.
+- A v5 database written by the M5a build from real scans opens as v6 with its
+  scans; the M5a build then refuses it.
+- Real runs from PowerShell, release build, host plus Ubuntu-26.04: 729
+  packages, 18 runtimes and 2 operating systems. Computer reserved, except for
+  the last row, which repeats the refresh with the 304 fix:
+
+  | Run | Requests | Answers 304 | Unpacked | Time |
+  |---|---|---|---|---|
+  | Dry run | 0 | – | – | 38 ms, no socket opened |
+  | First check | 91 | 0 | 64.4 MiB | 225.9 s |
+  | Second check: repositories and advisories the first one named | 18 | 0 | 5.0 MiB | 17.7 s |
+  | Third check, answers fresh | 0 | – | – | 61 ms |
+  | `--refresh` | 56 | 45 | 5.0 MiB | 188.0 s |
+
+  Chocolatey sets the time: 27 packages at one every 6 seconds are 156 s. Its
+  answers and endoflife.date's are kept for a day, so later checks that day take
+  about as long as in M5a. Go's two sources send no validators and OSV's queries
+  are POST requests, so those cannot answer 304. All others did; of GitHub's 9
+  answers 2 had changed. Chocolatey's 304s came within a quarter of an hour of
+  the first answer; after a day they were not tried.
+- Sockets during the first check: ten connections, one per listed host, all to
+  port 443.
+- No network at all (`unshare -rn steward check --yes` inside Ubuntu-26.04): 701 of
+  701 items "insufficient information", 10 s, exit code 0.
+- Linux build inside Ubuntu-26.04, real check: 701 items, 23 requests, 32.7 s.
+- The GUI automation script passes on this build.
+- Results on this PC: Node.js 20 is past its end of life since 2026-04-30; Go
+  1.27.0 and 1.26.5 have updates that fix 34 and 43 listed advisories; 16 of 27
+  Chocolatey packages have newer versions; release notes found for 8 of the 9
+  newer versions whose repository is known.
+
+| Measure | M5a | M5b |
+|---|---|---|
+| Host scan, 3 runs | 2.9 s | 3.6 s (`origins.choco` takes 0.7 s) |
+| Ubuntu-26.04 scan, 3 runs | 5.0 s | 5.0 – 5.6 s |
+| Database, 3 or 4 scans each and stored answers | 1.04 MiB | 1.07 MiB |
+| `steward` | 9.3 MiB | 9.7 MiB |
+| `steward-gui` | 18.4 MiB | 18.5 MiB |
+
+Known limits: `SECURITY.md` "Known limitations"; .NET's newer versions are
+unknown, because `dotnet --version` names the SDK; Python, Java, Rust and all
+Chocolatey packages have no advisory source, so they stay "insufficient
+information"; Go has no release notes on GitHub; Windows and macOS apps have no
+support dates; GraalVM, PyPy and the Java builds besides Oracle's were tested
+only with output written by hand.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
