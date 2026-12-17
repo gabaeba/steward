@@ -1,0 +1,40 @@
+# dpkg. Ordered cases: Debian Policy 5.6.12 (tilde sorts before anything, even the end of
+# a part; letters sort before non-letters; epochs; revisions), with Ubuntu and backport
+# revision styles. Checked against `dpkg --compare-versions` on Ubuntu 26.04.
+0.9
+1.0~~
+1.0~~a
+1.0~
+1.0~alpha
+1.0~beta
+1.0~rc1
+1.0
+1.0-1~bpo12+1
+1.0-1
+1.0-1ubuntu1
+1.0-1ubuntu1.1
+1.0-1ubuntu2
+1.0-2
+1.0a-1
+1.0+dfsg-1
+1.0.1-1
+1.1-1
+1.10-1
+2.0-1
+10.0-1
+18446744073709551616-1
+1:0.1-1
+1:1.0-1
+2:0.1
+1.0 = 0:1.0
+1.0 = 1.0-0
+1.00 = 1.0
+1.0-1 = 1.0-01
+2.41.3-3ubuntu2.4 = 0:2.41.3-3ubuntu2.4
+# Invalid per dpkg's parseversion.
+! a1.0
+! 1.0-
+! :1.0
+! x:1.0
+! 1.0 beta
+!

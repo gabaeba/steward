@@ -1,0 +1,40 @@
+# rpm's rpmvercmp, without releases. Ordered cases: rpm's own test table
+# (tests/rpmvercmp.at: tilde and caret, alpha/numeric segments, leading zeros).
+1.0~rc1~git123
+1.0~rc1
+1.0~rc1^git1
+1.0~rc2
+1.0
+1.0^git1~pre
+1.0^git1
+1.0^git2
+1.0a
+1.0aa
+1.0.1
+2.0
+2.0.1
+2.0.1a
+4.999.9
+5.0
+5.5p1
+5.5p2
+5.5p10
+5.6p1
+6.0
+6.0.rc1
+6.5p1
+10.0039
+20101121
+20101122
+10.0001 = 10.1
+2.0 = 2_0
+2_0 = 2_0
+1.0 = 1.0.
+1:1.0 = 1:1.0
+0:1.0 = 1.0
+# Invalid.
+! :1.0
+! x:1.0
+! 1.0-
+! 1.0 beta
+!

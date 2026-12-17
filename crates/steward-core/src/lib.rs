@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod diff;
 pub mod findings;
 pub mod text;
+pub mod version;
 
 use text::{clean, clean_opt};
 

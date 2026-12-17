@@ -1,0 +1,55 @@
+# PEP 440. Ordered cases: the PEP's "Summary of permitted suffixes and relative
+# ordering" example (1.dev0 through 1.1.dev1), plus a lower release, later releases and an
+# epoch ("Version epochs").
+0.9
+1.dev0
+1.0.dev456
+1.0a1
+1.0a2.dev456
+1.0a12.dev456
+1.0a12
+1.0b1.dev456
+1.0b2
+1.0b2.post345.dev456
+1.0b2.post345
+1.0rc1.dev456
+1.0rc1
+1.0
+1.0+abc.5
+1.0+abc.7
+1.0+5
+1.0.post456.dev34
+1.0.post456
+1.0.15
+1.1.dev1
+1.1
+2.0
+1!0.1
+# Normalization rules (PEP 440 "Normalization").
+1.0-1 = 1.0.post1
+1.0-post = 1.0.post0
+1.0-r4 = 1.0.post4
+1.0rev4 = 1.0.post4
+1.0ALPHA1 = 1.0a1
+1.0.alpha.1 = 1.0a1
+1.0c1 = 1.0rc1
+1.0preview2 = 1.0rc2
+1.0-dev = 1.0.dev0
+v1.0 = 1.0
+1.0.0 = 1.0
+0!1.0 = 1.0
+1.0+ubuntu-1 = 1.0+ubuntu.1
+1.0+UBUNTU.1 = 1.0+ubuntu.1
+1.0a- = 1.0a0
+1.0.post. = 1.0.post0
+1.0.dev_ = 1.0.dev0
+1.01 = 1.1
+# Invalid.
+! 1.0.x
+! french toast
+! 1.0+
+! 1.0+_abc
+! 1..0
+! 1.0-
+! 1.0abc
+!

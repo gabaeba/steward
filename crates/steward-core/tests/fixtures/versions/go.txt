@@ -1,0 +1,37 @@
+# Go module versions. Ordered cases: golang.org/x/mod/semver (Compare) and the Go modules
+# reference, "Versions" and "Pseudo-versions" (pseudo-versions sort before the release
+# they precede and after the one they follow).
+v0.0.0-20191109021931-daa7c04131f5
+v0.0.0-20200101000000-aaaaaaaaaaaa
+v0.0.1
+v0.1.0
+v0.1.1-0.20200101000000-abcdefabcdef
+v0.1.1
+v1.0.0-alpha
+v1.0.0-alpha.1
+v1.0.0-alpha.beta
+v1.0.0-beta
+v1.0.0-beta.2
+v1.0.0-beta.11
+v1.0.0-rc.1
+v1.0.0-rc.1.0.20210101000000-abcdefabcdef
+v1.0.0
+v1.0.1-0.20210101000000-abcdefabcdef
+v1.0.1
+v1.2.0
+v1.10.0
+v2.0.0+incompatible
+v2.1.0
+v3
+v1 = v1.0.0
+v1.2 = v1.2.0
+v2.0.0+incompatible = v2.0.0
+v1.0.0+meta = v1.0.0
+# Invalid: no "v", "(devel)" (a main module built from source), shorthand with a suffix.
+! 1.0.0
+! (devel)
+! v1.2-pre
+! v01.0.0
+! v1.0.0-
+! vx
+!

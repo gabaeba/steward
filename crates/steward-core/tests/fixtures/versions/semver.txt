@@ -1,0 +1,46 @@
+# SemVer 2.0.0. Ordered cases: semver.org section 11 (precedence examples), extended
+# with core version steps and one number larger than u64.
+0.0.0
+0.0.1
+0.1.0
+0.9.9
+0.10.0
+1.0.0-0
+1.0.0-0.3.7
+1.0.0-alpha
+1.0.0-alpha.1
+1.0.0-alpha.beta
+1.0.0-beta
+1.0.0-beta.2
+1.0.0-beta.11
+1.0.0-rc.1
+1.0.0-x.7.z.92
+1.0.0
+1.0.1
+1.1.0
+1.9.0
+1.10.0
+1.11.0
+2.0.0
+2.1.0
+2.1.1
+10.0.0
+18446744073709551616.0.0
+# Build metadata does not affect precedence (semver.org section 10).
+1.0.0+build.1 = 1.0.0
+1.0.0-alpha+001 = 1.0.0-alpha
+1.0.0+20130313144700 = 1.0.0+exp.sha.5114f85
+1.0.0-x-y-z.--+meta = 1.0.0-x-y-z.--
+# Invalid per the grammar in semver.org.
+! 1.0
+! 1
+! 01.0.0
+! 1.01.0
+! 1.0.0-01
+! 1.0.0-
+! 1.0.0+
+! 1.0.0-alpha..1
+! v1.0.0
+! a.b.c
+! 1.0.0 beta
+!

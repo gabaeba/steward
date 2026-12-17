@@ -1,0 +1,36 @@
+# Dotted numeric (Windows major.minor.build.revision, app versions): numeric parts compared
+# as integers, missing trailing parts count as 0. Anything else is incomparable.
+0.9
+1
+1.0.1
+1.2
+1.2.1
+1.10
+2.0
+7.0
+10.0.19045
+10.0.22000.1
+10.0.22000.2
+10.0.26100
+10.0.26300.10251
+24.08
+24.09
+24.10
+141.0.7390.123
+2024.1
+2024.12
+18446744073709551616
+1 = 1.0
+1.0 = 1.0.0.0
+24.09 = 24.9
+2.55.0.3 = 2.55.0.3
+# Suffixed tool versions are incomparable, never guessed.
+! 1.8.0_501
+! 2.47.1.windows.2
+! 14.2.0-4ubuntu2
+! 1.0 beta
+! v1.0
+! 1..0
+! .1
+! 1.
+!
