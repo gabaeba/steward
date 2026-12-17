@@ -356,6 +356,7 @@ Machine identity is stored only as a salted hash.
 - [docs/SECURITY.md](docs/SECURITY.md)
 - [docs/DECISIONS.md](docs/DECISIONS.md)
 - [docs/TESTING.md](docs/TESTING.md)
+- [docs/RELEASING.md](docs/RELEASING.md) (release plan, not built yet)
 
 ## Repository notes
 

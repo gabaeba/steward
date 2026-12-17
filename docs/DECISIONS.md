@@ -711,3 +711,9 @@ Status: accepted by the owner on 2026-12-17, before M8.
   before most actions (Microsoft's documentation of `IUIAutomation2`). The COM client can turn
   it off, but that holds only in a process that has not used .NET's client, and the script
   reads through .NET. The script stays a tool for when nobody uses the computer.
+
+## ADR-026: Release pipeline
+
+Status: proposed, 2026-12-17. The owner asked that promotion and release builds come before any
+other work, modeled on their agent-studio repository. The study, the proposed design and the
+open decisions are in `RELEASING.md`. Until the owner decides, ADR-015 to ADR-017 stand.
