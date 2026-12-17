@@ -126,7 +126,8 @@ computers. The measurements behind them are in `PROGRESS.md`.
   running before looking for a cause.
 - A check's time is mostly waiting: Chocolatey's pace alone is 156 s for 27 packages. No test
   may use the network, so nothing checks those two budgets by itself.
-- `budgets.ps1` opens the window six times, so run it only when nobody uses the computer.
+- `budgets.ps1` opens the window six times, so run it only when nobody uses the computer. It
+  passed once, on 2026-12-17.
 
 ## Desktop window (manual, Windows)
 

@@ -716,8 +716,28 @@ command.
 Not measured again: a day's first check (225.9 s in M5b, 220.9 s in M7; budget 5 min), whose
 code did not change since, and the window (M7; budgets 1.5 s, 2 % and 100 MiB), because that
 opens windows. steward's own window code did not change, but the crate update above did change
-what it is built from. The updated window was built and its unit tests pass; it has not been
-opened yet, on Windows or under WSLg.
+what it is built from (kurbo on Windows, zbus on Linux).
+
+The updated window on Windows, later that day while the owner was away, computer reserved
+(Agent Studio's own window used 5.8 % of the CPU meanwhile), `budgets.ps1` on a copy of the
+real v8 database, one run:
+
+| Measure | M7 | M8 | Budget |
+|---|---|---|---|
+| Process start to window, 5 runs | 594, 514, 523, 494, 534 ms | 1005, 460, 518, 456, 500 ms | 1.5 s (median) |
+| Idle, window open, untouched, 30 s | 0.57 % of one core | 1.67 % | 2 % |
+| Working set | 58.8 MiB | 58.8 MiB | 100 MiB |
+
+All within budget, and the window closed with exit code 0 each time. Idle is three times M7's
+and close to its budget, in a single run beside other work: not yet known whether that is
+noise or the update. Under WSLg the updated window has not been opened.
+
+The focus probe, in the same slot: with `AutoSetFocus` turned off, the window stayed behind
+through an Invoke, a Toggle and a Select. It is not confirmed yet. The run with the switch on,
+the comparison, stopped when the probe could not find the Settings button in the second
+window, and the probe did not check that each action took effect. A corrected probe, which
+waits for the controls and reads each effect, was refused before it ran: the session could not
+ask for permission.
 
 Database, 52 real scans of each environment with 50 kept: 221,184 bytes after one scan of
 each, 1,691,648 after 10, 8,298,496 after 50. The answers of a full check add about

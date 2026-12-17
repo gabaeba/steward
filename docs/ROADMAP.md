@@ -342,8 +342,8 @@ notification have not been seen on a native Linux desktop, and the platform matr
 |---|---|
 | Budgets for scan, `updates`, store and database, with opt-in tests that fail above them | done 2026-12-17 |
 | Budgets for a check | done 2026-12-17, numbers only |
-| Budgets for the window (start, idle, memory) | set from M7's runs; the script `budgets.ps1` is written and has not run yet (it opens windows) |
-| Cause of the window script taking the focus | likely cause found, probe ready, not confirmed (ADR-025) |
+| Budgets for the window (start, idle, memory) | `budgets.ps1` passed once on the updated window (idle 1.67 % of a 2 % budget; to repeat) |
+| Cause of the window script taking the focus | likely cause found; with it off the window stayed behind, but the comparison run failed, so not confirmed (ADR-025) |
 | macOS | type-checked; first build waits for the first release's CI or the owner's Mac |
 | Owner's macOS and Windows runs | at the end |
 | Release candidate | only when the owner asks |
