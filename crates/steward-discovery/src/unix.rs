@@ -587,10 +587,9 @@ mod tests {
         std::fs::write(&git, "#!/bin/sh\n").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let path = format!(
-            "/mnt/c/Windows:{}:/mnt/data/tools:/nonexistent",
-            bin.display()
-        );
+        // A drive-letter mount that does not exist even inside WSL, where /mnt/c does.
+        let drive = "/mnt/q/steward-no-such-dir";
+        let path = format!("{drive}:{}:/mnt/data/tools:/nonexistent", bin.display());
         let run = |flag: &str| {
             let out = std::process::Command::new("/bin/sh")
                 .args(["-c", LOCATE_SCRIPT, "sh", flag, "git", "node"])
@@ -620,7 +619,7 @@ mod tests {
 
         let native = run("0");
         assert_eq!(native.skipped_host_dirs, 0);
-        assert_eq!(native.path_entries[0].dir, "/mnt/c/Windows");
+        assert_eq!(native.path_entries[0].dir, drive);
         assert!(!native.path_entries[0].exists);
         std::fs::remove_dir_all(&home).unwrap();
     }
