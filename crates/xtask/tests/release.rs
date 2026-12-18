@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
     Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, current_version, icns, ico, info_plist, list_files, missing_files,
-    next_version, packager_config, parse_releases, parse_version, plan_notes, png_size,
-    release_changelog, release_notes, release_plan, remote_tag, set_version, stage, target,
-    utc_day,
+    bump_version, check_assets, current_version, find_file, icns, ico, info_plist, list_files,
+    missing_files, next_version, packager_config, parse_releases, parse_version, plan_notes,
+    png_size, release_changelog, release_notes, release_plan, remote_tag, set_version, stage,
+    target, utc_day,
 };
 
 /// A fresh directory, removed when dropped.
@@ -551,7 +551,7 @@ fn each_installer_must_hold_the_window_and_the_cli() {
     );
     assert_eq!(
         missing_files(nsis, &files(&["steward-gui.exe", "my-steward.exe"])),
-        ["/steward.exe"]
+        ["steward.exe"]
     );
     // The .deb: both programs in /usr/bin, a desktop entry and the icon.
     let deb = &linux.installers[0];
@@ -570,21 +570,42 @@ fn each_installer_must_hold_the_window_and_the_cli() {
         missing_files(deb, &files(&unpacked[..2])),
         [unpacked[2], unpacked[3]]
     );
+    // Whole path components only, anywhere a required path is matched.
+    let mut other = unpacked.map(String::from).to_vec();
+    other[0] = "xusr/bin/steward".to_string();
+    assert_eq!(missing_files(deb, &other), ["usr/bin/steward"]);
     // The macOS app: both programs, its Info.plist, its icon and its ad-hoc signature.
+    let app = [
+        "Applications",
+        "steward.app/Contents/Info.plist",
+        "steward.app/Contents/MacOS/steward",
+        "steward.app/Contents/MacOS/steward-gui",
+        "steward.app/Contents/Resources/steward.icns",
+        "steward.app/Contents/_CodeSignature/CodeResources",
+    ];
     for installer in mac.installers {
-        let app = installer.required;
-        assert!(app.contains(&"steward.app/Contents/MacOS/steward"));
-        assert!(app.contains(&"steward.app/Contents/MacOS/steward-gui"));
-        assert!(app.contains(&"steward.app/Contents/_CodeSignature/CodeResources"));
+        assert!(missing_files(installer, &files(&app)).is_empty());
+        assert_eq!(
+            missing_files(installer, &files(&app[..5])),
+            ["steward.app/Contents/_CodeSignature/CodeResources"]
+        );
+        // Another bundle whose name ends the same does not hold steward's CLI.
+        let mut other = files(&app);
+        other[2] = "notsteward.app/Contents/MacOS/steward".to_string();
+        assert_eq!(
+            missing_files(installer, &other),
+            ["steward.app/Contents/MacOS/steward"]
+        );
+        assert_eq!(
+            find_file(&other, "steward.app/Contents/MacOS/steward-gui"),
+            Some(&other[3])
+        );
     }
     // The first required path is the CLI, which the check runs.
     for t in [windows, linux, mac] {
         for installer in t.installers {
-            assert!(
-                installer.required[0].ends_with("/steward")
-                    || installer.required[0].ends_with("/steward.exe"),
-                "{installer:?}"
-            );
+            let cli = Path::new(installer.required[0]).file_name().unwrap();
+            assert!(cli == "steward" || cli == "steward.exe", "{installer:?}");
         }
     }
 }

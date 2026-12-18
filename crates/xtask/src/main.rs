@@ -21,7 +21,7 @@ use std::process::{Command, ExitCode};
 
 use xtask::{
     Facts, Installer, Plan, Result, Target, archive_files, archive_name, bump_version,
-    check_assets, current_version, icns, ico, installer_name, list_files, missing_files,
+    check_assets, current_version, find_file, icns, ico, installer_name, list_files, missing_files,
     package_name, packager_config, parse_releases, plan_notes, png_size, release_notes,
     release_plan, remote_tag, stage, target, utc_day,
 };
@@ -457,12 +457,7 @@ fn check_unpacked(target: &Target, installer: &Installer, dir: &Path, version: &
             installer.format
         ));
     }
-    let path_of = |end: &str| {
-        files
-            .iter()
-            .find(|file| format!("/{file}").ends_with(end))
-            .map(|file| dir.join(file))
-    };
+    let path_of = |end: &str| find_file(&files, end).map(|file| dir.join(file));
     if target.triple == xtask::HOST
         && let Some(cli) = path_of(installer.required[0])
     {

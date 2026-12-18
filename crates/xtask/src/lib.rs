@@ -549,12 +549,12 @@ pub struct Installer {
     pub output: &'static str,
     /// The asset name, with `{version}` for the version.
     pub asset: &'static str,
-    /// Paths, relative to where the installer unpacks, that must exist: each found as the end of
-    /// an unpacked file's path. The first is the CLI.
+    /// Paths, relative to where the installer unpacks, that must exist: each found as the last
+    /// whole components of an unpacked file's path (`find_file`). The first is the CLI.
     pub required: &'static [&'static str],
 }
 
-const WINDOWS_INSTALLED: &[&str] = &["/steward.exe", "/steward-gui.exe"];
+const WINDOWS_INSTALLED: &[&str] = &["steward.exe", "steward-gui.exe"];
 const MAC_APP: &[&str] = &[
     "steward.app/Contents/MacOS/steward",
     "steward.app/Contents/MacOS/steward-gui",
@@ -715,13 +715,21 @@ pub fn installer_name(version: &str, installer: &Installer) -> String {
     installer.asset.replace("{version}", version)
 }
 
-/// The required paths of `installer` that none of `files`, each read with a leading `/`, ends
-/// with.
+/// The first of `files` that is `path` or ends with `/` and `path`: whole path components, so
+/// `notsteward.app/...` is not `steward.app/...`.
+pub fn find_file<'a>(files: &'a [String], path: &str) -> Option<&'a String> {
+    files.iter().find(|file| {
+        file.strip_suffix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
+    })
+}
+
+/// The required paths of `installer` that no file of `files` ends with (`find_file`).
 pub fn missing_files<'a>(installer: &'a Installer, files: &[String]) -> Vec<&'a str> {
     installer
         .required
         .iter()
-        .filter(|path| !files.iter().any(|file| format!("/{file}").ends_with(*path)))
+        .filter(|path| find_file(files, path).is_none())
         .copied()
         .collect()
 }
