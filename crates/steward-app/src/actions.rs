@@ -1913,4 +1913,101 @@ mod tests {
         }]);
         assert!(reinstalls(&history, &scans(), &observe, &windows(), |_, _| true).is_empty());
     }
+
+    /// The registry's stored answer decides whether a reinstall is prepared: retrieved less than
+    /// 24 hours ago, listing the old version, and not withdrawing it.
+    #[test]
+    fn a_reinstall_needs_a_recent_answer_that_offers_the_old_version() {
+        use steward_core::evidence::{Evidence, EvidenceKind, Release, Releases};
+        use steward_core::{Environment, Machine, ScanReport};
+
+        const NOW: i64 = 10 * DAY_MS;
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+        store
+            .save_machine(&Machine {
+                id: "m".into(),
+                identity_stable: true,
+                hostname: Some("pc".into()),
+                hardware: Default::default(),
+            })
+            .unwrap();
+        let key = format!("npm:{NPM_CMD}:eslint");
+        let mut eslint = component(&key, "2.0.0", Some(NPM_CMD));
+        eslint.ecosystem = Some("npm".into());
+        eslint.package_id = Some("eslint".into());
+        store
+            .save_scan(&ScanReport {
+                environment: Environment::host("m"),
+                started_at_ms: 0,
+                duration_ms: 0,
+                os: None,
+                resources: Default::default(),
+                capabilities: Vec::new(),
+                components: vec![eslint],
+                findings: Vec::new(),
+            })
+            .unwrap();
+        let verified = history_row("a1", ActionState::Verified, &key, ("1.0.0", "2.0.0"));
+        store.record_action(&verified).unwrap();
+        let updates = Updates {
+            environments: vec![(HOST.into(), 0)],
+            items: Vec::new(),
+            not_asked: Vec::new(),
+            evidence: HashMap::new(),
+        };
+        let level2 = rules(vec![Rule {
+            level: Some(2),
+            ..Rule::default()
+        }]);
+        let release = |v: &str, withdrawn: Option<&str>| Release {
+            version: v.into(),
+            published_ms: None,
+            withdrawn: withdrawn.map(Into::into),
+        };
+        let mut status = |retrieved_at_ms: i64, releases: Vec<Release>| {
+            store
+                .save_evidence(&[Evidence {
+                    id: 0,
+                    source: "npm".into(),
+                    kind: EvidenceKind::ObservedFact,
+                    url: package_url(Source::Npm, "eslint").unwrap(),
+                    subject: Subject::new("npm", "eslint", ""),
+                    facts: Facts::Releases(Releases {
+                        latest: Some("2.0.0".into()),
+                        releases,
+                        repository: None,
+                    }),
+                    text: None,
+                    http_status: 200,
+                    content_sha256: String::new(),
+                    etag: None,
+                    last_modified: None,
+                    retrieved_at_ms,
+                    expires_at_ms: NOW + DAY_MS,
+                }])
+                .unwrap();
+            let plan = plan(&store, &updates, &level2, &windows(), NOW).unwrap();
+            plan.reinstalls[0].status
+        };
+        let both = || vec![release("2.0.0", None), release("1.0.0", None)];
+        assert_eq!(
+            status(NOW - DAY_MS + 1, both()),
+            Status::PreparedForApproval
+        );
+        assert_eq!(
+            status(NOW - DAY_MS, both()),
+            Status::Recommended,
+            "24 hours old"
+        );
+        assert_eq!(status(NOW - 2 * DAY_MS, both()), Status::Recommended);
+        let withdrawn = vec![release("2.0.0", None), release("1.0.0", Some("deprecated"))];
+        assert_eq!(status(NOW, withdrawn), Status::Recommended, "withdrawn");
+        let newer_only = vec![release("2.0.0", None)];
+        assert_eq!(
+            status(NOW, newer_only),
+            Status::Recommended,
+            "1.0.0 not listed"
+        );
+    }
 }

@@ -333,34 +333,43 @@ Discovery stays read-only: the runner that changes things lives in steward-app a
 discovery's `Exec`, so every path is tested with fakes. `apply::choose` finds the id among the
 plan's actions and reinstalls and accepts only one prepared for approval; `answers_fresh`
 refuses an action whose judged item's `answered_ms` is missing or older than 24 hours. The CLI
-shows the disclosure, asks (or takes `--yes`), then `apply::run` picks the runners and calls
-`apply::execute`, the core, generic over a listing `Exec` and an action `Exec`, with a clock
-and a `Cancel`. `Spec` is what both kinds of action share (environment, key, manager, program,
+shows the disclosure, asks (or takes `--yes`), makes the plan again and requires the same
+`Spec` from `apply::resolve` (`apply::unchanged`), then `apply::run` picks the runners and
+calls `apply::execute`, the core, generic over a listing `Exec` and an `ActionRunner` (an
+`Exec` that can also say whether it would refuse a command), with a clock and a `Cancel`. `Spec` is what both kinds of action share (environment, key, manager, program,
 package, installed, target, argv, unix, own-dir-first, timeout). Steps, each recorded with the
 action's full identity:
 
-1. Lock: `actions.lock` in `data_dir()` (machine-wide, never beside `--db`), taken with
-   `File::try_lock`; busy is "another steward action is running" and records nothing. The OS
-   releases it when steward ends, also in a crash.
+1. Lock: `actions.lock` in `data_dir()` (never beside `--db`), taken with `File::try_lock`;
+   busy is "another steward action is running" and records nothing. The OS releases it when
+   steward ends, also in a crash. It covers one data directory: a steward on Windows and one
+   inside a WSL distro each have their own.
 2. Recovery: every action whose newest row is `approved` or `started` gets `interrupted`
    ("steward stopped before the command started; nothing ran", or "... while the command ran;
    state unknown"). Never retried.
 3. Crash wait: while an action whose newest row is `interrupted` has its `started` time plus
    its manager's timeout plus 90 s in the future, nothing else starts and nothing is recorded.
+   It reads the history of the database in use only: another `--db` does not wait.
 4. `approved`, with "approved on the terminal" or "approved with --yes" (a reinstall adds the
    original action's id).
 5. Preconditions, each failure `refused` without running anything: for a distro reached
-   through `wsl.exe`, the host's `wsl.exe --list --verbose` lists it as `Running` and
-   `[ -x /usr/bin/timeout ]` succeeds in it; then `langpkg::list` (the scan's own command,
-   own-dir-first script and parser) shows the key at exactly `installed`. A Ctrl+C before the
-   start records `cancelled`.
+   through `wsl.exe`, the host's `wsl.exe --list --verbose` lists it as `Running`; for a
+   command under `timeout` (a distro, Linux), `[ -x /usr/bin/timeout ]` succeeds; for a unix
+   command (Linux, macOS, a distro), `/usr/bin/id -u` is not `0`; `langpkg::list` (the scan's
+   own command, own-dir-first script and parser) shows the key at exactly `installed`; and the
+   runner's own rules (`ActionRunner::check`: an absolute program, the `/usr/bin/env` tail's
+   and the distro name's checks) accept the command. A Ctrl+C before the start records
+   `cancelled`. The probes go through the listing runner; locally it starts each in its own
+   process group (`HostExec::in_own_group`), so the terminal's Ctrl+C does not reach them.
 6. `started`, then the command. A spawn failure is `failed` ("could not start: ..."), a timeout
    `interrupted` ("timed out after N s; state unknown"), a non-zero exit `failed` with
    `CommandOutput::failure()` (exit code and the first output line, at most 120 characters),
    and exit 0 is `verified` only when the listing shows the key at `target`.
 7. After any run that started, `steward_app::rescan` scans only that environment (`scan_host`
-   for the local one; for a distro, `scan_wsl_distro` with its stored machine id) and diffs it
-   like a scan. A failing scan is reported, not recorded.
+   for the local one, its probes in their own process group; for a distro, `scan_wsl_distro`
+   with its stored machine id) and diffs it like a scan. A distro is scanned only when the
+   host's list, read again right then, says it is `Running` (`running_distro`); otherwise
+   nothing is saved and the reason is shown. A failing scan is reported, not recorded.
 
 Runners (`ActionExec`), all with stdin null, both pipes read line by line (each line cleaned,
 echoed by the CLI to stderr, the first 1 MiB of each pipe kept), and the manager's timeout:
@@ -369,7 +378,7 @@ echoed by the CLI to stderr, the first 1 MiB of each pipe kept), and the manager
 |---|---|---|
 | Windows host | the program by absolute path, argv, `ACTION_ENV`, the empty probe directory, `CREATE_NO_WINDOW` | steward's timer: `taskkill.exe /T /F /PID` by absolute path, then wait |
 | WSL distro from Windows | `wsl.exe -d <distro> --cd / --exec /usr/bin/env ACTION_ENV... /usr/bin/timeout --kill-after=30s <N>s [/bin/sh -c OWN_DIR_FIRST sh <dir>] <program> <args>` (own-dir-first only for npm), `WSL_UTF8=1`, `CREATE_NO_WINDOW` | `timeout` inside the distro (exit 124 or 137 after at least N counts as a timeout); steward's timer at N + 60 s kills `wsl.exe` |
-| Linux, macOS, or the distro steward runs in | the same `/usr/bin/env ...` tail, in `/`, in its own process group | `timeout` where `/usr/bin/timeout` exists (Linux), steward's timer at N + 60 s; without it (macOS) steward's timer at N; the timer kills the process group |
+| Linux, macOS, or the distro steward runs in | the same `/usr/bin/env ...` tail, in `/`, in its own process group | on Linux `timeout` (refused without `/usr/bin/timeout`), steward's timer at N + 60 s; on macOS, which has none, steward's timer at N; the timer kills the process group |
 
 `ACTION_ENV` is discovery's `GUARD_ENV` without `npm_config_offline` and `UV_OFFLINE` (the
 command installs from the registry), plus `UV_PYTHON_DOWNLOADS=never`; a test pins that

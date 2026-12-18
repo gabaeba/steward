@@ -598,6 +598,12 @@ fn apply_runs_nothing_without_a_yes() {
     let id = reinstall["id"].as_str().unwrap();
     assert_eq!(reinstall["of"], "0123456789ab");
     assert_eq!(reinstall["status"], "recommended");
+    let (ok, text, _) = steward(&db, &["plan", id]);
+    assert!(
+        ok && text.contains("steward does not run it as things stand")
+            && !text.contains("steward runs it after your yes"),
+        "worded by its status: {text}"
+    );
     let (ok, _, stderr) = steward(&db, &["apply", id]);
     assert!(
         !ok && stderr.contains(&format!(
@@ -620,7 +626,9 @@ fn apply_runs_nothing_without_a_yes() {
         "{stderr}"
     );
     assert!(
-        stdout.contains(&format!("Reinstall {id}:")) && stdout.contains("Audit history:"),
+        stdout.contains(&format!("Reinstall {id}:"))
+            && stdout.contains("steward runs it after your yes")
+            && stdout.contains("Audit history:"),
         "the disclosure comes first: {stdout}"
     );
     let (ok, stdout, stderr) = steward(&db, &["apply", id, "--json"]);

@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use steward_app::actions::{self, Here};
-use steward_app::apply::{self, Cancel, Chosen, Spec};
+use steward_app::apply::{self, Cancel, Chosen};
 use steward_app::check::CheckOptions;
 use steward_app::policy::{self, Policy};
 use steward_app::settings::{self, Settings};
@@ -617,24 +617,22 @@ fn apply(
     yes: bool,
     json: bool,
 ) -> Result<()> {
-    let settings = Settings::load(config)?;
-    let policy = Policy::load(&policy::path(config))?;
     let mut store = open_existing(db)?;
-    let now = now_ms();
-    let u = judged(&store, envs.clone(), &settings, now)?;
     let here = Here::current();
-    let plan = actions::plan(&store, &u, &policy, &here, now)?;
-    let (spec, disclosure, reinstall_of) = match apply::choose(&plan, id)? {
-        Chosen::Action(a) => {
-            apply::answers_fresh(&u, a, now)?;
-            let spec = Spec::of_action(a).context("the action has no command")?;
-            (spec, output::action_text(a), None)
-        }
-        Chosen::Reinstall(r) => (
-            Spec::of_reinstall(r),
-            output::reinstall_text(r),
-            Some(r.of.clone()),
-        ),
+    // The plan as it stands at `now`, from the settings and policies as they are then.
+    let planned = |store: &Store, now: i64| -> Result<(actions::Plan, Updates, Settings)> {
+        let settings = Settings::load(config)?;
+        let policy = Policy::load(&policy::path(config))?;
+        let u = judged(store, envs.clone(), &settings, now)?;
+        let plan = actions::plan(store, &u, &policy, &here, now)?;
+        Ok((plan, u, settings))
+    };
+    let now = now_ms();
+    let (plan, u, settings) = planned(&store, now)?;
+    let spec = apply::resolve(&plan, &u, id, now)?;
+    let (disclosure, reinstall_of) = match apply::choose(&plan, id)? {
+        Chosen::Action(a) => (output::action_text(a), None),
+        Chosen::Reinstall(r) => (output::reinstall_text(r), Some(r.of.clone())),
     };
     // Shown before anything runs; standard output stays clean for --json.
     if json {
@@ -658,6 +656,10 @@ fn apply(
             "approved on the terminal"
         }
     };
+    // A question can stay open for days: the plan made again now must still run the same.
+    let now = now_ms();
+    let again = planned(&store, now).and_then(|(plan, u, _)| apply::resolve(&plan, &u, id, now));
+    apply::unchanged(&spec, again)?;
     let approval = match &reinstall_of {
         Some(of) => format!("{how}; reinstall of action {of}"),
         None => how.to_string(),
@@ -675,17 +677,22 @@ fn apply(
         let ends_ms = 1000 * i64::try_from(spec.timeout_secs + 60).unwrap_or(i64::MAX / 2000);
         rt.spawn(async move {
             while interrupts.recv().await.is_some() {
-                match cancel.request() {
-                    None => eprintln!("Cancelling: the command has not started and will not."),
-                    Some(started) => eprintln!(
+                // A closed stderr must not end steward while the command runs.
+                let mut err = std::io::stderr().lock();
+                let _ = match cancel.request() {
+                    None => writeln!(err, "Cancelling: the command has not started and will not."),
+                    Some(started) => writeln!(
+                        err,
                         "The command cannot be stopped now; its timeout ends it by {} at the latest.",
                         format_utc(started + ends_ms)
                     ),
-                }
+                };
             }
         });
     }
-    let echo: fn(&str) = |line| eprintln!("    {line}");
+    let echo: fn(&str) = |line| {
+        let _ = writeln!(std::io::stderr().lock(), "    {line}");
+    };
     let outcome = rt.block_on(apply::run(
         &store,
         db,
@@ -701,7 +708,7 @@ fn apply(
             &mut store,
             db,
             &spec.environment,
-            outcome.distro.as_ref(),
+            here.is_local(&spec.environment),
             retention,
         ))
         .map_err(|e| format!("{e:#}"))
@@ -709,8 +716,7 @@ fn apply(
     // A verified action may be undone by a reinstall of its own.
     let reinstall =
         if outcome.state == ActionState::Verified && scan.as_ref().is_some_and(Result::is_ok) {
-            let u = judged(&store, envs, &settings, now_ms())?;
-            let plan = actions::plan(&store, &u, &policy, &here, now_ms())?;
+            let (plan, _, _) = planned(&store, now_ms())?;
             plan.reinstalls.into_iter().find(|r| r.of == spec.id)
         } else {
             None

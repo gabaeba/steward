@@ -982,8 +982,8 @@ Decided on 2026-12-18, before pass 2:
   stays pure.
 - In a distro, and on Linux, the command runs under `/usr/bin/timeout --kill-after=30s <N>s`;
   steward's own timer at N + 60 s is the backstop (it kills `wsl.exe`, or the command's process
-  group). A distro without `/usr/bin/timeout` is refused. macOS has no `timeout`: there
-  steward's own timer at N kills the process group. On the Windows host a timeout kills the
+  group). A distro or a Linux host without `/usr/bin/timeout` is refused. macOS has no
+  `timeout`: there steward's own timer at N kills the process group. On the Windows host a timeout kills the
   whole process tree with `%SystemRoot%\System32\taskkill.exe /T /F /PID <pid>` (npm.cmd runs
   cmd.exe, which runs node; killing cmd.exe alone leaves node running).
 - The command runs off steward's console (`CREATE_NO_WINDOW`, or its own process group), so
@@ -991,12 +991,14 @@ Decided on 2026-12-18, before pass 2:
   `cancelled`); once started, steward ignores it and says that the action cannot be stopped
   and when its timeout ends it.
 - The lock file (`actions.lock` in steward's data directory, never beside `--db`) covers
-  actions only; scans and checks keep working. `steward apply` needs the answers behind the
+  actions only, one at a time per data directory; scans and checks keep working. A steward on
+  Windows and one inside a WSL distro have separate data directories and do not share it. `steward apply` needs the answers behind the
   action from the last 24 hours (`steward plan` keeps using 7 days).
 - No action starts while an action whose newest row is `interrupted` may still run: until its
   `started` time plus its manager's timeout plus 90 s. This covers a steward killed during the
   command, which kept running with the lock free, and `timeout`'s 30 s after its TERM. The
-  refusal records nothing.
+  refusal records nothing. It reads the history of the database in use only, so a steward
+  started with another `--db` does not wait.
 - States: `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`.
   Every approval ends with one of the last five, or stays open until recovery marks it
   `interrupted`. An insert onto an existing id is refused too, since `INSERT OR REPLACE`

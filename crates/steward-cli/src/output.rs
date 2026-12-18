@@ -1412,8 +1412,12 @@ pub fn reinstall_text(r: &Reinstall) -> String {
         ),
         where_line(&r.environment, &r.machine),
         format!(
-            "  Manager: {}, with user rights; steward runs it after your yes",
-            r.manager.id()
+            "  Manager: {}, with user rights; {}",
+            r.manager.id(),
+            match r.status {
+                Status::PreparedForApproval => "steward runs it after your yes",
+                _ => "steward does not run it as things stand (see its status)",
+            }
         ),
         format!("  Command, {}:", r.command.run_in),
         format!("    {}", r.command.line),
@@ -1513,7 +1517,7 @@ pub fn print_applied(
             }
             None => println!("{}: first scan, nothing to compare", spec.environment),
         },
-        Some(Err(e)) => println!("The scan after the action failed: {e}"),
+        Some(Err(e)) => println!("{}: {e}", spec.environment),
         None => {}
     }
     if let Some(r) = reinstall {

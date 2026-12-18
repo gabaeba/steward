@@ -149,31 +149,51 @@ pub async fn scan(db: &Path, opts: &ScanOptions) -> Result<ScanResult> {
 }
 
 /// Scans the one environment an action changed, saves the scan and diffs it with the previous
-/// one: the environment steward runs in (`distro` is `None`), or the WSL distro `selector` names,
-/// as listed before the action ran. Must run on a multi-thread tokio runtime.
+/// one: the environment steward runs in (`local`), or the WSL distro `selector` names, only when
+/// the host's list read right now says it is running. Its probes run off the terminal's Ctrl+C.
+/// Must run on a multi-thread tokio runtime.
 pub async fn rescan(
     store: &mut Store,
     db: &Path,
     selector: &str,
-    distro: Option<&WslDistro>,
+    local: bool,
     retention: usize,
 ) -> Result<ScanOutcome> {
     store.set_retention(retention);
     let cwd = probe_dir(db)?;
-    let Some(d) = distro else {
-        let host = scan_host(&HostExec::new(cwd)).await;
-        store.save_machine(&host.machine)?;
-        for d in host.wsl_distros.iter().flatten() {
-            store.save_environment(&wsl::environment(&host.machine.id, d))?;
-        }
-        return record(store, host.report);
+    if !local {
+        let name = selector.strip_prefix("wsl:").unwrap_or(selector);
+        let listed = apply::wsl_distros(cwd.clone()).await;
+        let d = running_distro(name, listed).map_err(anyhow::Error::msg)?;
+        let known = store
+            .find_environment(selector)?
+            .with_context(|| format!("unknown environment {selector:?}"))?;
+        let env = wsl::environment(&known.machine_id, &d);
+        let report = scan_wsl_distro(&WslExec::new(&d.name, cwd), env, d.vhdx_bytes).await;
+        return record(store, report);
+    }
+    let host = scan_host(&HostExec::new(cwd).in_own_group()).await;
+    store.save_machine(&host.machine)?;
+    for d in host.wsl_distros.iter().flatten() {
+        store.save_environment(&wsl::environment(&host.machine.id, d))?;
+    }
+    record(store, host.report)
+}
+
+/// The distro to scan after an action, from the host's list read just before: only a running
+/// one, since the scan's `wsl.exe` probes would start a stopped distro.
+pub fn running_distro(name: &str, listed: Option<Vec<WslDistro>>) -> Result<WslDistro, String> {
+    let Some(list) = listed else {
+        return Err("not scanned: the list of WSL distros could not be read".into());
     };
-    let known = store
-        .find_environment(selector)?
-        .with_context(|| format!("unknown environment {selector:?}"))?;
-    let env = wsl::environment(&known.machine_id, d);
-    let report = scan_wsl_distro(&WslExec::new(&d.name, cwd), env, d.vhdx_bytes).await;
-    record(store, report)
+    match list.into_iter().find(|d| d.name.eq_ignore_ascii_case(name)) {
+        Some(d) if d.running() => Ok(d),
+        Some(d) => Err(format!(
+            "not scanned: {} is {}; steward never starts a distro",
+            d.name, d.state
+        )),
+        None => Err(format!("not scanned: WSL lists no distro {name}")),
+    }
 }
 
 fn record(store: &mut Store, report: ScanReport) -> Result<ScanOutcome> {
@@ -622,6 +642,31 @@ mod tests {
         assert_eq!(
             host["expected_findings"],
             json!([{ "finding_id": "path.missing_entries", "items": ["x"] }])
+        );
+    }
+
+    /// After an action the distro is scanned only when the list read just then says it runs:
+    /// a distro terminated meanwhile is never started again by the scan's probes.
+    #[test]
+    fn only_a_distro_running_now_is_scanned_after_an_action() {
+        let d = |name: &str, state: &str| WslDistro {
+            name: name.into(),
+            state: state.into(),
+            ..WslDistro::default()
+        };
+        let listed = || Some(vec![d("Ubuntu-26.04", "Stopped"), d("Debian", "Running")]);
+        assert_eq!(running_distro("debian", listed()).unwrap().name, "Debian");
+        assert_eq!(
+            running_distro("Ubuntu-26.04", listed()).unwrap_err(),
+            "not scanned: Ubuntu-26.04 is Stopped; steward never starts a distro"
+        );
+        assert_eq!(
+            running_distro("Arch", listed()).unwrap_err(),
+            "not scanned: WSL lists no distro Arch"
+        );
+        assert_eq!(
+            running_distro("Debian", None).unwrap_err(),
+            "not scanned: the list of WSL distros could not be read"
         );
     }
 

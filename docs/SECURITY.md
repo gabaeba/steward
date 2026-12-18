@@ -61,7 +61,7 @@ nothing it does not have to, and keep what it learns local.
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
 | Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. Besides a newer steward, signed with its key, steward installs only the exact version an action names, after a Level 2 policy and your yes for that action, on answers from the last 24 hours; a changed or unsigned steward file is refused before it is written ("Updates"). Installing a package runs its code, as the disclosure says. | Never auto-update without policy approval. |
-| Running an action twice, or two at once | One machine-wide lock (`actions.lock` in the data directory) for actions; recovery marks what a stopped steward left open as interrupted and never retries it; no action starts while an interrupted command may still run (its start, its timeout and 90 s). | |
+| Running an action twice, or two at once | One lock per data directory (`actions.lock`) for actions; recovery marks what a stopped steward left open as interrupted and never retries it; no action starts while an interrupted command may still run (its start, its timeout and 90 s). | |
 | A history rewritten to hide an action | Triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id; nothing prunes it. Anyone who can write the file can still delete it, as with the database itself. | |
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
@@ -116,7 +116,9 @@ yourself has those effects, whatever steward checked.
 
 - Approval: `steward apply <id>` runs only an action or a reinstall the plan prepared for
   approval, and only after the disclosure was shown and the user said yes on the terminal or
-  passed `--yes`; `--json` and a missing terminal never ask. A reinstall is a new action with
+  passed `--yes`; `--json` and a missing terminal never ask. After the yes the plan is made
+  again, with the settings and policies as they are then: unless it still prepares the same
+  command on fresh answers, nothing runs. A reinstall is a new action with
   its own id and its own yes, never the original's. The answers behind an action must be from
   the last 24 hours; a reinstall needs the registry's answer from the last 24 hours to list the
   old version and not withdraw it.
@@ -124,20 +126,26 @@ yourself has those effects, whatever steward checked.
   host, or the distro when steward runs inside WSL) and, from Windows, in a running WSL distro
   through `wsl.exe`. Anything else stays for the user to run. steward never starts a distro for
   an action: the host's `wsl.exe --list --verbose`, which starts none, must list it as
-  `Running` right before the command.
+  `Running` right before the command, and again right before the scan after it (a distro
+  stopped meanwhile is not scanned). A unix command (Linux, macOS, a distro) must not run as
+  root: `/usr/bin/id -u` answering `0`, or failing, refuses it.
 - Runner: the manager install the scan listed, by absolute path, argv only, stdin closed,
   `ACTION_ENV` (the probe guards without `npm_config_offline` and `UV_OFFLINE`, plus
   `UV_PYTHON_DOWNLOADS=never` so uv cannot fetch a Python the disclosure does not name), off
   steward's console (`CREATE_NO_WINDOW`, or its own process group on unix) so Ctrl+C reaches
   only steward. On the Windows host it runs in the empty probe directory, and a timeout kills
   the whole process tree with `%SystemRoot%\System32\taskkill.exe /T /F /PID`. In a distro and
-  on Linux it runs under `/usr/bin/timeout --kill-after=30s <N>s` (a distro without it is
-  refused), with steward's own timer at N + 60 s as a backstop; on macOS, which has no
-  `timeout`, steward's timer at N kills the process group.
-- Lock and recovery: one action at a time per machine, through `actions.lock` in the data
-  directory (never beside `--db`); scans and checks do not take it. An action left `approved`
-  or `started` by a stopped steward becomes `interrupted` and is never retried, and no other
-  action starts until the interrupted command's start, its timeout and 90 s have passed.
+  on Linux it runs under `/usr/bin/timeout --kill-after=30s <N>s` (refused without it), with
+  steward's own timer at N + 60 s as a backstop; on macOS, which has no `timeout`, steward's
+  timer at N kills the process group. The runner's rules (an absolute program, no `=`, a valid
+  distro name) are checked before `started` is recorded. steward's own probes for the action
+  and its scan after run in their own process group on unix, so the terminal's Ctrl+C cannot
+  end them halfway; output written to a closed terminal is dropped, never a reason to stop.
+- Lock and recovery: one action at a time per steward data directory, through `actions.lock`
+  there (never beside `--db`); scans and checks do not take it. An action left `approved` or
+  `started` by a stopped steward becomes `interrupted` and is never retried, and no other
+  action recorded in the same database starts until the interrupted command's start, its
+  timeout and 90 s have passed.
 - Ctrl+C cancels until the command starts (`cancelled`); after that steward says the command
   cannot be stopped and when its timeout ends it.
 - Verification: `verified` only when the command exited 0 and the manager's listing (the
@@ -500,6 +508,10 @@ and cannot change a classification or start an action.
   `interrupted`, and no action starts until its timeout and 90 s have passed.
 - A steward on Windows and a steward inside a WSL distro do not share a lock: each has its own
   data directory, so both could run an action in that distro at once.
+- The wait for an interrupted command reads only the history of the database in use: a steward
+  started with another `--db` does not wait for it.
+- The Windows host's command runs with the rights of the console steward runs in: in an
+  elevated console it has administrator rights. steward checks the user only on unix.
 - On macOS no `timeout` wraps the command; only steward's own timer stops it, and only while
   steward runs.
 - `snap --version` and `snap list` talk to snapd, which may be

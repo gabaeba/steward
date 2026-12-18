@@ -48,6 +48,8 @@ pub const ACTION_ENV: &[(&str, &str)] = &[
 
 /// coreutils' `timeout`, which stops a command inside a distro or on Linux.
 pub const TIMEOUT: &str = "/usr/bin/timeout";
+/// Prints the user id a command runs as.
+pub const ID: &str = "/usr/bin/id";
 /// Exits 0 when [`TIMEOUT`] can be run.
 pub const HAS_TIMEOUT_SCRIPT: &str = "[ -x /usr/bin/timeout ]";
 /// How long `timeout` waits after its TERM before it kills.
@@ -99,13 +101,12 @@ impl ActionExec {
         }
     }
 
-    /// On a unix host or inside the distro steward runs in, in `/`. Wrapped in [`TIMEOUT`] where
-    /// it exists (Linux); without it (macOS) only steward's own timer stops the command.
-    pub fn local(secs: u64, own_dir_first: bool, echo: Option<fn(&str)>) -> Self {
+    /// On a unix host or inside the distro steward runs in, in `/`. `wrap`: under [`TIMEOUT`]
+    /// (Linux, where steward checked that it exists); without it (macOS) only steward's own timer
+    /// stops the command.
+    pub fn local(secs: u64, own_dir_first: bool, wrap: bool, echo: Option<fn(&str)>) -> Self {
         Self {
-            place: Place::Local {
-                wrap: Path::new(TIMEOUT).is_file(),
-            },
+            place: Place::Local { wrap },
             secs,
             own_dir_first,
             echo,
@@ -138,11 +139,6 @@ impl ActionExec {
         program: &str,
         args: &[&str],
     ) -> Result<CommandOutput, ExecError> {
-        if !Path::new(program).is_absolute() {
-            return Err(ExecError::Rejected(format!(
-                "not an absolute path: {program}"
-            )));
-        }
         let mut cmd = Command::new(program);
         cmd.args(args)
             .current_dir(cwd)
@@ -193,7 +189,7 @@ impl ActionExec {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let limit = Duration::from_secs(self.secs + if inner { BACKSTOP_SECS } else { 0 });
+        let limit = timer(self.secs, inner);
         let started = Instant::now();
         let mut child = cmd.spawn().map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => ExecError::NotFound,
@@ -222,7 +218,7 @@ impl ActionExec {
                 return Err(ExecError::Timeout(limit));
             }
         };
-        if inner && inner_timeout(status.code(), started.elapsed(), self.secs) {
+        if inner_timeout(inner, status.code(), started.elapsed(), self.secs) {
             return Err(ExecError::Timeout(Duration::from_secs(self.secs)));
         }
         Ok(CommandOutput {
@@ -233,8 +229,34 @@ impl ActionExec {
     }
 }
 
+/// A runner of maintenance commands: it says, before anything is recorded as started, whether it
+/// would refuse a command.
+pub trait ActionRunner: Exec {
+    fn check(&self, program: &str, args: &[&str]) -> Result<(), ExecError>;
+}
+
+impl ActionRunner for ActionExec {
+    /// The rules `run` applies: an absolute program on the host; the `/usr/bin/env` tail's and
+    /// the distro name's checks elsewhere.
+    fn check(&self, program: &str, args: &[&str]) -> Result<(), ExecError> {
+        match &self.place {
+            Place::Host { .. } if Path::new(program).is_absolute() => Ok(()),
+            Place::Host { .. } => Err(ExecError::Rejected(format!(
+                "not an absolute path: {program}"
+            ))),
+            Place::Local { wrap } => {
+                tail(wrap.then_some(self.secs), self.own_dir_first, program, args).map(drop)
+            }
+            Place::Wsl { distro, .. } => {
+                wsl_argv(distro, self.secs, self.own_dir_first, program, args).map(drop)
+            }
+        }
+    }
+}
+
 impl Exec for ActionExec {
     async fn run(&self, program: &str, args: &[&str]) -> Result<CommandOutput, ExecError> {
+        self.check(program, args)?;
         match &self.place {
             Place::Host { cwd } => self.host_run(cwd, program, args).await,
             Place::Local { wrap } => self.local_run(*wrap, program, args).await,
@@ -337,10 +359,16 @@ async fn pump(
     }
 }
 
-/// `timeout` exits 124 when its TERM ended the command, and 137 when it had to kill it. Another
-/// command can exit so too, so only after the whole time counts.
-pub fn inner_timeout(code: Option<i32>, elapsed: Duration, secs: u64) -> bool {
-    matches!(code, Some(124 | 137)) && elapsed >= Duration::from_secs(secs)
+/// `inner`: `timeout` wraps the command. It exits 124 when its TERM ended the command, and 137
+/// when it had to kill it. Another command can exit so too, so only after the whole time counts.
+pub fn inner_timeout(inner: bool, code: Option<i32>, elapsed: Duration, secs: u64) -> bool {
+    inner && matches!(code, Some(124 | 137)) && elapsed >= Duration::from_secs(secs)
+}
+
+/// How long steward waits before it stops a command itself: with `timeout` (`inner`) as a
+/// backstop [`BACKSTOP_SECS`] after it, without it at the manager's timeout.
+fn timer(secs: u64, inner: bool) -> Duration {
+    Duration::from_secs(secs + if inner { BACKSTOP_SECS } else { 0 })
 }
 
 /// `/usr/bin/env ACTION_ENV... [timeout --kill-after=30s <N>s] [sh -c OWN_DIR_FIRST sh <dir>]
@@ -572,6 +600,28 @@ pub fn answers_fresh(updates: &Updates, a: &Action, now_ms: i64) -> Result<()> {
     fresh(answered, &a.environment, now_ms)
 }
 
+/// What `steward apply` runs for `id`: an action prepared for approval on answers from the last
+/// 24 hours, or a prepared reinstall.
+pub fn resolve(plan: &Plan, updates: &Updates, id: &str, now_ms: i64) -> Result<Spec> {
+    match choose(plan, id)? {
+        Chosen::Action(a) => {
+            answers_fresh(updates, a, now_ms)?;
+            Spec::of_action(a).context("the action has no command")
+        }
+        Chosen::Reinstall(r) => Ok(Spec::of_reinstall(r)),
+    }
+}
+
+/// After the yes: `again`, resolved from a plan made anew, must be exactly what was shown.
+pub fn unchanged(asked: &Spec, again: Result<Spec>) -> Result<()> {
+    let changed = "the plan changed while you were asked; nothing was run";
+    match again {
+        Ok(spec) if spec == *asked => Ok(()),
+        Ok(_) => bail!("{changed}"),
+        Err(e) => bail!("{changed}: {e:#}"),
+    }
+}
+
 fn fresh(answered: Option<i64>, environment: &str, now_ms: i64) -> Result<()> {
     let check = format!("run `steward check --env {environment}` first");
     match answered {
@@ -584,8 +634,8 @@ fn fresh(answered: Option<i64>, environment: &str, now_ms: i64) -> Result<()> {
     }
 }
 
-/// Takes the machine-wide action lock, held until the file is dropped; the OS releases it when
-/// steward ends, also in a crash. Busy: another steward action is running.
+/// Takes the action lock of a data directory, held until the file is dropped; the OS releases it
+/// when steward ends, also in a crash. Busy: another steward action is running.
 pub fn lock(path: &Path) -> Result<File> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         steward_store::create_private_dir(dir)
@@ -617,6 +667,8 @@ pub struct Runners<'a, L, A> {
     /// Milliseconds since 1970.
     pub clock: &'a (dyn Fn() -> i64 + Sync),
     pub cancel: &'a Cancel,
+    /// The command runs under [`TIMEOUT`] (a WSL distro, Linux), which must exist.
+    pub wrapped: bool,
 }
 
 /// How an action ended.
@@ -628,14 +680,12 @@ pub struct Outcome {
     pub detail: Option<String>,
     /// The command started, so the environment may have changed.
     pub ran: bool,
-    /// For a WSL action from the host: the distro as listed before the command ran.
-    pub distro: Option<WslDistro>,
 }
 
 /// Runs one approved action and records every step (ADR-029 items 6 to 9). `distros` reads the
 /// host's list of WSL distros for an action in a distro reached through `wsl.exe`, `None` for one
 /// in the environment steward runs in. Errors before the approval is recorded leave no row.
-pub async fn execute<L: Exec, A: Exec, F: Future<Output = Option<Vec<WslDistro>>>>(
+pub async fn execute<L: Exec, A: ActionRunner, F: Future<Output = Option<Vec<WslDistro>>>>(
     store: &Store,
     spec: &Spec,
     approval: &str,
@@ -656,7 +706,6 @@ pub async fn execute<L: Exec, A: Exec, F: Future<Output = Option<Vec<WslDistro>>
         duration_ms: None,
         detail: None,
         ran: false,
-        distro: None,
     };
     let end =
         |mut outcome: Outcome, state: ActionState, detail: Option<String>| -> Result<Outcome> {
@@ -695,14 +744,31 @@ pub async fn execute<L: Exec, A: Exec, F: Future<Output = Option<Vec<WslDistro>>
             );
             return end(outcome, ActionState::Refused, Some(why));
         }
-        outcome.distro = Some(d);
+    }
+    if r.wrapped {
         let why = match sh(r.listing, HAS_TIMEOUT_SCRIPT, &[]).await {
             Ok(o) if o.success() => None,
             Ok(o) if o.code == Some(1) => Some(format!(
-                "the distro has no {TIMEOUT}, which steward needs to stop the command in time"
+                "{} has no {TIMEOUT}, which steward needs to stop the command in time",
+                spec.environment
             )),
             Ok(o) => Some(format!("could not look for {TIMEOUT}: {}", o.failure())),
             Err(e) => Some(format!("could not look for {TIMEOUT}: {e}")),
+        };
+        if why.is_some() {
+            return end(outcome, ActionState::Refused, why);
+        }
+    }
+    // A unix command runs as the user steward runs as, or the distro's default user: never root.
+    if spec.unix {
+        let why = match r.listing.run(ID, &["-u"]).await {
+            Ok(o) if o.success() && o.stdout_text().trim() == "0" => Some(
+                "the command would run as root; steward runs actions only with user rights"
+                    .to_string(),
+            ),
+            Ok(o) if o.success() && o.stdout_text().trim().parse::<u32>().is_ok() => None,
+            Ok(o) => Some(format!("could not check the user: {}", o.failure())),
+            Err(e) => Some(format!("could not check the user: {e}")),
         };
         if why.is_some() {
             return end(outcome, ActionState::Refused, why);
@@ -727,13 +793,17 @@ pub async fn execute<L: Exec, A: Exec, F: Future<Output = Option<Vec<WslDistro>>
     if why.is_some() {
         return end(outcome, ActionState::Refused, why);
     }
+    let args: Vec<&str> = spec.argv.iter().skip(1).map(String::as_str).collect();
+    if let Err(e) = r.action.check(&spec.program, &args) {
+        let why = format!("steward will not run this command: {e}");
+        return end(outcome, ActionState::Refused, Some(why));
+    }
     if !r.cancel.start((r.clock)()) {
         return end(outcome, ActionState::Cancelled, Some(cancelled));
     }
     record(spec.event(ActionState::Started, (r.clock)()))?;
     outcome.ran = true;
 
-    let args: Vec<&str> = spec.argv.iter().skip(1).map(String::as_str).collect();
     let t0 = (r.clock)();
     let result = r.action.run(&spec.program, &args).await;
     outcome.duration_ms = Some((r.clock)() - t0);
@@ -834,7 +904,7 @@ fn wait_for_earlier(store: &Store, now_ms: i64) -> Result<()> {
 }
 
 /// The host's list of WSL distros (`wsl.exe --list --verbose`, which never starts one).
-async fn wsl_distros(cwd: PathBuf) -> Option<Vec<WslDistro>> {
+pub(crate) async fn wsl_distros(cwd: PathBuf) -> Option<Vec<WslDistro>> {
     #[cfg(windows)]
     {
         steward_discovery::windows::enumerate_wsl(&HostExec::new(cwd))
@@ -865,11 +935,14 @@ pub async fn run(
     let cwd = crate::probe_dir(db)?;
     let secs = spec.timeout_secs;
     if here.is_local(&spec.environment) {
-        let listing = HostExec::new(cwd.clone());
+        // Off the terminal's Ctrl+C, like the command itself.
+        let listing = HostExec::new(cwd.clone()).in_own_group();
+        // Linux has coreutils' timeout; macOS has none, and Windows stops the tree itself.
+        let wrapped = cfg!(unix) && !cfg!(target_os = "macos");
         let action = if cfg!(windows) {
             ActionExec::host(cwd, secs, echo)
         } else {
-            ActionExec::local(secs, spec.own_dir_first, echo)
+            ActionExec::local(secs, spec.own_dir_first, wrapped, echo)
         };
         let r = Runners {
             lock: &lock,
@@ -877,6 +950,7 @@ pub async fn run(
             action: &action,
             clock: &now_ms,
             cancel,
+            wrapped,
         };
         return execute(store, spec, approval, &r, None::<std::future::Ready<_>>).await;
     }
@@ -898,6 +972,7 @@ pub async fn run(
         action: &action,
         clock: &now_ms,
         cancel,
+        wrapped: true,
     };
     execute(store, spec, approval, &r, Some(wsl_distros(cwd))).await
 }
@@ -999,11 +1074,28 @@ mod tests {
     #[test]
     fn only_timeouts_exit_code_after_the_whole_time_is_a_timeout() {
         let n = Duration::from_secs(600);
-        assert!(inner_timeout(Some(124), n, 600));
-        assert!(inner_timeout(Some(137), n + Duration::from_secs(30), 600));
-        assert!(!inner_timeout(Some(124), n - Duration::from_millis(1), 600));
-        assert!(!inner_timeout(Some(1), n, 600));
-        assert!(!inner_timeout(None, n, 600));
+        assert!(inner_timeout(true, Some(124), n, 600));
+        assert!(inner_timeout(
+            true,
+            Some(137),
+            n + Duration::from_secs(30),
+            600
+        ));
+        assert!(!inner_timeout(
+            true,
+            Some(124),
+            n - Duration::from_millis(1),
+            600
+        ));
+        assert!(!inner_timeout(true, Some(1), n, 600));
+        assert!(!inner_timeout(true, None, n, 600));
+        assert!(
+            !inner_timeout(false, Some(124), n, 600),
+            "no wrapper, no timeout exit"
+        );
+        // steward's own timer waits 60 s longer than `timeout`, and is the only one without it.
+        assert_eq!(timer(600, true), Duration::from_secs(660));
+        assert_eq!(timer(600, false), Duration::from_secs(600));
     }
 
     static SHOWN: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -1035,7 +1127,7 @@ mod tests {
 
     #[cfg(unix)]
     fn real_runner() -> ActionExec {
-        ActionExec::local(1, false, None)
+        ActionExec::local(1, false, cfg!(not(target_os = "macos")), None)
     }
 
     #[tokio::test]
@@ -1061,12 +1153,48 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 
+    /// The command gets `ACTION_ENV`: a real `set` (cmd.exe) or `env` prints what it got.
+    #[tokio::test]
+    async fn the_command_runs_with_the_action_environment() {
+        #[cfg(windows)]
+        let (runner, program, args) = (
+            ActionExec::host(std::env::temp_dir(), 30, None),
+            wsl_exe().with_file_name("cmd.exe"),
+            vec!["/c", "set"],
+        );
+        #[cfg(unix)]
+        let (runner, program, args) = (
+            ActionExec::local(30, false, false, None),
+            PathBuf::from("/usr/bin/env"),
+            Vec::<&str>::new(),
+        );
+        let out = runner.run(program.to_str().unwrap(), &args).await.unwrap();
+        let text = out.stdout_text();
+        let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+        for (k, v) in ACTION_ENV {
+            assert!(lines.contains(&format!("{k}={v}").as_str()), "{k}: {text}");
+        }
+        assert!(
+            !lines
+                .iter()
+                .any(|l| l.starts_with("npm_config_offline=") || l.starts_with("UV_OFFLINE=")),
+            "{text}"
+        );
+    }
+
     type Answer = dyn Fn(&str, &[&str]) -> Result<CommandOutput, ExecError> + Send + Sync;
 
     /// Answers commands and records each one.
     struct Fake {
         answer: Box<Answer>,
         calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    /// Fakes check nothing; the real runner's rules are tested with `ActionExec`.
+    impl ActionRunner for Fake {
+        fn check(&self, _: &str, _: &[&str]) -> Result<(), ExecError> {
+            Ok(())
+        }
     }
 
     impl Fake {
@@ -1143,8 +1271,19 @@ mod tests {
     }
 
     /// A listing that shows `before` until the action ran and `after` from then on, the action
-    /// answering `result`, and whether the distro has `timeout`.
+    /// answering `result`, and whether the distro has `timeout`; the user is uid 1000.
     fn world(
+        before: Option<&'static str>,
+        after: Option<&'static str>,
+        result: Result<CommandOutput, ExecError>,
+        has_timeout: bool,
+    ) -> (Fake, Fake) {
+        world_as(exit(0, "1000\n", ""), before, after, result, has_timeout)
+    }
+
+    /// [`world`] with `id` as the answer of `/usr/bin/id -u`.
+    fn world_as(
+        id: Result<CommandOutput, ExecError>,
         before: Option<&'static str>,
         after: Option<&'static str>,
         result: Result<CommandOutput, ExecError>,
@@ -1165,6 +1304,7 @@ mod tests {
             ["-c", HAS_TIMEOUT_SCRIPT, "sh"] if program == "/bin/sh" => {
                 exit(if has_timeout { 0 } else { 1 }, "", "")
             }
+            ["-u"] if program == ID => id.clone(),
             _ => exit(2, "", "unexpected command"),
         });
         let action = Fake::new(move |_, _| {
@@ -1205,6 +1345,7 @@ mod tests {
         move || now.fetch_add(step, Ordering::SeqCst)
     }
 
+    /// Runs `spec` with fakes; a unix command runs under `timeout` (a distro, or Linux).
     async fn apply(
         s: &Setup,
         spec: &Spec,
@@ -1213,12 +1354,28 @@ mod tests {
         cancel: &Cancel,
         clock: &(dyn Fn() -> i64 + Sync),
     ) -> Result<Outcome> {
+        let wrapped = spec.unix;
+        apply_with(s, spec, listing, action, distros, cancel, clock, wrapped).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_with<A: ActionRunner>(
+        s: &Setup,
+        spec: &Spec,
+        listing: &Fake,
+        action: &A,
+        distros: Option<Option<Vec<WslDistro>>>,
+        cancel: &Cancel,
+        clock: &(dyn Fn() -> i64 + Sync),
+        wrapped: bool,
+    ) -> Result<Outcome> {
         let r = Runners {
             lock: &s.lock,
             listing,
             action,
             clock,
             cancel,
+            wrapped,
         };
         execute(
             &s.store,
@@ -1350,7 +1507,7 @@ mod tests {
                 world(Some("7.6.2"), None, ok(), false),
                 "wsl:Ubuntu-26.04",
                 Some(Some(vec![running("Ubuntu-26.04", "Running")])),
-                "the distro has no /usr/bin/timeout, which steward needs to stop the command in time"
+                "wsl:Ubuntu-26.04 has no /usr/bin/timeout, which steward needs to stop the command in time"
                     .to_string(),
             ),
         ];
@@ -1395,18 +1552,12 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(o.state, ActionState::Verified);
-        assert_eq!(
-            o.distro.unwrap().name,
-            "ubuntu-26.04",
-            "the distro to scan after"
-        );
         // The listing ran through the own-dir-first script, as the scan runs it.
-        assert!(
-            w.0.calls()
-                .iter()
-                .any(|c| c[1..3] == ["-c", OWN_DIR_FIRST_SCRIPT]
-                    && c.get(5).is_some_and(|p| p == NVM_NPM))
-        );
+        assert!(w.0.calls().iter().any(|c| {
+            c.get(1..3)
+                .is_some_and(|x| x == ["-c", OWN_DIR_FIRST_SCRIPT])
+                && c.get(5).is_some_and(|p| p == NVM_NPM)
+        }));
     }
 
     #[tokio::test]
@@ -1489,6 +1640,7 @@ mod tests {
             .unwrap();
         assert_eq!((o.state, o.ran), (ActionState::Cancelled, false));
         assert!(w.1.calls().is_empty());
+        assert!(w.0.calls().is_empty(), "nothing is listed after a cancel");
         let states: Vec<ActionState> = states(&s.store).into_iter().map(|x| x.1).collect();
         assert_eq!(states, [ActionState::Approved, ActionState::Cancelled]);
 
@@ -1497,6 +1649,29 @@ mod tests {
         assert!(started.start(42));
         assert_eq!(started.request(), Some(42));
         assert!(!Cancel::default().requested());
+        // A request before the start keeps the command from starting.
+        let first = Cancel::default();
+        assert_eq!(first.request(), None);
+        assert!(!first.start(42));
+    }
+
+    /// Ctrl+C between the checks and the start: the start gate still keeps the command from
+    /// running.
+    #[tokio::test]
+    async fn a_cancel_during_the_checks_still_stops_the_start() {
+        let s = setup();
+        let cancel = Arc::new(Cancel::default());
+        let pressed = cancel.clone();
+        let listing = Fake::new(move |_, _| {
+            pressed.request();
+            npm_ls(Some("7.6.2"))
+        });
+        let w = (listing, world(None, None, exit(0, "", ""), true).1);
+        let o = apply(&s, &spec("host"), &w, None, &cancel, &clock(1, 1))
+            .await
+            .unwrap();
+        assert_eq!((o.state, o.ran), (ActionState::Cancelled, false));
+        assert!(w.1.calls().is_empty(), "the command never ran");
     }
 
     fn row(id: &str, state: ActionState, at_ms: i64) -> ActionEvent {
@@ -1564,7 +1739,13 @@ mod tests {
         let run_at = |now: i64, history: &[(&str, ActionState)]| {
             let s = setup();
             for (id, state) in history {
-                s.store.record_action(&row(id, *state, 5_000)).unwrap();
+                // Started at 5 s; marked interrupted later, as after a timeout: the start counts.
+                let at = if *state == Interrupted {
+                    665_000
+                } else {
+                    5_000
+                };
+                s.store.record_action(&row(id, *state, at)).unwrap();
             }
             let w = world(Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), true);
             async move {
@@ -1706,6 +1887,20 @@ mod tests {
             (false, false, 600)
         );
         assert_eq!(spec.program, NPM_CMD);
+        // Only npm runs with its own directory first, and only on unix.
+        let nvm = super::tests::spec("wsl:Ubuntu-26.04");
+        assert_eq!((nvm.unix, nvm.own_dir_first), (true, true));
+        let pipx = Spec::new(
+            "x",
+            "pc",
+            "wsl:Ubuntu-26.04",
+            "pipx:black",
+            Manager::Pipx,
+            "black",
+            ("1.0.0", "1.1.0"),
+            vec!["/usr/bin/pipx".into(), "install".into()],
+        );
+        assert_eq!((pipx.unix, pipx.own_dir_first), (true, false));
     }
 
     #[test]
@@ -1726,6 +1921,246 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("steward check")
+        );
+    }
+
+    /// steward on Linux runs the action under `timeout` and refuses it without one; on macOS,
+    /// which has none, it does not ask.
+    #[tokio::test]
+    async fn a_wrapped_command_needs_timeout_and_only_then_is_asked() {
+        let linux = Spec {
+            environment: "host".into(),
+            ..spec("wsl:Ubuntu-26.04")
+        };
+        let s = setup();
+        let w = world(Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), false);
+        let cancel = Cancel::default();
+        let o = apply_with(&s, &linux, &w.0, &w.1, None, &cancel, &clock(1, 1), true)
+            .await
+            .unwrap();
+        assert_eq!(o.state, ActionState::Refused);
+        assert_eq!(
+            o.detail.as_deref(),
+            Some("host has no /usr/bin/timeout, which steward needs to stop the command in time")
+        );
+        assert!(w.1.calls().is_empty(), "the command never ran");
+
+        let s = setup();
+        let w = world(Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), false);
+        let o = apply_with(&s, &linux, &w.0, &w.1, None, &cancel, &clock(1, 1), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            o.state,
+            ActionState::Verified,
+            "macOS: no timeout to look for"
+        );
+        assert!(
+            w.0.calls()
+                .iter()
+                .all(|c| !c.contains(&HAS_TIMEOUT_SCRIPT.to_string()))
+        );
+    }
+
+    /// A unix command never runs as root: the user is checked first, through the listing runner.
+    #[tokio::test]
+    async fn a_command_that_would_run_as_root_is_refused() {
+        let cases = [
+            (
+                exit(0, "0\n", ""),
+                "the command would run as root; steward runs actions only with user rights",
+            ),
+            (
+                exit(1, "", "id: cannot find name for user ID"),
+                "could not check the user: exit 1: id: cannot find name for user ID",
+            ),
+            (
+                exit(0, "root\n", ""),
+                "could not check the user: exit 0: root",
+            ),
+            (
+                Err(ExecError::NotFound),
+                "could not check the user: program not found",
+            ),
+        ];
+        let distros = || Some(Some(vec![running("Ubuntu-26.04", "Running")]));
+        for (id, why) in cases {
+            let s = setup();
+            let w = world_as(id, Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), true);
+            let o = apply(
+                &s,
+                &spec("wsl:Ubuntu-26.04"),
+                &w,
+                distros(),
+                &Cancel::default(),
+                &clock(1, 1),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                (o.state, o.detail.as_deref()),
+                (ActionState::Refused, Some(why))
+            );
+            assert!(w.1.calls().is_empty(), "{why}: the command never ran");
+        }
+        // The Windows host has no such check.
+        let s = setup();
+        let w = world_as(
+            exit(0, "0\n", ""),
+            Some("7.6.2"),
+            Some("7.6.3"),
+            exit(0, "", ""),
+            true,
+        );
+        let o = apply(
+            &s,
+            &spec("host"),
+            &w,
+            None,
+            &Cancel::default(),
+            &clock(1, 1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.state, ActionState::Verified);
+        assert!(w.0.calls().iter().all(|c| c[0] != ID));
+    }
+
+    /// The runner's own rules are checked before `started`: a command it would refuse is refused,
+    /// with no start, no run and no scan after.
+    #[tokio::test]
+    async fn a_command_the_runner_refuses_never_starts() {
+        let s = setup();
+        let spec = spec("wsl:bad name");
+        let w = world(Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), true);
+        let runner = ActionExec::wsl("bad name", std::env::temp_dir(), 600, true, None);
+        let distros = Some(Some(vec![running("bad name", "Running")]));
+        let o = apply_with(
+            &s,
+            &spec,
+            &w.0,
+            &runner,
+            distros,
+            &Cancel::default(),
+            &clock(1, 1),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!((o.state, o.ran), (ActionState::Refused, false));
+        assert_eq!(
+            o.detail.as_deref(),
+            Some(
+                "steward will not run this command: refused to run: invalid distro name: bad name"
+            )
+        );
+        let states: Vec<ActionState> = states(&s.store).into_iter().map(|x| x.1).collect();
+        assert_eq!(states, [ActionState::Approved, ActionState::Refused]);
+        // The same rules as `run`: a relative program on the host, `=` in a unix program.
+        let host = ActionExec::host(std::env::temp_dir(), 600, None);
+        assert!(host.check("npm.cmd", &[]).is_err());
+        // A Windows path is absolute only on Windows, the one host that runs this runner.
+        if cfg!(windows) {
+            assert!(host.check(NPM_CMD, &[]).is_ok());
+        }
+        let wsl = ActionExec::wsl("Debian", std::env::temp_dir(), 600, false, None);
+        assert!(wsl.check("/x=y", &[]).is_err() && wsl.check("/usr/bin/pipx", &[]).is_ok());
+        let local = ActionExec::local(600, false, true, None);
+        assert!(local.check("pipx", &[]).is_err() && local.check("/usr/bin/pipx", &[]).is_ok());
+    }
+
+    /// After the yes the plan is made again: it must still give exactly what was shown.
+    #[test]
+    fn the_plan_made_after_the_yes_must_give_the_same_command() {
+        let plan = |status| Plan {
+            environments: vec![("host".into(), 0)],
+            reinstalls: vec![reinstall("aaaaaaaaaaaa", status)],
+            ..Plan::default()
+        };
+        let none = Updates {
+            environments: Vec::new(),
+            items: Vec::new(),
+            not_asked: Vec::new(),
+            evidence: Default::default(),
+        };
+        let asked = resolve(&plan(Status::PreparedForApproval), &none, "aaaaaaaaaaaa", 0).unwrap();
+        assert_eq!(
+            asked,
+            Spec::of_reinstall(&plan(Status::PreparedForApproval).reinstalls[0])
+        );
+        assert!(unchanged(&asked, Ok(asked.clone())).is_ok());
+        let blocked = resolve(&plan(Status::Blocked), &none, "aaaaaaaaaaaa", 0);
+        assert_eq!(
+            unchanged(&asked, blocked).unwrap_err().to_string(),
+            "the plan changed while you were asked; nothing was run: action aaaaaaaaaaaa is \
+             blocked: the policy gives Level 1; run it yourself; steward runs only an action \
+             prepared for approval"
+        );
+        let other = Spec {
+            target: "7.6.1".into(),
+            ..asked.clone()
+        };
+        assert_eq!(
+            unchanged(&asked, Ok(other)).unwrap_err().to_string(),
+            "the plan changed while you were asked; nothing was run"
+        );
+    }
+
+    /// An action, unlike a reinstall, also needs answers from the last 24 hours, before the yes
+    /// and again after it.
+    #[test]
+    fn an_action_resolves_only_on_fresh_answers() {
+        use crate::actions::{Risk, Rollback};
+        use crate::updates::Label;
+        let action = Action {
+            id: "bbbbbbbbbbbb".into(),
+            machine: "pc".into(),
+            environment: "host".into(),
+            key: format!("npm:{NPM_CMD}:semver"),
+            name: "semver".into(),
+            manager: Manager::Npm,
+            package: "semver".into(),
+            installed: "7.6.2".into(),
+            target: "7.6.3".into(),
+            label: Label::SafeToUpdate,
+            reason: None,
+            risk: Risk::Normal,
+            rights: crate::actions::Rights::User,
+            executable: true,
+            preconditions: Vec::new(),
+            command: Some(Line {
+                argv: vec![NPM_CMD.into(), "install".into()],
+                line: String::new(),
+                run_in: String::new(),
+            }),
+            contacts: String::new(),
+            runs_code: String::new(),
+            impact: Vec::new(),
+            verification: String::new(),
+            rollback: Rollback {
+                text: String::new(),
+                command: None,
+            },
+            timeout_secs: 600,
+            status: Status::PreparedForApproval,
+            why: String::new(),
+            policy: None,
+        };
+        let plan = Plan {
+            environments: vec![("host".into(), 0)],
+            actions: vec![action],
+            ..Plan::default()
+        };
+        let no_answers = Updates {
+            environments: Vec::new(),
+            items: Vec::new(),
+            not_asked: Vec::new(),
+            evidence: Default::default(),
+        };
+        let e = resolve(&plan, &no_answers, "bbbbbbbbbbbb", 0).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "no stored answer is behind this action; run `steward check --env host` first"
         );
     }
 }

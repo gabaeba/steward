@@ -113,6 +113,9 @@ pub async fn sh<E: Exec>(
 pub struct HostExec {
     cwd: PathBuf,
     timeout: Duration,
+    /// Each probe in its own process group (unix), so Ctrl+C at the terminal does not reach it.
+    #[cfg(unix)]
+    own_group: bool,
 }
 
 impl HostExec {
@@ -122,7 +125,22 @@ impl HostExec {
         Self {
             cwd,
             timeout: DEFAULT_TIMEOUT,
+            #[cfg(unix)]
+            own_group: false,
         }
+    }
+
+    /// Starts every probe in its own process group on unix, off the terminal's Ctrl+C: for the
+    /// probes of a maintenance action, which steward must finish whatever the user presses.
+    /// Windows probes already run without a console (`CREATE_NO_WINDOW`).
+    pub fn in_own_group(self) -> Self {
+        #[cfg(unix)]
+        return Self {
+            own_group: true,
+            ..self
+        };
+        #[cfg(not(unix))]
+        self
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -142,6 +160,10 @@ impl Exec for HostExec {
         cmd.args(args)
             .current_dir(&self.cwd)
             .envs(GUARD_ENV.iter().copied());
+        #[cfg(unix)]
+        if self.own_group {
+            cmd.process_group(0);
+        }
         collect(cmd, self.timeout).await
     }
 }
@@ -300,6 +322,26 @@ mod tests {
             e.run("git", &["--version"]).await,
             Err(ExecError::Rejected(_))
         ));
+    }
+
+    /// A probe of a maintenance action leads its own process group, so the terminal's Ctrl+C
+    /// (sent to the foreground group) misses it; by default a probe stays in steward's group.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn in_own_group_starts_each_probe_in_its_own_process_group() {
+        // The shell prints its pid and its process group id.
+        let script = "echo $$ $(ps -o pgid= -p $$)";
+        let ids = |e: HostExec| async move {
+            let out = e.run("/bin/sh", &["-c", script]).await.unwrap();
+            let text = out.stdout_text();
+            let ids: Vec<String> = text.split_whitespace().map(String::from).collect();
+            assert_eq!(ids.len(), 2, "{text}");
+            (ids[0].clone(), ids[1].clone())
+        };
+        let (pid, group) = ids(HostExec::new(PathBuf::from("/")).in_own_group()).await;
+        assert_eq!(pid, group, "its own group");
+        let (pid, group) = ids(HostExec::new(PathBuf::from("/"))).await;
+        assert_ne!(pid, group, "steward's group");
     }
 
     #[tokio::test]

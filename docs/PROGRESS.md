@@ -1147,12 +1147,29 @@ throwaway packages come next.
 |---|---|---|
 | `cargo fmt --all --check` | pass | pass |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
-| `cargo test --workspace --locked` | pass: 317 passed, 4 ignored | pass: 318 passed, 2 ignored |
+| `cargo test --workspace --locked` | pass: 326 passed, 4 ignored | pass: 328 passed, 2 ignored |
 | `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
 | `cargo deny check` | pass | – |
 
 The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`; the macOS
 runner (steward's own timer killing the process group) is compiled and type-checked only.
+
+A review in a fresh context, from the task, the decisions and the diff, found six defects and
+three smaller ones, all fixed with tests: the scan after an action could start a distro stopped
+during it; on unix Ctrl+C reached steward's own probes; a closed standard error could end
+steward during a command; Linux without `/usr/bin/timeout` ran the command unwrapped; a command
+the runner refuses was recorded as started; nothing was checked again after the yes; the
+command's user was not checked (root is now refused on unix and in WSL); a reinstall's wording.
+The lock and the wait are per data directory and database, as now written in `SECURITY.md`.
+
+126 rules of this pass, each broken once in a throwaway clone (the lock, recovery, the wait,
+each precondition, cancelling, each outcome, the runners' argv, environment and timers, the
+24-hour rule, the second plan after the yes, the history's triggers and rows, where steward
+runs an action, reinstalls, consent): 10 of the first 106 were missed at once and each got a
+test; then all 126 were caught. The 91 rules of pass 1 are still all caught. `/usr/bin/timeout`
+in Ubuntu-26.04 is uutils coreutils 0.10.0: with `--kill-after=2s 2s` around
+`sh -c 'sleep 40 & sleep 40'` it exited 124 and left no `sleep` running, so it stops the whole
+process group.
 
 ## Local validation on the development PC
 

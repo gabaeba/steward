@@ -11,10 +11,11 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 ### Added
 
 - `steward apply <id>` runs one npm, pipx or uv update that `steward plan` prepared for
-  approval under a Level 2 policy: it shows everything about it, asks, checks the installed
-  version, runs the exact command with a timeout, checks the new version and scans the
-  environment again. It runs in the environment steward runs in, and from Windows in a running
-  WSL distro.
+  approval under a Level 2 policy: it shows everything about it, asks, makes sure the plan
+  still holds after your yes, checks the installed version and that the command would not run
+  as root, runs the exact command with a timeout, checks the new version and scans the
+  environment again (a WSL distro only if it is still running). It runs in the environment
+  steward runs in, and from Windows in a running WSL distro.
 - After a verified update, `steward plan` lists a reinstall of the version it replaced, as an
   action of its own that you approve on its own.
 - `steward history` lists every approval, start and result of a maintenance action, which

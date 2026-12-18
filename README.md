@@ -299,18 +299,25 @@ pass `--yes`.
 
 After a yes it:
 
-1. takes the machine-wide action lock (one action at a time; scans and checks keep working),
-   and refuses while an earlier interrupted command may still run;
-2. checks that a WSL distro is listed and running (it never starts one) and has
-   `/usr/bin/timeout`, and that the manager's own listing still shows the installed version;
-3. runs the exact command by absolute path, as separate arguments, never through a shell, with
+1. makes the plan again and runs nothing unless the same action is still prepared, on fresh
+   answers (a question can stay open for days);
+2. takes the action lock in steward's data directory (one action at a time per data directory;
+   scans and checks keep working), and refuses while an earlier interrupted command recorded in
+   this database may still run;
+3. checks that a WSL distro is listed and running (it never starts one), that
+   `/usr/bin/timeout` exists in a distro and on Linux, that a command on Linux, macOS or in a
+   distro would not run as root, and that the manager's own listing still shows the installed
+   version;
+4. runs the exact command by absolute path, as separate arguments, never through a shell, with
    stdin closed and the manager's timeout (10 minutes). Its output is shown as it comes, each
    line cleaned, and never stored;
-4. checks the listing again: the action is verified only when the command exited 0 and the
+5. checks the listing again: the action is verified only when the command exited 0 and the
    listing shows the new version;
-5. scans the environment it changed and shows the changes.
+6. scans the environment it changed and shows the changes; a distro only if it is still
+   running, since scanning a stopped one would start it.
 
-Ctrl+C cancels until the command starts; once it runs, only its timeout stops it. The history
+Ctrl+C cancels until the command starts; once it runs, only its timeout stops it. steward's
+own checks and the scan after run apart from the terminal's Ctrl+C too. The history
 keeps every approval, start and result with its exit code, duration and, on failure, the
 manager's first error line; it is append-only and never pruned. A verified update offers its
 reinstall in the plan, which you approve on its own id.
@@ -513,7 +520,7 @@ an empty `probe-cwd` folder in the default data folder above (even when
 `--db` points elsewhere); version probes run there so project files cannot
 change their behaviour. `data delete --yes` removes it if it is empty.
 `steward apply` keeps an empty `actions.lock` file in that same data folder, on every
-platform, so that only one action runs at a time on the machine.
+platform, so that only one action runs at a time for that data folder.
 
 A newer steward upgrades the database file the first time it opens it; an
 older steward refuses a file a newer one has upgraded. The 50 most recent
