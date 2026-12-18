@@ -94,7 +94,7 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | `notes` | Prints the version's release notes ("Release notes" above). |
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, failing if it downloads a tool ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and the `Package` field for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, failing if it downloads a tool ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and its `Package`, `Depends` and `Recommends` fields for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `check-assets --dir <dir>` | Requires exactly the version's assets in `<dir>`: the four CLI archives and the six installers. |
 | `icons --dir <dir>` | Packs the icon PNGs into `steward.ico` and `steward.icns` (`crates/steward-gui/icons/README.md`). |
 
@@ -115,7 +115,7 @@ removing it in the uninstaller's `un.onUninstSuccess`; it leaves a `Path` longer
 1023 characters alone and says so. The MSI uses a WiX fragment with an `Environment` element
 (`System="no"`, `Part="last"`, `Permanent="no"`). The macOS and Linux packages put nothing on
 `PATH`: the `.deb` installs into `/usr/bin` already.
-| `steward_X.Y.Z_amd64.deb` | Debian and Ubuntu x86_64: both programs in `/usr/bin`, a desktop entry and the icon; needs glibc 2.39, libxcb and libxkbcommon |
+| `steward_X.Y.Z_amd64.deb` | Debian and Ubuntu x86_64: both programs in `/usr/bin`, a desktop entry and the icon; needs glibc 2.39, libxcb, libxkbcommon and the Vulkan loader (`libvulkan1`), through which the window draws, and recommends Mesa's Vulkan drivers (`mesa-vulkan-drivers`) for a GPU without its own |
 | `steward_X.Y.Z_amd64.AppImage` | Linux x86_64, one file that runs without installing; it carries libxkbcommon and the X libraries it needs |
 | `steward_X.Y.Z_aarch64.dmg` | macOS on Apple silicon: `steward.app` to drag to Applications |
 | `steward_X.Y.Z_aarch64.app.tar.gz` | the same `steward.app`, archived |

@@ -13,6 +13,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - Installers with the window and the command line: a Windows setup and MSI, a Linux `.deb`
   and AppImage, and a macOS disk image and app archive. The command-line archives stay.
 - The Windows setup and MSI add steward to your `PATH`, and uninstalling takes it out again.
+- The `.deb` installs the Vulkan loader the window draws with, and recommends Mesa's Vulkan
+  drivers for graphics cards without their own.
 - An app icon, the lowercase s drawn as a bowing butler. On Windows `steward-gui.exe`
   carries it, so Explorer and the window show it.
 

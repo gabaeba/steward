@@ -862,6 +862,14 @@ const WIX_USER_PATH: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 </Wix>
 "#;
 
+/// The `.deb`'s `Depends`: what `steward-gui` links to, glibc as the Ubuntu 24.04 build needs
+/// it, and the Vulkan loader, which GPUI loads at run time to draw (decided on 2026-12-18).
+pub const DEB_DEPENDS: &str =
+    "libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1";
+/// The `.deb`'s `Recommends`: Mesa's Vulkan drivers, the software fallback for a GPU without
+/// one of its own (decided on 2026-12-18).
+pub const DEB_RECOMMENDS: &str = "mesa-vulkan-drivers";
+
 /// cargo-packager's configuration for the installers of `target`: the window as the main
 /// binary with the CLI beside it, from `binaries` (the release folder), into `out`, with the
 /// icons in `icons` (`crates/steward-gui/icons`). The Windows installers add the install
@@ -899,13 +907,23 @@ pub fn packager_config(
   "deb": {{
     "packageName": "steward",
     "section": "utils",
-    "depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+    "priority": {priority},
+    "depends": [{depends}]
   }},
   "nsis": {{ "installerIcon": {ico}, "preinstallSection": {nsis_path} }},
   "wix": {{ "fragments": [{wix_path}], "componentRefs": ["UserPath"] }},
   "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-" }}
 }}
 "#,
+        // cargo-packager 0.11.8 has no field for Recommends and writes the priority as the
+        // control file's `Priority:` line as it is, so Recommends follows it on its own line.
+        // `xtask installers` reads both fields back from the built package.
+        priority = json(&format!("optional\nRecommends: {DEB_RECOMMENDS}")),
+        depends = DEB_DEPENDS
+            .split(", ")
+            .map(json)
+            .collect::<Vec<_>>()
+            .join(", "),
         nsis_path = json(NSIS_USER_PATH),
         wix_path = json(WIX_USER_PATH),
         version = json(version),

@@ -648,8 +648,10 @@ fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
         r#""formats": ["dmg", "app"]"#,
         r#"[{ "path": "steward-gui", "main": true }, { "path": "steward" }]"#,
         r#""packageName": "steward""#,
-        // What steward-gui links to, glibc from the Ubuntu 24.04 build.
-        r#""depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]"#,
+        // What steward-gui links to, glibc from the Ubuntu 24.04 build, and the Vulkan loader
+        // GPUI draws through; Mesa's drivers recommended as the fallback (decided 2026-12-18).
+        r#""depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"]"#,
+        r#""priority": "optional\u000aRecommends: mesa-vulkan-drivers""#,
         r#""signingIdentity": "-""#,
         r#""minimumSystemVersion": "11.0""#,
     ] {

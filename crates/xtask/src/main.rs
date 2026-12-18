@@ -20,10 +20,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::{
-    Facts, Installer, Plan, Result, Target, archive_files, archive_name, bump_version,
-    check_assets, current_version, downloads, find_file, icns, ico, installer_name, list_files,
-    missing_files, package_name, packager_config, parse_releases, plan_notes, png_size,
-    release_notes, release_plan, remote_tag, stage, target, utc_day,
+    DEB_DEPENDS, DEB_RECOMMENDS, Facts, Installer, Plan, Result, Target, archive_files,
+    archive_name, bump_version, check_assets, current_version, downloads, find_file, icns, ico,
+    installer_name, list_files, missing_files, package_name, packager_config, parse_releases,
+    plan_notes, png_size, release_notes, release_plan, remote_tag, stage, target, utc_day,
 };
 
 fn main() -> ExitCode {
@@ -415,9 +415,15 @@ fn check_installer(
         }
         "deb" => {
             output(Path::new("dpkg-deb"), &["-x", &file, &into], work)?;
-            let package = output(Path::new("dpkg-deb"), &["-f", &file, "Package"], work)?;
-            if package.trim() != "steward" {
-                return Err(format!("{file} is package {package:?}, not steward."));
+            for (field, expected) in [
+                ("Package", "steward"),
+                ("Depends", DEB_DEPENDS),
+                ("Recommends", DEB_RECOMMENDS),
+            ] {
+                let value = output(Path::new("dpkg-deb"), &["-f", &file, field], work)?;
+                if value.trim() != expected {
+                    return Err(format!("{file} has {field} {value:?}, not {expected:?}."));
+                }
             }
         }
         "appimage" => {
