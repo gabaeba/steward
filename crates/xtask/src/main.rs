@@ -1,0 +1,333 @@
+//! `cargo run -p xtask --locked -- <command>`; see docs/RELEASING.md.
+//!
+//!   version                        Print the version; fail if Cargo.toml and Cargo.lock differ.
+//!   version <x.y.z|patch|minor|major>
+//!                                  Set the version and rename Unreleased in CHANGELOG.md.
+//!   notes [--since <x.y.z>]        Print the version's CHANGELOG.md section, or every section
+//!                                  newer than <x.y.z>.
+//!   plan --repo <owner/name> --branch <branch>
+//!                                  Decide what a push publishes (uses gh and git).
+//!   package --target <triple> --out <dir>
+//!                                  Archive the release binaries and check the archive.
+//!   check-assets --dir <dir>       Require exactly the version's four archives in <dir>.
+
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+use steward_core::text::{format_day, now_ms};
+use xtask::{
+    Facts, Plan, Result, archive_files, archive_name, bump_version, check_assets, current_version,
+    list_files, package_name, parse_releases, parse_version, release_notes, release_plan, stage,
+    tag_commit, target,
+};
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The repository root: this crate is `crates/xtask`.
+fn root() -> PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    manifest
+        .ancestors()
+        .nth(2)
+        .unwrap_or(manifest)
+        .to_path_buf()
+}
+
+fn read(path: &Path) -> Result<String> {
+    fs::read_to_string(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))
+}
+
+fn version(root: &Path) -> Result<String> {
+    current_version(
+        &read(&root.join("Cargo.toml"))?,
+        &read(&root.join("Cargo.lock"))?,
+    )
+}
+
+/// The values of `--name value` options; anything else is an error.
+fn options(args: &[String], names: &[&str]) -> Result<Vec<Option<String>>> {
+    let mut values = vec![None; names.len()];
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let index = arg
+            .strip_prefix("--")
+            .and_then(|name| names.iter().position(|known| *known == name))
+            .ok_or_else(|| format!("Unexpected argument {arg}."))?;
+        values[index] = Some(
+            rest.next()
+                .ok_or_else(|| format!("{arg} needs a value."))?
+                .clone(),
+        );
+    }
+    Ok(values)
+}
+
+fn required(value: Option<String>, name: &str) -> Result<String> {
+    value.ok_or_else(|| format!("Pass --{name}."))
+}
+
+/// Runs a program and returns its standard output; fails on a non-zero exit.
+fn output(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
+    let result = Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .env("COPYFILE_DISABLE", "1")
+        .output()
+        .map_err(|error| format!("Cannot run {}: {error}", program.display()))?;
+    if !result.status.success() {
+        return Err(format!(
+            "{} {} failed ({}): {}",
+            program.display(),
+            args.join(" "),
+            result.status,
+            String::from_utf8_lossy(&result.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).into_owned())
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let root = root();
+    let (command, rest) = args.split_first().ok_or(USAGE)?;
+    match command.as_str() {
+        "version" => match rest {
+            [] => println!("{}", version(&root)?),
+            [request] => println!("{}", bump_version(&root, request, &format_day(now_ms()))?),
+            _ => return Err(USAGE.to_string()),
+        },
+        "notes" => {
+            let [since] = options(rest, &["since"])?.try_into().map_err(|_| USAGE)?;
+            if let Some(since) = &since
+                && parse_version(since).is_none()
+            {
+                return Err(format!("{since} is not x.y.z."));
+            }
+            let changelog = read(&root.join("CHANGELOG.md"))?;
+            println!(
+                "{}",
+                release_notes(&changelog, &version(&root)?, since.as_deref())?
+            );
+        }
+        "plan" => {
+            let [repo, branch] = options(rest, &["repo", "branch"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            plan(
+                &root,
+                &required(repo, "repo")?,
+                &required(branch, "branch")?,
+            )?;
+        }
+        "package" => {
+            let [triple, out] = options(rest, &["target", "out"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            let out = PathBuf::from(required(out, "out")?);
+            package(&root, &required(triple, "target")?, &out)?;
+        }
+        "check-assets" => {
+            let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
+            let dir = PathBuf::from(required(dir, "dir")?);
+            let version = version(&root)?;
+            let names = fs::read_dir(&dir)
+                .map_err(|error| format!("Cannot list {}: {error}", dir.display()))?
+                .map(|entry| {
+                    entry
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .map_err(|error| error.to_string())
+                })
+                .collect::<Result<Vec<_>>>()?;
+            check_assets(&names, &version)?;
+            println!("{} holds the four archives of {version}.", dir.display());
+        }
+        _ => return Err(USAGE.to_string()),
+    }
+    Ok(())
+}
+
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes [--since x.y.z] | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir";
+
+fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    if !repo
+        .split_once('/')
+        .is_some_and(|(owner, name)| valid(owner) && valid(name))
+    {
+        return Err(format!("Invalid repository {repo}."));
+    }
+    let version = version(root)?;
+    let tag = format!("v{version}");
+    let releases = parse_releases(&output(
+        Path::new("gh"),
+        &[
+            "api",
+            "--paginate",
+            &format!("repos/{repo}/releases?per_page=100"),
+            "--jq",
+            ".[] | [.tag_name, .prerelease, .draft] | @tsv",
+        ],
+        root,
+    )?);
+    let git = Path::new("git");
+    let remote = output(
+        git,
+        &[
+            "ls-remote",
+            "--tags",
+            "origin",
+            &format!("refs/tags/{tag}"),
+            &format!("refs/tags/{tag}^{{}}"),
+        ],
+        root,
+    )?;
+    let head = output(git, &["rev-parse", "HEAD"], root)?;
+    let tag_commit = tag_commit(&remote, &tag);
+    let plan = release_plan(&Facts {
+        branch,
+        version: &version,
+        releases: &releases,
+        tag_commit: tag_commit.as_deref(),
+        head: head.trim(),
+    });
+    let (action, channel, since, tagged) = match &plan {
+        Plan::Publish {
+            channel,
+            since,
+            tagged,
+        } => ("publish", *channel, since.as_str(), *tagged),
+        Plan::Promote { since } => ("promote", "stable", since.as_str(), true),
+        Plan::None(_) => ("none", "", "", false),
+    };
+    if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(&path)
+            .map_err(|error| format!("Cannot open GITHUB_OUTPUT: {error}"))?;
+        write!(
+            file,
+            "action={action}\nversion={version}\nchannel={channel}\nsince={since}\ntagged={tagged}\n"
+        )
+        .map_err(|error| format!("Cannot write GITHUB_OUTPUT: {error}"))?;
+    }
+    match plan {
+        Plan::None(reason) => println!("::warning::{reason}"),
+        Plan::Promote { since } => {
+            println!("Make the {version} beta the stable release (notes since {since}).")
+        }
+        Plan::Publish { channel, .. } => println!(
+            "Publish {version} as a {channel} release{}.",
+            if tagged {
+                "; its tag exists already"
+            } else {
+                ""
+            }
+        ),
+    }
+    Ok(())
+}
+
+/// `tar` that writes the archive format: on Windows the system's bsdtar, which writes zip
+/// files (Git Bash's GNU tar cannot).
+fn tar() -> PathBuf {
+    match std::env::var_os("SystemRoot") {
+        Some(system) if cfg!(windows) => Path::new(&system).join("System32").join("tar.exe"),
+        _ => PathBuf::from("tar"),
+    }
+}
+
+fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
+    let target = target(triple)?;
+    let version = version(root)?;
+    // Absolute, because tar and the unpacked CLI run in `out`.
+    let out = &std::path::absolute(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    fs::create_dir_all(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let staged = stage(root, out, target, &version)?;
+    let mut expected = archive_files(&version, target);
+    let name = package_name(&version, target);
+    if target.app {
+        let app = staged.join("steward.app");
+        let app = app.to_string_lossy();
+        output(
+            Path::new("codesign"),
+            &["--force", "--sign", "-", &app],
+            out,
+        )?;
+        // codesign seals the bundle's files in this one.
+        expected.push(format!(
+            "{name}/steward.app/Contents/_CodeSignature/CodeResources"
+        ));
+        expected.sort();
+    }
+    let archive = out.join(archive_name(&version, target));
+    if archive.exists() {
+        fs::remove_file(&archive).map_err(|error| format!("{}: {error}", archive.display()))?;
+    }
+    let archive_arg = archive.to_string_lossy();
+    let out_arg = out.to_string_lossy();
+    let create: &[&str] = if target.zip {
+        &["-a", "-cf", &archive_arg, "-C", &out_arg, &name]
+    } else {
+        &["-czf", &archive_arg, "-C", &out_arg, &name]
+    };
+    output(&tar(), create, out)?;
+
+    // Check the archive itself: unpack it into a fresh folder and look at what came out.
+    let check = out.join(format!("{name}-check"));
+    if check.exists() {
+        fs::remove_dir_all(&check).map_err(|error| format!("{}: {error}", check.display()))?;
+    }
+    fs::create_dir_all(&check).map_err(|error| format!("{}: {error}", check.display()))?;
+    output(
+        &tar(),
+        &["-xf", &archive_arg, "-C", &check.to_string_lossy()],
+        out,
+    )?;
+    let found = list_files(&check)?;
+    if found != expected {
+        return Err(format!(
+            "{} holds {found:?}, expected {expected:?}.",
+            archive.display()
+        ));
+    }
+    let unpacked = check.join(&name);
+    if target.triple == xtask::HOST {
+        // The CLI is listed first.
+        let cli = unpacked.join(target.binaries[0].1);
+        let printed = output(&cli, &["--version"], out)?;
+        if !printed.contains(&version) {
+            return Err(format!(
+                "{} --version printed {printed:?}, not {version}.",
+                cli.display()
+            ));
+        }
+        println!("{}", printed.trim());
+    }
+    if target.app {
+        let app = unpacked.join("steward.app");
+        output(
+            Path::new("codesign"),
+            &["--verify", "--strict", &app.to_string_lossy()],
+            out,
+        )?;
+    }
+    fs::remove_dir_all(&check).map_err(|error| format!("{}: {error}", check.display()))?;
+    println!("{}", archive.display());
+    Ok(())
+}

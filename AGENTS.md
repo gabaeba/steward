@@ -42,6 +42,8 @@ path to the `steward` binary.
   settings, export.
 - `crates/steward-cli`: the `steward` binary.
 - `crates/steward-gui`: the `steward-gui` desktop window.
+- `crates/xtask`: the release tool (`cargo run -p xtask -- ...`), not shipped;
+  see [docs/RELEASING.md](docs/RELEASING.md).
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

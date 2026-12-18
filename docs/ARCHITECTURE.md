@@ -32,6 +32,9 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list |
 
+`crates/xtask` is the release tool (`docs/RELEASING.md`), run with `cargo run -p xtask`: tooling
+outside the diagram, never shipped and used by no other crate.
+
 ## Scan flow
 
 1. `steward scan` reads the settings file and builds `ScanOptions` from it;
