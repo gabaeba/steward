@@ -909,6 +909,34 @@ only and notes are the version's section as plain text; 15 xtask tests, 49 rules
 once and every break caught, and `plan --branch main` on 0.1.0 says "v0.1.0 is already
 released".
 
+### Installers and the app icon (2026-12-18)
+
+Made locally from the release build of the version 0.1.0, nothing installed:
+
+| Package | Bytes | Checked |
+|---|---|---|
+| `steward_0.1.0_x64-setup.exe` (NSIS) | 11,331,112 | `7z` lists `steward-gui.exe`, `steward.exe`, `uninstall.exe` and NSIS's plugins; the unpacked `steward --version` printed `steward 0.1.0`; the setup shows the app icon |
+| `steward_0.1.0_x64_en-US.msi` | 13,950,976 | `msiexec /a` into a temporary folder: `PFiles/steward/steward-gui.exe` and `steward.exe`; the unpacked CLI printed `steward 0.1.0` |
+| `steward_0.1.0_amd64.deb` | 23,310,292 | package `steward`, depends on libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0 and libxkbcommon-x11-0; `/usr/bin/steward` and `steward-gui`, a desktop entry (Name steward, Exec steward-gui, Development) and the icon at 32 to 512 pixels; the unpacked CLI printed `steward 0.1.0` |
+| `steward_0.1.0_amd64.AppImage` | 22,211,064 | `--appimage-extract`: both programs, AppRun, the desktop entry, the icon, and libxkbcommon, libxkbcommon-x11, libxcb-xkb, libXau and libXdmcp; the unpacked CLI printed `steward 0.1.0` |
+
+Windows on the development PC, Linux in Ubuntu-26.04 on WSL2 (glibc 2.43, so this `.deb` and
+AppImage need 2.43, not the 2.39 of the hosted build). `cargo install cargo-packager --version
+0.11.8 --locked` built 208 crates in 48 s on Windows and took 61 s in WSL. `xtask installers`
+took 47 s for both Windows installers with NSIS and WiX downloaded, 28 s once they were cached,
+and 25 to 36 s for the two Linux ones. The first AppImage attempt failed: cargo-packager saves
+AppRun with mode 744 and the AppImage plugin refuses it; the workflow's "Pin the AppImage
+tools" step, run from an empty tool cache, fixed it. `xtask check-assets` passed on a folder
+with these packages, the three local CLI archives and stand-ins for the three macOS assets, and
+failed without the AppImage and with a `SHA256SUMS`. The macOS `.dmg` and `.app.tar.gz` are
+made and checked only on the macOS runner.
+
+`steward-gui.exe` built with the icon resource shows the icon through Windows' own icon lookup
+(read headlessly with `ExtractAssociatedIcon`); the window was not opened. The icon PNGs were
+rendered with headless Edge from a page that sizes the SVG: opened directly, the SVG came out
+off-centre and cut, because headless Edge keeps a minimum window width. 19 xtask tests; 67
+rules each broken once, every break caught.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
