@@ -33,3 +33,6 @@ tempfile = "3.27.0"
 [features]
 # macOS without the `metal` build tool: compile shaders when the window opens.
 runtime_shaders = ["gpui_platform/runtime_shaders"]
+
+[build-dependencies]
+embed-resource = "3.0.12"

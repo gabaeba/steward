@@ -9,6 +9,8 @@
 //!   package --target <triple> --out <dir>
 //!                                  Archive the release binaries and check the archive.
 //!   check-assets --dir <dir>       Require exactly the version's four archives in <dir>.
+//!   icons --dir <dir>              Pack <dir>/png into steward.ico and <dir>/png/macos into
+//!                                  steward.icns.
 
 use std::fs;
 use std::io::Write as _;
@@ -17,8 +19,8 @@ use std::process::{Command, ExitCode};
 
 use xtask::{
     Facts, Plan, Result, archive_files, archive_name, bump_version, check_assets, current_version,
-    list_files, package_name, parse_releases, plan_notes, release_notes, release_plan, remote_tag,
-    stage, target, utc_day,
+    icns, ico, list_files, package_name, parse_releases, plan_notes, png_size, release_notes,
+    release_plan, remote_tag, stage, target, utc_day,
 };
 
 fn main() -> ExitCode {
@@ -138,6 +140,26 @@ fn run(args: &[String]) -> Result<()> {
             let out = PathBuf::from(required(out, "out")?);
             package(&root, &required(triple, "target")?, &out)?;
         }
+        "icons" => {
+            let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
+            let dir = PathBuf::from(required(dir, "dir")?);
+            let windows: Vec<Vec<u8>> = pngs(&dir.join("png"))?
+                .into_iter()
+                .filter(|png| png_size(png).is_ok_and(|(side, _)| side <= 256))
+                .collect();
+            for (name, bytes) in [
+                ("steward.ico", ico(&windows)?),
+                (
+                    "steward.icns",
+                    icns(&pngs(&dir.join("png").join("macos"))?)?,
+                ),
+            ] {
+                let path = dir.join(name);
+                fs::write(&path, &bytes)
+                    .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
+                println!("{} ({} bytes)", path.display(), bytes.len());
+            }
+        }
         "check-assets" => {
             let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
             let dir = PathBuf::from(required(dir, "dir")?);
@@ -158,7 +180,23 @@ fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir";
+/// The PNG files directly in `dir`, by name.
+fn pngs(dir: &Path) -> Result<Vec<Vec<u8>>> {
+    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+        .map_err(|error| format!("Cannot list {}: {error}", dir.display()))?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "png"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| {
+            fs::read(path).map_err(|error| format!("Cannot read {}: {error}", path.display()))
+        })
+        .collect()
+}
+
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir | icons --dir dir";
 
 fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     let valid = |part: &str| {

@@ -8,6 +8,11 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Added
+
+- An app icon, the lowercase s drawn as a bowing butler. On Windows `steward-gui.exe`
+  carries it, so Explorer and the window show it.
+
 ## [0.1.0] - 2026-12-18
 
 steward keeps track of what is installed on a Windows, macOS or Linux computer and inside its

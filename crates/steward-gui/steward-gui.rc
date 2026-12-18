@@ -1,0 +1,2 @@
+// The app icon, resource 1: GPUI loads that one for its windows.
+1 ICON "icons/steward.ico"

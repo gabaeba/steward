@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
     Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, current_version, info_plist, list_files, next_version,
-    parse_releases, parse_version, plan_notes, release_changelog, release_notes, release_plan,
-    remote_tag, set_version, stage, target, utc_day,
+    bump_version, check_assets, current_version, icns, ico, info_plist, list_files, next_version,
+    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_notes,
+    release_plan, remote_tag, set_version, stage, target, utc_day,
 };
 
 /// A fresh directory, removed when dropped.
@@ -599,4 +599,65 @@ fn each_archive_holds_its_binaries_readme_and_changelog() {
         stage(&root.0, &out.0, target, "1.2.3").unwrap();
         assert_eq!(list_files(&out.0).unwrap(), wanted, "{triple}");
     }
+}
+
+/// The start of a PNG whose header says `side` by `side`, and `fill` after it.
+fn png(side: u32, fill: u8) -> Vec<u8> {
+    let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+    bytes.extend(side.to_be_bytes());
+    bytes.extend(side.to_be_bytes());
+    bytes.extend([fill; 9]);
+    bytes
+}
+
+#[test]
+fn the_windows_icon_holds_each_png_smallest_first() {
+    assert_eq!(png_size(&png(48, 0)).unwrap(), (48, 48));
+    assert!(png_size(b"GIF89a").is_err());
+    let (small, large) = (png(16, 1), png(256, 2));
+    let file = ico(&[large.clone(), small.clone()]).unwrap();
+    // ICONDIR: reserved 0, type 1 (icon), 2 images.
+    assert_eq!(file[..6], [0, 0, 1, 0, 2, 0]);
+    // Each entry: width, height (0 means 256), no palette, 1 plane, 32 bits, size, offset.
+    let entry = |side: u8, size: usize, offset: usize| {
+        let mut e = vec![side, side, 0, 0, 1, 0, 32, 0];
+        e.extend(u32::try_from(size).unwrap().to_le_bytes());
+        e.extend(u32::try_from(offset).unwrap().to_le_bytes());
+        e
+    };
+    assert_eq!(file[6..22], entry(16, small.len(), 38));
+    assert_eq!(file[22..38], entry(0, large.len(), 38 + small.len()));
+    assert_eq!(file[38..], [small, large].concat());
+    for wrong in [png(512, 0), {
+        let mut p = png(32, 0);
+        p[23] = 16;
+        p
+    }] {
+        assert!(ico(&[wrong]).is_err());
+    }
+}
+
+#[test]
+fn the_mac_icon_holds_each_png_under_apples_types() {
+    let (p16, p32, p1024) = (png(16, 1), png(32, 2), png(1024, 3));
+    let file = icns(&[p1024.clone(), p16.clone(), p32.clone()]).unwrap();
+    let mut expected = Vec::new();
+    // 32 pixels serve both 32 (icp5) and 16 at double density (ic11); entries by type name.
+    for (kind, data) in [
+        (b"ic10", &p1024),
+        (b"ic11", &p32),
+        (b"icp4", &p16),
+        (b"icp5", &p32),
+    ] {
+        expected.extend(kind);
+        expected.extend(u32::try_from(data.len() + 8).unwrap().to_be_bytes());
+        expected.extend(data);
+    }
+    assert_eq!(file[..4], *b"icns");
+    assert_eq!(
+        file[4..8],
+        u32::try_from(expected.len() + 8).unwrap().to_be_bytes()
+    );
+    assert_eq!(file[8..], expected);
+    assert!(icns(&[png(48, 0)]).is_err());
 }

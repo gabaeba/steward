@@ -433,6 +433,99 @@ pub fn plan_notes(changelog: &str, version: &str, plan: &Plan) -> Result<Option<
     }
 }
 
+/// Width and height of a PNG, from its IHDR chunk.
+pub fn png_size(png: &[u8]) -> Result<(u32, u32)> {
+    let field = |at: usize| png.get(at..at + 4).and_then(|b| b.try_into().ok());
+    match (png.get(..8), png.get(12..16), field(16), field(20)) {
+        (Some(b"\x89PNG\r\n\x1a\n"), Some(b"IHDR"), Some(w), Some(h)) => {
+            Ok((u32::from_be_bytes(w), u32::from_be_bytes(h)))
+        }
+        _ => Err("Not a PNG file.".to_string()),
+    }
+}
+
+/// A Windows `.ico` holding each square PNG of at most 256 pixels as it is, smallest first;
+/// Windows reads PNG entries since Vista.
+pub fn ico(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut images = Vec::new();
+    for png in pngs {
+        let (w, h) = png_size(png)?;
+        if w != h || w > 256 {
+            return Err(format!(
+                "An icon image must be square and at most 256 pixels, not {w}x{h}."
+            ));
+        }
+        images.push((w, png));
+    }
+    images.sort_by_key(|(size, _)| *size);
+    let count = u16::try_from(images.len()).map_err(|_| "Too many icon images.")?;
+    let mut out = [0u16, 1, count]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect::<Vec<u8>>();
+    let mut offset = 6 + 16 * images.len();
+    for (size, png) in &images {
+        // 0 stands for 256 in the one-byte width and height.
+        let side = u8::try_from(*size).unwrap_or(0);
+        out.extend([side, side, 0, 0]);
+        out.extend(1u16.to_le_bytes());
+        out.extend(32u16.to_le_bytes());
+        for value in [png.len(), offset] {
+            out.extend(
+                u32::try_from(value)
+                    .map_err(|_| "Icon too large.")?
+                    .to_le_bytes(),
+            );
+        }
+        offset += png.len();
+    }
+    for (_, png) in images {
+        out.extend(png);
+    }
+    Ok(out)
+}
+
+/// Apple's `.icns` types that hold a PNG of each side: the plain size and the double-density
+/// size it also serves.
+const ICNS_TYPES: [(u32, &[&[u8; 4]]); 7] = [
+    (16, &[b"icp4"]),
+    (32, &[b"icp5", b"ic11"]),
+    (64, &[b"icp6", b"ic12"]),
+    (128, &[b"ic07"]),
+    (256, &[b"ic08", b"ic13"]),
+    (512, &[b"ic09", b"ic14"]),
+    (1024, &[b"ic10"]),
+];
+
+/// A macOS `.icns` holding the square PNGs of 16 to 1024 pixels under Apple's types for them.
+pub fn icns(pngs: &[Vec<u8>]) -> Result<Vec<u8>> {
+    let mut entries = Vec::new();
+    for png in pngs {
+        let (w, h) = png_size(png)?;
+        let types = ICNS_TYPES
+            .iter()
+            .find(|(side, _)| *side == w && w == h)
+            .ok_or_else(|| format!("No .icns type holds a {w}x{h} image."))?
+            .1;
+        for kind in types {
+            entries.push((**kind, png));
+        }
+    }
+    entries.sort_by_key(|(kind, _)| *kind);
+    let mut body = Vec::new();
+    for (kind, png) in entries {
+        body.extend(kind);
+        let length = u32::try_from(png.len() + 8).map_err(|_| "Icon too large.")?;
+        body.extend(length.to_be_bytes());
+        body.extend(png);
+    }
+    let total = u32::try_from(body.len() + 8).map_err(|_| "Icon too large.")?;
+    let mut out = b"icns".to_vec();
+    out.extend(total.to_be_bytes());
+    out.extend(body);
+    Ok(out)
+}
+
 /// A platform steward publishes an archive for.
 pub struct Target {
     pub triple: &'static str,
