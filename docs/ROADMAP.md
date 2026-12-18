@@ -87,7 +87,7 @@ pacman and flatpak wait for a machine that has them.
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
 | M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner's own tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
-| M8 | Phase 2 validation (in progress: budgets, their tests and the window's runs done 2026-12-17; the first macOS build and the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
+| M8 | Phase 2 validation (in progress: budgets, their tests and the window's runs done 2026-12-17, the first macOS build 2026-12-18; the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
 
 ### What Phase 2 can know, per ecosystem
 
@@ -345,9 +345,9 @@ notification have not been seen on a native Linux desktop, and the platform matr
 | Budgets for the window (start, idle, memory) | done 2026-12-17: `budgets.ps1` passed three times on the updated window |
 | Cause of the window script taking the focus | found 2026-12-17: UI Automation's `AutoSetFocus`, which .NET's client cannot turn off; the script stays away-only (ADR-025) |
 | Linux window after the crate update | opened under WSLg with real data, 2026-12-17 |
-| macOS | type-checked; first build waits for the first release's CI or the owner's Mac |
+| macOS | built and its tests passed in CI on macOS 26 arm64, 2026-12-18 (v0.1.0); the window not started there |
 | Owner's macOS and Windows runs | at the end |
-| Release candidate | only when the owner asks |
+| Release candidate | 0.1.0, named by the owner, published as a pre-release on 2026-12-18 |
 
 ### Not in Phase 2
 
@@ -364,7 +364,7 @@ described in [RELEASING.md](RELEASING.md).
 
 | # | Milestone | Status |
 |---|---|---|
-| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | built and run locally 2026-12-17 (PROGRESS.md); the hosted run, the `beta` branch and the first promotion wait for the owner to name the first version |
+| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run; making it stable (`beta` to `main`) waits for the owner's tests |
 | R2 | Updater | next after R1, decided by the owner 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build the owner can

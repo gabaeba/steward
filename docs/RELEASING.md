@@ -1,8 +1,8 @@
 # Releasing
 
 How steward versions are released. The owner decided the design on 2026-12-17 (ADR-026), after
-their agent-studio repository. The pipeline is built (R1) but has not run on GitHub yet: the
-first run comes with the first push to `beta`.
+their agent-studio repository. Its first run, on 2026-12-18, published 0.1.0 as a pre-release
+("The first release").
 
 ## Branches
 
@@ -114,7 +114,8 @@ sha256sum --ignore-missing -c SHA256SUMS
 
 The binaries are not signed by a publisher. A file downloaded with a browser carries a mark
 that makes Windows SmartScreen or macOS Gatekeeper ask before the first start. `gh release
-download` is expected not to set it (still to confirm on the Mac). Otherwise clear it once:
+download` does not set it on Windows (checked 2026-12-18; on the Mac still to confirm). Otherwise
+clear it once:
 `Unblock-File` on Windows, `xattr -dr com.apple.quarantine steward.app steward` on macOS.
 
 ## Signing
@@ -193,3 +194,13 @@ Everything but the hosted run can be rehearsed locally:
   deleted afterwards; it cost one Linux minute. The reports concern tags on older commits after
   the default branch changed its workflows, which this flow never does: the release job tags
   the commit just pushed to `beta` or `main`, and `main` only ever moves to `beta`'s commit.
+- The first run, 50200539367 on commit `ea71191`, published `v0.1.0` as a pre-release on
+  2026-12-18, 32 minutes after the push. Job times: plan 19 s; builds Linux 23 min 1 s, Windows
+  31 min 32 s, macOS 3 min 53 s; release 26 s. At the prices of a private repository that is
+  26 Linux, 32 Windows and 4 macOS minutes, about $0.72, against the $1.73 estimated: the
+  macOS runner was five times faster than estimated. The repository became public while the
+  builds ran (ADR-027); what GitHub bills for this run is not known yet. The release holds the
+  four archives and `SHA256SUMS`, its tag is annotated by `github-actions[bot]` at `ea71191`,
+  and a download matched every checksum.
+- `main` stays at the bootstrap commit until the owner, after testing the pre-release, asks for
+  `git push origin beta:main`.

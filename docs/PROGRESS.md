@@ -873,6 +873,32 @@ deleted and no tag is left (`RELEASING.md`, "The first release").
 The owner named the first version, 0.1.0, and approved its push to `beta`. `cargo update`
 proposed only read-fonts 0.47 and skrifa 0.50, kept back in M8; nothing was updated.
 
+First release run, 2026-12-18: run 50200539367 on commit `ea71191`, started by
+`git push origin development:beta`, published `v0.1.0` as a pre-release. Steps (minutes:seconds):
+
+| Step | Linux (`ubuntu-24.04`) | Windows (`windows-2025-vs2026`) | macOS (`macos-26-arm64`) |
+|---|---|---|---|
+| Clippy | 3:00 | 5:16 | 0:54 |
+| `cargo test --release` | 11:55 | 19:53 | 2:16 |
+| Release build after the tests | 2:52 | 4:17 | 0:06 |
+| aarch64 cross build | 2:47 | | |
+| `cargo deny` | 0:48 | | |
+| `xtask package` | 0:05 | 0:03 | 0:01 |
+| Whole job | 23:01 | 31:32 | 3:53 |
+
+Plan took 19 s and release 26 s. Tests: 243 passed on each OS (1, 3 and 1 ignored). The
+caches were cold. The repository became public while the builds ran (ADR-027); at a private
+repository's prices the run would bill 26 Linux, 32 Windows and 4 macOS minutes, about $0.72.
+
+The release, checked afterwards: a pre-release by `github-actions[bot]` with the four archives
+(Windows 13,420,396 bytes, Linux x86_64 23,199,688, Linux aarch64 5,240,071, macOS 13,498,904)
+and `SHA256SUMS`; the tag `v0.1.0` is an annotated tag at `ea71191`. Downloaded with
+`gh release download` into an empty folder: every checksum matched; the zip carried no Mark of
+the Web; its `steward.exe --version` printed `steward 0.1.0`. In WSL the Linux x86_64 CLI from
+its archive printed the same, and built on Ubuntu 24.04 both binaries need glibc 2.39 at most
+(`steward-gui` needed 2.43 when built on 26.04). The macOS archive holds `steward` and
+`steward.app` with `Info.plist`, `MacOS/steward-gui` and `_CodeSignature/CodeResources`.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
