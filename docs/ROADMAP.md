@@ -364,7 +364,7 @@ described in [RELEASING.md](RELEASING.md).
 | # | Milestone | Status |
 |---|---|---|
 | R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` on request, before the manual tests |
-| R2 | Updater | built, not released: decided on 2026-12-18 (ADR-028); pass 1 (feed, release file, signature check, `steward update` reporting, the feed in the online check), pass 2 (install kind markers in every package, the release workflow's `sign` and `verify` jobs, `latest.json`) and pass 3 (the install step of every kind, `steward update` installing after a yes, the window's Updates card) built; no install step has run on a real install yet, and no release publishes until the real signing key is built in |
+| R2 | Updater | built, not released: decided on 2026-12-18 (ADR-028); pass 1 (feed, release file, signature check, `steward update` reporting, the feed in the online check), pass 2 (install kind markers in every package, the release workflow's `sign` and `verify` jobs, `latest.json`) and pass 3 (the install step of every kind, `steward update` installing after a yes, the window's Updates card) built; no install step has run on a real install yet; the signing key was made and built in on 2026-12-18 (key id DE0E3064ACF26819), `STEWARD_SIGNING_KEY` is a secret of the `release` environment, and its password secret is still to be added before a release can sign |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build to install
 for the manual tests at the end.
