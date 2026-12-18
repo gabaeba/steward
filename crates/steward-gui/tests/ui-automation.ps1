@@ -12,8 +12,8 @@ section and environment and checks the view followed, marks a finding as expecte
 unmarks it, selects every update group and checks the evidence panel followed, opens Check
 online and cancels it (nothing is sent: the database is unchanged and the window has no TCP
 connection), switches the theme, sets every setting and checks the settings file, searches,
-closes the window and checks the exit code. It never presses Send this list and never opens a
-release-notes link. The settings file turns system notifications off, so no notification is
+closes the window and checks the exit code. It never presses Send this list, Check for updates
+or an Install control, and never opens a release-notes link. The settings file turns system notifications off, so no notification is
 shown. It must not take the focus from whoever uses the computer, but on Windows 11 every
 action through UI Automation (Invoke, Toggle, Select) brings steward to the front, while reading
 the tree does not (measured 2026-12-17). So after every action the script checks the foreground
@@ -425,6 +425,13 @@ try {
             if (Test-Path $db) { Write-Pass 'database still there after the cancelled delete' } else { Write-Fail 'database deleted although the prompt was cancelled' }
         }
         Write-Output "note: 'Open folder' is found but not invoked: it opens the system file manager on the screen in use"
+        # Check for updates goes online for steward's feed, and Install starts an update: listed,
+        # never invoked. Install shows only after a check for updates, so it must not be there.
+        if (Find-Named 'Check for updates') { Write-Output "note: 'Check for updates' is found but not invoked: it goes online for steward's feed" }
+        else { Write-Fail "no 'Check for updates' control on Settings" }
+        $install = @($controls.Values | Where-Object { $_.Name -like 'Install steward *' } | ForEach-Object Name)
+        if ($install.Count -eq 0) { Write-Pass 'no Install control before a check for updates' }
+        else { Write-Fail "Install control(s) before a check for updates, not invoked: $($install -join ', ')" }
     }
     if (Invoke-Named 'Scan now') {
         $done = $false

@@ -9,10 +9,13 @@ nothing it does not have to, and keep what it learns local.
   any LLM. steward contacts public data sources only in an online check you
   start: `steward check`, or Check online in the desktop window followed by Send
   this list (see "Network access"), and asks for its own latest release only
-  in such a check or when you run `steward update` (see "Updates"). Scans,
-  every other command and the rest of the desktop window stay offline.
+  in such a check, when you run `steward update` or when you press Check for
+  updates or Install in the window (see "Updates"). Scans, every other command
+  and the rest of the desktop window stay offline.
 - Least privilege: run as the normal user. steward never asks for or needs
-  administrator or root rights, and Phase 1 has no code path that elevates.
+  administrator or root rights and has no code path that elevates. The one
+  elevation is Windows Installer's own administrator prompt when an MSI copy
+  of steward updates itself: msiexec asks for it, steward never does.
 - Read-only discovery: no install, update, removal, service start or config
   write. Destructive or sensitive actions (later phases) will require
   explicit approval and an audit trail.
@@ -40,9 +43,9 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
-| Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
+| Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It asks for steward's own feed only when the user presses Check for updates, and downloads and installs a newer steward only when the user presses Install steward X (see "Updates"). It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs no command of its own besides the scan's probes and, after Install steward X, the update's own steps (the setup, msiexec, `tar`, and the new copy it starts before quitting): "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
-| steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off) and in `steward update`, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward (see "Updates"). Nothing is installed yet. |
+| steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
 ## Threats
@@ -52,11 +55,11 @@ nothing it does not have to, and keep what it learns local.
 | Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. | Same rule for action execution. |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
-| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. steward installs nothing. | Never auto-update without policy approval. |
+| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. steward installs nothing except a newer steward, signed with its key, after you said yes; a changed or unsigned steward file is refused before it is written ("Updates"). | Never auto-update without policy approval. |
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
-| Privilege escalation | No elevation code. Programs run with the user's rights. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
-| Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
+| Privilege escalation | No elevation code. Programs run with the user's rights. An MSI update runs msiexec, whose Windows Installer asks for administrator rights itself; steward never does. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
+| Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. The one thing steward runs from a download is a newer steward, and only a file whose signature verified with the key built into steward, after the user's yes; the feed can name a version and signatures, never a command, a path or an address. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
 | Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. | Registered repos (Phase 4) only when the user registers them. |
 
@@ -91,10 +94,12 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   update is "Insufficient information", never "Safe to update". Only an update in the
   distribution's security archive, which the scan knows, is recommended without one.
 - steward's own feed (ADR-028) is one more listed question of every online
-  check, unless `check.disabled_sources` has `steward`, and the whole of
-  `steward update`, which goes online without asking first: running it is the
-  request, and its help names the hosts. Nothing about the feed is stored in
-  the database.
+  check, unless `check.disabled_sources` has `steward`, the first request of
+  `steward update` and what Check for updates in the window's Settings asks.
+  Those go online without asking first: running the command or pressing the
+  button is the request, and the help and the card name the hosts. Installing
+  downloads one release file from the same hosts, only after the user's yes.
+  Nothing about the feed or the download is stored in the database.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
@@ -232,8 +237,9 @@ its version must be plain `x.y.z`, or the feed is refused.
 
 ### Updates
 
-ADR-028. `steward update` and the online check read steward's feed; nothing
-is installed yet. The rules a release file must pass before steward uses it:
+ADR-028. `steward update`, Check for updates in the window and the online
+check read steward's feed. The rules a release file must pass before steward
+uses it:
 
 - Only a plain `x.y.z` strictly greater than the running version is an update.
   The same version is "up to date"; an older one means the feed offers nothing
@@ -255,6 +261,52 @@ is installed yet. The rules a release file must pass before steward uses it:
   are all refused. No bytes are returned before that check passed.
 - Until the release key exists, no key is built in and every file is refused
   ("no signing key is built into this steward").
+
+Installing (`steward_app::update::install`) needs the user's yes: the answer
+to "Install steward X now? [y/N]" on a terminal, `steward update --yes` (which
+`--json` and a run without a terminal need), or the window's Install steward X.
+Nothing is written, unpacked or run before the download passed the checks
+above on its complete bytes. Downloads go to `updates/<version>/` in steward's
+data directory (mode 0700 on unix), never beside a `--db` file; the version
+folders of earlier updates are removed first. Programs run by absolute path
+with argument lists, never through a shell, with no standard input. steward
+never asks for administrator rights. What each kind replaces:
+
+- NSIS setup: the setup runs detached with `/P` (passive: a progress bar, no
+  questions), plus `/R` (start the window again) only when the window asked;
+  the CLI never passes `/R`. Read in cargo-packager 0.11.8's `installer.nsi`:
+  in passive mode it closes a running `steward-gui.exe` and skips the old
+  uninstaller, so `%LOCALAPPDATA%\steward\data` inside the install folder
+  survives. steward exits at once, so its files are free.
+- MSI: `%SystemRoot%\System32\msiexec.exe /i <msi> /passive /norestart`,
+  detached. Windows Installer shows its own administrator prompt; steward does
+  not start again.
+- AppImage: the file `APPIMAGE` names, which must be an existing regular file
+  given by its absolute path. The new file is written beside it as a hidden
+  file, gets the old one's permissions and is renamed over it.
+- macOS app: the `.app` bundle the program runs from
+  (`<bundle>/Contents/MacOS/<program>`). The `.app.tar.gz` is unpacked with
+  `/usr/bin/tar` into a new hidden folder beside the bundle (same volume),
+  which must hold `steward.app/Contents/MacOS/steward` and `steward-gui`; the
+  old bundle is renamed aside, the new one renamed in, the old one deleted. A
+  folder the user cannot write gets a message, never an administrator prompt.
+- Archives: the folder holding the archive's `install-kind` marker (the
+  program's folder, or for the window of the macOS archive the folder holding
+  `steward.app`). The archive is unpacked with the system's `tar`
+  (`%SystemRoot%\System32\tar.exe` on Windows, `/usr/bin/tar` or `/bin/tar` on
+  unix) into a new hidden folder inside it, whose top folder
+  `steward-<version>-<target>/` must hold the target's programs and marker.
+  Then for each of its entries: a `<name>.old` left by the last update is
+  removed, the current `<name>` is renamed to `<name>.old` (Windows allows that
+  for a running program) and the new one moved in. Any failure undoes the steps
+  done, in reverse. Files of the user's own in that folder are not touched.
+- `.deb`: never installed by steward; apt and dpkg own it. steward shows the
+  download address and `sudo apt install ./steward_X_amd64.deb`.
+
+After an in-place replacement the window starts the new copy (the AppImage,
+`/usr/bin/open -n <bundle>` on macOS, the new `steward-gui` otherwise) and
+quits; the CLI says to run steward again. There is no lock against two updates
+at once (two windows, or the window and the CLI): the later one wins or fails.
 
 The release side (`RELEASING.md`, "The updater's signing key"): only the
 release workflow's `sign` job gets the password-protected secret key and its

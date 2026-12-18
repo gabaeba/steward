@@ -10,10 +10,11 @@ use steward_app::check::{CheckOptions, CheckReport};
 use steward_app::settings::{
     MAX_WAIT_DAYS, OpenOn, Settings, Stopped, UpdateSettings, WslScan, WslSettings,
 };
+use steward_app::update::{self, Asset, Kind, Latest, Report};
 use steward_app::updates::{Confidence, Judged, Label, Updates, same_update};
 use steward_app::{ScanOptions, ScanResult};
 use steward_core::diff::{Changes, Direction, diff};
-use steward_core::text::format_utc;
+use steward_core::text::{format_day, format_utc};
 use steward_core::{
     Capability, CapabilityStatus, Component, ComponentKind, EnvKind, Environment, Finding,
     ScanReport, Severity,
@@ -1408,8 +1409,117 @@ pub fn check_summary(r: &CheckReport) -> String {
             )
         ));
     }
+    if let Some(Latest::Newer(feed)) = &r.steward {
+        s.push_str(&format!(
+            ". steward {} is available: see Settings, Updates",
+            feed.version
+        ));
+    }
     s.push('.');
     s
+}
+
+/// The Updates card's first line: the running version and how this copy was installed, or why
+/// it cannot update itself.
+pub fn running_copy(kind: &std::result::Result<Kind, String>) -> String {
+    match kind {
+        Ok(kind) => format!("steward {}, {}", update::INSTALLED, kind.title()),
+        Err(why) => format!("steward {}: {why}", update::INSTALLED),
+    }
+}
+
+/// What Check for updates found, for the Updates card.
+#[derive(Debug, PartialEq)]
+pub struct UpdateResult {
+    pub summary: String,
+    pub failed: bool,
+    /// The newer release's notes, plain text.
+    pub notes: String,
+    /// The Install control's name, and what pressing it does, when this copy can update itself.
+    pub install: Option<(String, &'static str)>,
+    /// The `.deb` notice, or why this copy cannot install the newer release.
+    pub note: Option<String>,
+}
+
+pub fn update_result(r: &Report) -> UpdateResult {
+    let (summary, notes) = match &r.latest {
+        Latest::NoInformation => (
+            "The latest release publishes no update information yet.".to_string(),
+            "",
+        ),
+        Latest::UpToDate { .. } => ("Up to date: this is the latest release.".into(), ""),
+        Latest::NothingNewer { version } => (
+            format!("The latest release, {version}, is not newer: nothing to update."),
+            "",
+        ),
+        Latest::Newer(feed) => {
+            let published = feed.published_ms.map_or(String::new(), |ms| {
+                format!(", published {}", format_day(ms))
+            });
+            (
+                format!("steward {} is available{published}.", feed.version),
+                feed.notes.as_str(),
+            )
+        }
+        Latest::Failed { why } => (
+            format!("steward's latest release could not be read: {why}"),
+            "",
+        ),
+    };
+    let note = match (&r.latest, &r.asset, &r.unavailable) {
+        (_, Some(Asset::Notice { name, url, command }), _) => Some(format!(
+            "apt manages this copy: download {name} from {url} and install it with `{command}`."
+        )),
+        (Latest::Newer(_), _, Some(why)) => Some(format!("This copy cannot update itself: {why}.")),
+        _ => None,
+    };
+    UpdateResult {
+        summary,
+        failed: matches!(r.latest, Latest::Failed { .. }),
+        notes: notes.to_string(),
+        install: r
+            .installable()
+            .map(|(feed, kind)| (install_name(&feed.version), install_effect(kind))),
+        note,
+    }
+}
+
+/// The Install control's accessible name and label.
+pub fn install_name(version: &str) -> String {
+    format!("Install steward {version}")
+}
+
+/// What Install does for a copy of `kind`.
+pub fn install_effect(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Nsis => {
+            "Downloads the setup and checks its signature. The setup then closes this window, \
+             replaces steward and opens the window again."
+        }
+        Kind::Msi => {
+            "Downloads the package and checks its signature. Windows Installer then asks for \
+             administrator rights, closes this window and replaces steward; open steward again \
+             when it is done."
+        }
+        Kind::AppImage | Kind::App | Kind::Archive => {
+            "Downloads the release file and checks its signature, then replaces steward's files, \
+             opens the new window and closes this one."
+        }
+        Kind::Deb => "apt installs this copy.",
+    }
+}
+
+/// Why Install cannot start now: a scan, an online check or a deletion is running or open.
+pub fn install_refused(scanning: bool, check_open: bool, deleting: bool) -> Option<&'static str> {
+    if scanning {
+        Some("Wait for the scan to finish before installing.")
+    } else if check_open {
+        Some("Wait for the online check to finish, or close its list, before installing.")
+    } else if deleting {
+        Some("Wait for the deletion to finish before installing.")
+    } else {
+        None
+    }
 }
 
 /// The settings with the "Exclude names" field's text as `check.exclude`: one entry per line or
@@ -2400,5 +2510,178 @@ mod tests {
         // vim updated and scanned again: nothing is left to say.
         u.items.remove(0);
         assert_eq!(attention_now(&u, &names), None);
+    }
+
+    fn newer(version: &str) -> Latest {
+        Latest::Newer(steward_online::steward::Feed {
+            version: version.into(),
+            published_ms: steward_core::text::parse_utc("2026-12-20T10:00:00Z"),
+            notes: "Faster scans.\nA fix.".into(),
+            signatures: Default::default(),
+        })
+    }
+
+    #[test]
+    fn the_updates_card_offers_install_only_to_a_copy_that_can_install() {
+        let download = Some(Asset::Download {
+            name: "steward_9.0.0_x64-setup.exe".into(),
+        });
+        let report = |kind, latest, asset, unavailable: Option<&str>| Report {
+            installed: update::INSTALLED,
+            kind,
+            latest,
+            asset,
+            unavailable: unavailable.map(str::to_string),
+        };
+
+        let r = update_result(&report(
+            Some(Kind::Nsis),
+            newer("9.0.0"),
+            download.clone(),
+            None,
+        ));
+        assert_eq!(
+            r.summary,
+            "steward 9.0.0 is available, published 2026-12-20."
+        );
+        assert_eq!(r.notes, "Faster scans.\nA fix.");
+        assert_eq!(
+            r.install,
+            Some((
+                "Install steward 9.0.0".to_string(),
+                install_effect(Kind::Nsis)
+            ))
+        );
+        assert_eq!((r.note, r.failed), (None, false));
+        assert!(install_effect(Kind::Nsis).contains("opens the window again"));
+        assert!(install_effect(Kind::Msi).contains("administrator rights"));
+        assert!(!install_effect(Kind::Msi).contains("opens the window again"));
+
+        // No key, no marker, or apt: no Install, and the card says why.
+        let r = update_result(&report(
+            Some(Kind::Nsis),
+            newer("9.0.0"),
+            download.clone(),
+            Some(update::NO_KEY),
+        ));
+        assert_eq!(r.install, None);
+        assert_eq!(
+            r.note.as_deref(),
+            Some("This copy cannot update itself: no signing key is built into this steward.")
+        );
+        let r = update_result(&report(
+            None,
+            newer("9.0.0"),
+            None,
+            Some(update::NOT_FROM_A_RELEASE),
+        ));
+        assert_eq!(r.install, None);
+        assert!(r.note.unwrap().contains("not installed from a release"));
+        let notice = Asset::Notice {
+            name: "steward_9.0.0_amd64.deb".into(),
+            url: "https://github.com/gabaeba/steward/releases/download/v9.0.0/steward_9.0.0_amd64.deb"
+                .into(),
+            command: "sudo apt install ./steward_9.0.0_amd64.deb".into(),
+        };
+        let r = update_result(&report(Some(Kind::Deb), newer("9.0.0"), Some(notice), None));
+        assert_eq!(r.install, None);
+        assert!(
+            r.note
+                .unwrap()
+                .contains("sudo apt install ./steward_9.0.0_amd64.deb")
+        );
+
+        // Nothing newer: no Install and no reason why not.
+        for (latest, summary) in [
+            (
+                Latest::UpToDate {
+                    version: update::INSTALLED.into(),
+                },
+                "Up to date: this is the latest release.",
+            ),
+            (
+                Latest::NoInformation,
+                "The latest release publishes no update information yet.",
+            ),
+            (
+                Latest::NothingNewer {
+                    version: "0.0.1".into(),
+                },
+                "The latest release, 0.0.1, is not newer: nothing to update.",
+            ),
+        ] {
+            let r = update_result(&report(
+                Some(Kind::Nsis),
+                latest,
+                None,
+                Some(update::NO_KEY),
+            ));
+            assert_eq!(
+                (r.summary.as_str(), &r.install, &r.note),
+                (summary, &None, &None)
+            );
+        }
+        let r = update_result(&report(
+            Some(Kind::Nsis),
+            Latest::Failed {
+                why: "HTTP 500".into(),
+            },
+            None,
+            None,
+        ));
+        assert!(r.failed && r.summary.ends_with("HTTP 500"));
+
+        assert_eq!(
+            running_copy(&Ok(Kind::Archive)),
+            format!("steward {}, archive", update::INSTALLED)
+        );
+        assert!(running_copy(&Err(update::NOT_FROM_A_RELEASE.into())).ends_with("unavailable"));
+    }
+
+    #[test]
+    fn an_update_waits_for_scans_checks_and_deletions() {
+        assert_eq!(install_refused(false, false, false), None);
+        assert!(
+            install_refused(true, false, false)
+                .unwrap()
+                .contains("scan")
+        );
+        assert!(
+            install_refused(false, true, false)
+                .unwrap()
+                .contains("online check")
+        );
+        assert!(
+            install_refused(false, false, true)
+                .unwrap()
+                .contains("deletion")
+        );
+    }
+
+    #[test]
+    fn a_check_names_a_newer_steward() {
+        let mut r = CheckReport {
+            items: Vec::new(),
+            usage: Vec::new(),
+            advisories_unread: 0,
+            notes_unread: 0,
+            duration_ms: 1500,
+            stopped: false,
+            steward: None,
+        };
+        assert_eq!(
+            check_summary(&r),
+            "Checked online in 1.5 s. No request was sent."
+        );
+        r.steward = Some(newer("9.0.0"));
+        assert_eq!(
+            check_summary(&r),
+            "Checked online in 1.5 s. No request was sent. steward 9.0.0 is available: see \
+             Settings, Updates."
+        );
+        r.steward = Some(Latest::UpToDate {
+            version: update::INSTALLED.into(),
+        });
+        assert!(!check_summary(&r).contains("available"));
     }
 }

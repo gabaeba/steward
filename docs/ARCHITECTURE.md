@@ -14,8 +14,8 @@ steward-gui ─┘        │                                    ▲
 
 `steward-online` is the only crate with an HTTP client. `steward-cli` creates
 the client (`steward_online::http::Https`) for `steward check` and
-`steward update`, and `steward-gui` for its check after Send this list; nothing
-else does. Both
+`steward update`, and `steward-gui` for its check after Send this list and for
+Check for updates and Install; nothing else does. Both
 front ends depend on `steward-online` for that type and for `Source`.
 
 `steward-cli` also uses `steward-core` and `steward-store` types and
@@ -29,9 +29,9 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `update` (steward's own updater: feed, release file, signature check), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
-| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list |
+| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
 `crates/xtask` is the release tool (`docs/RELEASING.md`), run with `cargo run -p xtask`: tooling
 outside the diagram, never shipped and used by no other crate.
@@ -118,8 +118,8 @@ question deletes the row.
 
 ## Updater (`steward_app::update`)
 
-ADR-028. The first of three passes: it reads steward's feed, picks the release file and
-checks signatures; nothing is installed yet.
+ADR-028. It reads steward's feed, picks the release file, checks its signature and, after the
+user's yes, installs it.
 
 - `steward_online::steward` holds the feed address, `package_url` (the address of one
   release file, built only from a plain `x.y.z` and a plain file name) and `feed`, the parser
@@ -141,6 +141,30 @@ checks signatures; nothing is installed yet.
 - The online check adds a disclosure for `steward` (unless turned off) and, after GitHub,
   asks the feed once. `CheckReport::steward` carries the result; nothing about it is stored,
   neither an answer nor a failed attempt.
+- `Report::installable` says when this copy can install the newer release (a file for it,
+  nothing making updates unavailable). `install` takes the copy (`Installed`: kind, running
+  executable, `APPIMAGE`, the download folder `downloads()`, which is `updates` in the data
+  directory) and whether the window asked. It finds where the kind installs before
+  downloading (`appimage_file`, `app_bundle`, `archive_root`), gets the bytes from `download`,
+  which returns them only verified, saves them in `updates/<version>/` and runs the kind's
+  step: the NSIS setup (`setup_command`: `/P`, and `/R` only for the window) or msiexec
+  (`msi_command`) started detached, the AppImage replaced by `replace_file`, the macOS bundle
+  or the archive's entries unpacked by the system's `tar` (`tar_command`) beside them and
+  moved in by `swap`, which sets each current entry aside as `<name>.old` and undoes every
+  step on a failure. For the window it then starts the new copy (`relaunch_command`) and says
+  the window may quit (`Done::exit`). Every program runs by absolute path with argv; `run` and
+  `start` refuse anything else.
+
+Install flow (`steward update`, or the window's Install steward X):
+
+```
+report ──► installable? ──► yes from the user ──► install
+                                                   ├─ place: setup / AppImage / bundle / archive root
+                                                   ├─ download ──► verify (key, signature, file:<asset>)
+                                                   ├─ save in updates/<version>/
+                                                   └─ setup or msiexec (detached; caller exits)
+                                                      or tar ──► swap ──► relaunch (window only)
+```
 
 ## Updates (`steward_app::updates`)
 
@@ -261,7 +285,8 @@ mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`, the
 environments a check covers (`checkable`), the update groups by label
 (`label_groups`, with low confidence marked), the attention summary and the
 notification decision, which links may open (`openable`), and the settings fields
-(`with_exclude`, `with_wait`, which validate with `Settings::validate`).
+(`with_exclude`, `with_wait`, which validate with `Settings::validate`), and the Updates
+card (`running_copy`, `update_result`, `install_refused`).
 
 Threads and data flow:
 
@@ -294,6 +319,18 @@ Threads and data flow:
   Settings changed while the list is open do not change what is sent. While a
   check is listed or running, Scan and Delete are refused; while a scan or a
   deletion runs, Check online is.
+- Settings, Updates: the running version and the install kind, read once when the window
+  opens (`update::install_kind` of the running executable). Check for updates runs
+  `update::report` on a new `steward-update` thread; the card shows what
+  `model::update_result` makes of it (the newer version, its date, its notes as plain text
+  in a box of bounded height, and Install steward X when `Report::installable` holds, or the
+  `.deb` notice, or why this copy cannot update itself, or the error). Install steward X runs
+  `update::install` on another `steward-update` thread, with a status text and the elapsed
+  seconds; when the setup started or the files were replaced and the new window started,
+  the window quits (`cx.quit`). Install is refused while a scan, a check or a deletion runs
+  or is open (`model::install_refused`), and Scan, Check online and Delete are refused while
+  an update installs. After an online check whose `CheckReport::steward` is newer, the
+  status line names it and points to Settings, Updates (`model::check_summary`).
 - While the settings file is invalid, Check online builds no plan and sends
   nothing, as `steward check` refuses: defaults would drop `check.exclude` and
   `check.disabled_sources`.

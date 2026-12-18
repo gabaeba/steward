@@ -118,6 +118,8 @@ mod tests {
             "0.02.0",
             "0.2.0-beta",
             "0.2.0/../x",
+            "+0.2.0",
+            "0.+2.0",
             "",
         ] {
             assert_eq!(package_url(version, "a.zip"), None, "{version}");

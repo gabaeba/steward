@@ -6,7 +6,8 @@ Windows, macOS, Linux and WSL, written in Rust.
 steward answers "what is installed on this machine, where did it come from,
 and what changed since last time?" It runs locally, stores its history in a
 local SQLite file and needs no account or LLM. It uses the network only when
-you run `steward check`, which shows what it sends first, or `steward update`.
+you run `steward check`, which shows what it sends first, or `steward update`,
+or press Check online, Check for updates or Install in the window.
 
 ## Status
 
@@ -15,7 +16,9 @@ Phase 1 (foundation) is on `development`, not yet released to `main`: a
 detection. Phase 2 is in progress and adds a desktop window, `steward-gui`,
 over the same data (see [Desktop window](#desktop-window)) and an online
 check for newer versions and security advisories (see
-[Online check](#online-check)). Nothing updates or removes anything. See
+[Online check](#online-check)). Nothing updates or removes anything, except that
+steward can replace itself with a newer steward, signed with its key, after you
+said yes ([Updating steward](#updating-steward)). See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -196,24 +199,51 @@ What it cannot judge: Chocolatey packages, Python, Java, Rust and .NET have no
 advisory source, so their updates stay "Insufficient information". A Python, Java
 or .NET release line that has ended still reads "Manual migration required". An
 update from Ubuntu's or Debian's own archive can be safe although apt gives no
-release date; the explanation says so. Nothing is ever installed.
+release date; the explanation says so. None of these updates is ever installed.
 
 ## Updating steward
 
 ```sh
-./target/release/steward update            # installed version, newest release and its notes
-./target/release/steward update --json
+steward update                  # installed version, newest release and its notes; asks before installing
+steward update --check          # only report
+steward update --yes            # install without asking (needed without a terminal, and with --json)
+steward update --json --check
 ```
 
 `steward update` asks github.com, which redirects to
 release-assets.githubusercontent.com, for one public file that names steward's
 latest release; it sends no name and no version. It says whether a newer steward
-exists, with its notes, and which release file would replace this copy. A
-`.deb` install gets the download address and `sudo apt install ./steward_X_amd64.deb`
-instead, and a copy built from source or not installed from a release cannot
-update itself. It only reports for now: installing comes later, and every file
-must pass a signature check first ([docs/SECURITY.md](docs/SECURITY.md),
-"Updates"). `steward check` also says when a newer steward exists.
+exists, with its notes, and which release file would replace this copy. When
+this copy can update itself it asks `Install steward X now? [y/N]`; on yes it
+downloads that file from the same hosts, checks its signature against the key
+built into steward, and only then installs it:
+
+- the Windows setup runs on its own with a progress bar, closes a running
+  window and replaces steward; your data in the install folder stays;
+- the MSI runs through Windows Installer, which asks for administrator rights
+  (steward itself never does) and does not start steward again;
+- an AppImage, the macOS app and the archives replace their own files in place;
+  run steward again afterwards. An archive keeps the old files as `<name>.old`
+  until the next update.
+
+A `.deb` install gets the download address and
+`sudo apt install ./steward_X_amd64.deb` instead, and a copy built from source
+or not installed from a release cannot update itself. Without a terminal, and
+with `--json`, nothing is installed unless you pass `--yes`. The exit code is 0
+when steward is up to date, when there is nothing to do, when you said no and
+when the install started or finished; it is not 0 when the feed could not be
+read or the download, its check or the install failed. Every file must pass the
+signature check first ([docs/SECURITY.md](docs/SECURITY.md), "Updates"); until
+the release key is built in, every file is refused. `steward check` also says
+when a newer steward exists, or that steward's feed could not be read.
+
+In the window, Settings has an Updates card: the running version and how it was
+installed, and Check for updates, which asks the same feed. When this copy can
+update itself it offers Install steward X, which downloads, checks and installs
+the release while the card shows how long it has been running, then starts the
+new window (or lets the setup start it) and closes. Install waits while a scan,
+an online check or a deletion runs, and those wait for the update. After an
+online check that found a newer steward, the window's status line says so.
 
 ## Desktop window
 
@@ -234,7 +264,8 @@ dimensions, failed attempts, support dates, advisories, release notes and the
 numbered sources. A label with low confidence has a dashed chip and a "low
 confidence" tag. A release-notes link opens in the browser only when you click it,
 and only for a `https://github.com/` address; every other address shows as
-text. Check online is the window's only way onto the network: it first shows
+text. Check online is the window's only way onto the network besides Settings,
+Updates (see [Updating steward](#updating-steward)): it first shows
 the full list of what the check would send, from the same plan as
 `steward check --dry-run`, and sends nothing until you press Send this list
 (Cancel sends nothing). While the settings file is invalid it checks nothing,

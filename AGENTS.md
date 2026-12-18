@@ -93,8 +93,17 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   `crates/steward-online`), never in discovery, and follows "Network access" in `docs/SECURITY.md`: HTTPS only,
   one shared client with caching and per-source rate limits, no user, host,
   machine or repository identifiers in requests, and every response treated
-  as untrusted text that is never executed or turned into a command. Tests
+  as untrusted text that is never executed or turned into a command; the one
+  exception is a steward release file that passed `update::verify`. Tests
   answer from recorded responses and never touch the network.
+- The updater (`steward_app::update`) replaces only steward's own files (the
+  setup or MSI it downloaded, the AppImage file, the app bundle, the entries of
+  the archive's own folder), only with a release file that passed `verify`
+  with the built-in key, and never without the user's yes (the terminal's
+  answer, `--yes`, or the window's Install). It runs programs by absolute path
+  with argv, never through a shell, and never asks for administrator rights.
+  Tests never start an installer, msiexec, or `tar` on a real install, and
+  replace files only in temp folders.
 - Use only free sources that need no account. Anything paid or needing an
   account or key needs explicit approval first.
 

@@ -1040,6 +1040,32 @@ Gates passed on Windows (264 tests, 4 ignored) and on Linux with the aarch64 cro
 caught by a test, and two more (a wrong marker word, the marker packaged into another folder)
 each stopped `xtask installers`.
 
+## R2: updater, pass 3: installing (2026-12-18)
+
+No install step ran on a real install: no setup, msiexec, `tar` on an install or new copy was
+started, by a test or by hand, and the window was not opened.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 274 passed, 4 ignored | pass: 275 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check (clippy `-D warnings` inside WSL with stand-in C tools) passed for
+`aarch64-apple-darwin` and `x86_64-apple-darwin`. `ui-automation.ps1` was checked only with
+PowerShell's parser (no errors), not run.
+
+78 rules of the updater, each broken once in a throwaway clone (version decision, plain
+versions, addresses, the file per kind and target, the marker, every check in `verify`,
+`download`, redirects, the feed's caps and shape, nothing stored by a check, every program and
+its arguments, the install folders, the swap and its rollback, the AppImage replacement, the
+download folder, the yes before installing, what the window offers): 74 were caught at once.
+The four others (a version with a `+`, a relative `APPIMAGE` naming an existing file, other
+folders among the downloads, the `.deb` notice counted as installable) each got a test, and
+then each break was caught too.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

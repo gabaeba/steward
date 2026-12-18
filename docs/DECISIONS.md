@@ -815,11 +815,14 @@ closed pull request, no issue, no secret and no release.
 ## ADR-028: Updater
 
 Status: accepted on 2026-12-18. Decided on 2026-12-18: steward updates itself, in three
-passes. Two are built. The first reads the feed, chooses the file and checks signatures, and
-`steward update` only reports. The second marks every package with its install kind, signs
-every release file in a `sign` job, writes `latest.json` and checks them all in a `verify` job
-before the release job may publish (`RELEASING.md`). Installing comes in the third.
-`SECURITY.md`, "Updates", holds the verification rules as built.
+passes, all three built. The first reads the feed, chooses the file and checks signatures, and
+`steward update` reports. The second marks every package with its install kind, signs every
+release file in a `sign` job, writes `latest.json` and checks them all in a `verify` job
+before the release job may publish (`RELEASING.md`). The third installs: `steward update`
+asks before installing (or takes `--yes`), the window's Settings has an Updates card with
+Check for updates and Install, and each install kind has its step. A release still waits for
+the signing key: until it is built in, every file is refused and no release can publish.
+`SECURITY.md`, "Updates", holds the verification rules and the install steps as built.
 
 1. Mechanism: an updater of steward's own on `steward-online`'s HTTPS client, which stays the
    only one, plus `minisign-verify` 0.3.2 for signatures (one crate, MIT, no dependencies, by

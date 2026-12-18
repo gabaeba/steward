@@ -565,18 +565,26 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
     if report.stopped {
         println!("The check was stopped: what it did not ask is insufficient information.");
     }
-    if let Some(Latest::Newer(feed)) = &report.steward {
-        println!(
+    match &report.steward {
+        Some(Latest::Newer(feed)) => println!(
             "steward {} is available: run `steward update`.",
             feed.version
-        );
+        ),
+        Some(Latest::Failed { why }) => {
+            println!("steward's own latest release could not be read: {why}")
+        }
+        _ => {}
     }
     println!("Done in {}.", secs(u128::from(report.duration_ms)));
 }
 
-pub fn print_update(r: &update::Report, json: bool) {
+/// The report of `steward update`. `installed` says what installing did; only JSON carries it,
+/// text prints it after the question.
+pub fn print_update(r: &update::Report, installed: Option<&str>, json: bool) {
     if json {
-        print_json(&json!(r));
+        let mut v = json!(r);
+        v["installed"] = json!(installed);
+        print_json(&v);
         return;
     }
     match r.kind {

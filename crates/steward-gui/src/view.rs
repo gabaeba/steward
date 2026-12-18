@@ -1,7 +1,8 @@
 //! The window: top bar, sidebar and pages. Every user action goes through [`Root::handle`];
 //! what the pages show comes from `model`. Store reads and writes run on GPUI's background
-//! executor and scans on their own thread, so the UI thread never waits for IO, except for
-//! saving the small settings file.
+//! executor and scans, checks and steward's own update on their own threads, so the UI thread
+//! never waits for IO, except for saving the small settings file and reading the install-kind
+//! marker once.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use gpui::{
 };
 use steward_app::check::{self, CheckOptions, CheckReport, Plan};
 use steward_app::settings::{HISTORY_RANGE, OpenOn, Settings, Stopped, Theme, UpdateSettings};
+use steward_app::update::{self, Kind, Report};
 use steward_app::updates::{self, Judged, Label, NOT_JUDGED, Updates};
 use steward_app::{ScanOptions, ScanResult};
 use steward_core::text::{format_day, now_ms};
@@ -137,6 +139,20 @@ enum Msg {
     OpenUrl(String),
     Source(Source),
     Notifications,
+    CheckForUpdates,
+    InstallUpdate,
+}
+
+/// Where Check for updates and Install are.
+enum SelfUpdate {
+    Idle,
+    Checking,
+    Checked(Box<Report>),
+    /// Downloading, checking and installing the newer release of the report.
+    Installing {
+        report: Box<Report>,
+        started: Instant,
+    },
 }
 
 /// Where the online check is.
@@ -206,6 +222,12 @@ pub struct Root {
     wait_error: Option<String>,
     line_wait: Entity<TextInput>,
     line_wait_error: Option<String>,
+    /// The running executable, and how it was installed (read once, when the window opens).
+    exe: Option<PathBuf>,
+    install_kind: Result<Kind, String>,
+    self_update: SelfUpdate,
+    /// Why the last Check for updates or Install failed.
+    update_error: Option<String>,
     scanning: Option<Instant>,
     busy: bool,
     check: CheckState,
@@ -329,6 +351,7 @@ impl Root {
         }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let exe = std::env::current_exe().ok();
         let mut this = Self {
             db,
             config,
@@ -351,6 +374,13 @@ impl Root {
             wait_error: None,
             line_wait,
             line_wait_error: None,
+            install_kind: exe
+                .as_deref()
+                .ok_or_else(|| update::NOT_FROM_A_RELEASE.to_string())
+                .and_then(update::install_kind),
+            exe,
+            self_update: SelfUpdate::Idle,
+            update_error: None,
             scanning: None,
             busy: false,
             check: CheckState::Idle,
@@ -600,6 +630,8 @@ impl Root {
                 self.settings.notifications.enabled = !self.settings.notifications.enabled;
                 self.save_settings();
             }
+            Msg::CheckForUpdates => self.check_for_updates(window, cx),
+            Msg::InstallUpdate => self.install_update(window, cx),
         }
         cx.notify();
     }
@@ -608,10 +640,118 @@ impl Root {
         matches!(self.check, CheckState::Idle)
     }
 
+    fn updating(&self) -> bool {
+        matches!(self.self_update, SelfUpdate::Installing { .. })
+    }
+
+    /// Check for updates: asks steward's feed on its own thread. Pressing it is the request to
+    /// go online, as running `steward update` is.
+    fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(
+            self.self_update,
+            SelfUpdate::Checking | SelfUpdate::Installing { .. }
+        ) {
+            return;
+        }
+        let Some(exe) = self.exe.clone() else {
+            self.update_error = Some("steward could not find its own program file.".into());
+            return;
+        };
+        self.self_update = SelfUpdate::Checking;
+        self.update_error = None;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = on_thread("steward-update", move || {
+                let https = Https::new().map_err(anyhow::Error::msg)?;
+                Ok(update::report(&https, &exe, update::PUBLIC_KEY))
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(report) => this.self_update = SelfUpdate::Checked(Box::new(report)),
+                    Err(e) => {
+                        this.self_update = SelfUpdate::Idle;
+                        this.update_error = Some(format!("Check for updates failed: {e:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Install steward X: downloads the release file on its own thread, checks its signature and
+    /// runs the install step of this copy's kind, which starts the new window. The window then
+    /// quits. Refused while a scan, an online check or a deletion runs or is open.
+    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let SelfUpdate::Checked(report) = &self.self_update else {
+            return;
+        };
+        let Some((feed, kind)) = report.installable() else {
+            return;
+        };
+        if let Some(why) =
+            model::install_refused(self.scanning.is_some(), !self.check_idle(), self.busy)
+        {
+            self.status = Some(why.into());
+            return;
+        }
+        let Some(exe) = self.exe.clone() else {
+            return;
+        };
+        let feed = feed.clone();
+        let SelfUpdate::Checked(report) =
+            std::mem::replace(&mut self.self_update, SelfUpdate::Idle)
+        else {
+            return;
+        };
+        self.self_update = SelfUpdate::Installing {
+            report,
+            started: Instant::now(),
+        };
+        self.update_error = None;
+        self.status = None;
+        let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        cx.spawn_in(window, async move |this, cx| {
+            let result = on_thread("steward-update", move || {
+                let https = Https::new().map_err(anyhow::Error::msg)?;
+                let downloads =
+                    update::downloads().context("no home directory to download into")?;
+                let installed = update::Installed {
+                    kind,
+                    exe: &exe,
+                    appimage: appimage.as_deref(),
+                    downloads: &downloads,
+                };
+                update::install(&https, &feed, &installed, true, update::PUBLIC_KEY)
+                    .map_err(anyhow::Error::msg)
+            })
+            .await;
+            this.update(cx, |this, cx| {
+                let state = std::mem::replace(&mut this.self_update, SelfUpdate::Idle);
+                match result {
+                    // The setup runs, or the new window started: this one makes way.
+                    Ok(done) if done.exit => cx.quit(),
+                    Ok(done) => this.status = Some(done.text),
+                    Err(e) => {
+                        if let SelfUpdate::Installing { report, .. } = state {
+                            this.self_update = SelfUpdate::Checked(report);
+                        }
+                        this.update_error = Some(format!("The update failed: {e:#}"));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.redraw_while(window, cx, Self::updating);
+    }
+
     /// Check online: works out the environments (decided before M7, ADR-023) and the list of what a check
     /// sends, off the UI thread, and shows it. Nothing is sent.
     fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.check_idle() || self.scanning.is_some() || self.busy {
+        if !self.check_idle() || self.scanning.is_some() || self.busy || self.updating() {
             return;
         }
         self.page = Page::Updates;
@@ -778,7 +918,7 @@ impl Root {
     }
 
     fn start_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning.is_some() || self.busy || !self.check_idle() {
+        if self.scanning.is_some() || self.busy || !self.check_idle() || self.updating() {
             return;
         }
         let mut opts = ScanOptions::from_settings(&self.settings);
@@ -919,6 +1059,10 @@ impl Root {
             );
             return;
         }
+        if self.updating() {
+            self.status = Some("Wait for the update to finish before deleting data.".into());
+            return;
+        }
         let default = steward_app::default_db().ok().as_deref() == Some(self.db.as_path());
         let registry = if cfg!(windows) && default {
             format!(
@@ -948,7 +1092,10 @@ impl Root {
             }
             let ok = this
                 .update(cx, |this, _| {
-                    let free = this.scanning.is_none() && !this.busy && this.check_idle();
+                    let free = this.scanning.is_none()
+                        && !this.busy
+                        && this.check_idle()
+                        && !this.updating();
                     this.busy = free;
                     free
                 })
@@ -1126,7 +1273,7 @@ impl Root {
             Some(ms) => format!("last answer {}", model::ago(now_ms(), ms)),
             None => "never run".into(),
         };
-        let blocked = !self.check_idle();
+        let blocked = !self.check_idle() || self.updating();
         div()
             .flex()
             .items_center()
@@ -1208,8 +1355,9 @@ impl Root {
                         d.opacity(0.7).aria_description("A scan is running")
                     })
                     .when(blocked && self.scanning.is_none(), |d| {
-                        d.opacity(0.5)
-                            .aria_description("Unavailable while an online check is open")
+                        d.opacity(0.5).aria_description(
+                            "Unavailable while an online check is open or an update installs",
+                        )
                     })
                     .child(scan_label),
             )
@@ -1927,6 +2075,7 @@ impl Root {
                 let free = matches!(state, CheckState::Idle)
                     && self.scanning.is_none()
                     && !self.busy
+                    && !self.updating()
                     && !c.selectors.is_empty();
                 div().child(
                     self.control("check", Role::Button, "Check online", Msg::Check, cx)
@@ -1938,8 +2087,8 @@ impl Root {
                         .when(free, |d| d.hover(|s| s.opacity(0.9)))
                         .when(!free, |d| {
                             d.opacity(0.5).aria_description(
-                                "Unavailable while a scan, a deletion or another check is open, \
-                                 or with nothing to check",
+                                "Unavailable while a scan, a deletion, an update or another check \
+                                 is open, or with nothing to check",
                             )
                         })
                         .child("Check online"),
@@ -2749,6 +2898,105 @@ impl Root {
             ))
             .child(div().text_xs().text_color(p.muted).child(platform));
 
+        let checking = matches!(self.self_update, SelfUpdate::Checking);
+        let busy = checking || self.updating();
+        let mut steward_updates = section(p, "Updates").child(row(
+            &model::running_copy(&self.install_kind),
+            "Check for updates asks github.com, which redirects to \
+             release-assets.githubusercontent.com, for one public file about steward's latest \
+             release; it sends no name and no version. Nothing is installed before you press \
+             Install, and only a file signed with steward's release key.",
+            self.button(
+                "check-updates",
+                "Check for updates",
+                if checking {
+                    "Checking…"
+                } else {
+                    "Check for updates"
+                },
+                Msg::CheckForUpdates,
+                cx,
+            )
+            .when(busy, |d| {
+                d.opacity(0.5)
+                    .aria_description("Unavailable while steward checks or installs an update")
+            })
+            .into_any_element(),
+        ));
+        if let SelfUpdate::Checked(report) | SelfUpdate::Installing { report, .. } =
+            &self.self_update
+        {
+            let r = model::update_result(report);
+            steward_updates = steward_updates
+                .child(
+                    div()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .when(r.failed, |d| d.text_color(p.danger))
+                        .child(r.summary),
+                )
+                .when(!r.notes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .id("update-notes")
+                            .max_h(px(160.))
+                            .overflow_y_scroll()
+                            .mt_1()
+                            .p_2()
+                            .rounded_md()
+                            .bg(p.bg)
+                            .text_xs()
+                            .child(r.notes.clone()),
+                    )
+                })
+                .when_some(r.note, |d, note| {
+                    d.child(div().pt_1().text_color(p.muted).child(note))
+                });
+            if let SelfUpdate::Installing { started, .. } = &self.self_update {
+                let text = format!(
+                    "Downloading, checking and installing… {} s",
+                    started.elapsed().as_secs()
+                );
+                steward_updates = steward_updates.child(
+                    div()
+                        .id("update-status")
+                        .role(Role::Status)
+                        .aria_label(SharedString::from(text.clone()))
+                        .pt_2()
+                        .text_color(p.muted)
+                        .child(text),
+                );
+            } else if let Some((name, effect)) = r.install {
+                let refused =
+                    model::install_refused(self.scanning.is_some(), !self.check_idle(), self.busy);
+                steward_updates = steward_updates.child(row(
+                    &name,
+                    effect,
+                    self.control(
+                        "install-update",
+                        Role::Button,
+                        name.clone(),
+                        Msg::InstallUpdate,
+                        cx,
+                    )
+                    .px_4()
+                    .py_1()
+                    .bg(p.accent)
+                    .text_color(p.on_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(refused.is_none(), |d| d.hover(|s| s.opacity(0.9)))
+                    .when_some(refused, |d, why| d.opacity(0.5).aria_description(why))
+                    .child(name.clone())
+                    .into_any_element(),
+                ));
+            }
+        }
+        if let Some(e) = &self.update_error {
+            steward_updates =
+                steward_updates.child(div().pt_2().text_color(p.danger).child(e.clone()));
+        }
+
         let db_line = match &self.data {
             Some(d) => format!("{} · {}", self.db.display(), model::mib(d.db_bytes)),
             None => format!("{} · not created yet", self.db.display()),
@@ -2799,7 +3047,8 @@ impl Root {
             .child(row(
                 "Telemetry",
                 "None. steward contacts public sources only during an online check you start, \
-                 after showing everything it sends; nothing else is sent anywhere.",
+                 after showing everything it sends, and asks for its own releases when you press \
+                 Check for updates or Install; nothing else is sent anywhere.",
                 div().into_any_element(),
             ));
 
@@ -2813,6 +3062,7 @@ impl Root {
             .child(online)
             .child(recommendations)
             .child(notifications)
+            .child(steward_updates)
             .child(data)
             .into_any_element()
     }
@@ -2863,6 +3113,23 @@ async fn run_check(
         .context("starting the check thread")?;
     rx.await
         .unwrap_or_else(|_| Err(anyhow!("the check stopped without a result")))
+}
+
+/// Runs `work` on a new thread named `name` and returns its result, so a request that waits
+/// on the network never holds the UI thread or the background executor.
+async fn on_thread<R: Send + 'static>(
+    name: &'static str,
+    work: impl FnOnce() -> anyhow::Result<R> + Send + 'static,
+) -> anyhow::Result<R> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .name(name.into())
+        .spawn(move || {
+            let _ = tx.send(work());
+        })
+        .with_context(|| format!("starting the {name} thread"))?;
+    rx.await
+        .unwrap_or_else(|_| Err(anyhow!("the {name} thread stopped without a result")))
 }
 
 fn card(p: Palette) -> Div {

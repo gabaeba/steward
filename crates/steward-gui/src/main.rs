@@ -1,6 +1,7 @@
 //! `steward-gui`: the desktop window over the same local data as the `steward` CLI.
 //! Reads the store and runs scans through `steward-app`. It contacts public sources only for an
-//! online check, after showing everything the check sends and the user pressing Send this list.
+//! online check, after showing everything the check sends and the user pressing Send this list,
+//! and steward's own releases when the user presses Check for updates or Install.
 
 use std::path::PathBuf;
 
@@ -21,7 +22,8 @@ mod view;
     version,
     about = "Desktop window for steward: local-first, read-only workstation inventory. It \
              contacts public sources only after Check online has shown what it sends and you \
-             press Send this list"
+             press Send this list, and steward's own releases when you press Check for updates \
+             or Install"
 )]
 struct Args {
     /// Database file. Defaults to steward.db in the platform's local data directory.

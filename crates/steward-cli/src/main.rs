@@ -112,12 +112,23 @@ enum Command {
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
     },
-    /// Say whether a newer steward exists. Only reports; installs nothing.
+    /// Say whether a newer steward exists, and install it after you said yes.
     ///
     /// Running it is the request to go online: it asks github.com, which redirects to
     /// release-assets.githubusercontent.com, for one public file, the feed of steward's latest
-    /// release. It sends no name and no version.
-    Update,
+    /// release. It sends no name and no version. When a newer release exists and this copy can
+    /// update itself, it asks "Install steward X now?", then downloads the release file for this
+    /// copy from the same hosts, checks its signature against the key built into steward, and
+    /// runs its setup or replaces steward's files. It never asks for administrator rights; the
+    /// MSI's Windows Installer does.
+    Update {
+        /// Only report; never install.
+        #[arg(long, conflicts_with = "yes")]
+        check: bool,
+        /// Install without asking. Needed where there is no terminal to ask on, and with --json.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Say why a component has its label, with every source.
     Explain {
         /// Its name, its package name, or its key from `steward inventory --json`.
@@ -260,16 +271,7 @@ fn main() -> Result<()> {
             output::print_updates(&u, &settings.updates, now, cli.json);
             Ok(())
         }
-        Command::Update => {
-            let https = Https::new().map_err(anyhow::Error::msg)?;
-            let exe = std::env::current_exe().context("finding the running steward")?;
-            let report = update::report(&https, &exe, update::PUBLIC_KEY);
-            if let Latest::Failed { why } = &report.latest {
-                bail!("could not read steward's latest release: {why}");
-            }
-            output::print_update(&report, cli.json);
-            Ok(())
-        }
+        Command::Update { check, yes } => self_update(check, yes, cli.json),
         Command::Explain { name, env } => {
             let now = now_ms();
             let u = judged(&db, env, &Settings::load(&config()?)?, now)?;
@@ -411,7 +413,11 @@ fn check(
         if !(std::io::stdin().is_terminal() && std::io::stderr().is_terminal()) {
             bail!("nothing was sent: there is no terminal to ask on; pass --yes to send this list");
         }
-        if !confirmed(&mut std::io::stdin().lock(), &mut std::io::stderr())? {
+        if !confirmed(
+            "Send this?",
+            &mut std::io::stdin().lock(),
+            &mut std::io::stderr(),
+        )? {
             output::print_dry_run(&plan, "", json);
             return Ok(());
         }
@@ -432,9 +438,88 @@ fn judged(db: &Path, mut envs: Vec<String>, settings: &Settings, now: i64) -> Re
     updates(&open_existing(db)?, &envs, &opts, &settings.updates, now)
 }
 
-/// Asks whether to send the list just printed. Only a clear yes counts.
-fn confirmed(input: &mut impl BufRead, out: &mut impl Write) -> std::io::Result<bool> {
-    write!(out, "Send this? [y/N] ")?;
+/// `steward update`: reports, then installs a newer release this copy can install, after a yes
+/// on the terminal or `--yes`. `--check` only reports, and `--json` never asks.
+fn self_update(check: bool, yes: bool, json: bool) -> Result<()> {
+    let https = Https::new().map_err(anyhow::Error::msg)?;
+    let exe = std::env::current_exe().context("finding the running steward")?;
+    let report = update::report(&https, &exe, update::PUBLIC_KEY);
+    if let Latest::Failed { why } = &report.latest {
+        bail!("could not read steward's latest release: {why}");
+    }
+    let installable = report.installable().filter(|_| !check);
+    // With --json the report is printed once, with what the install did when it runs now.
+    if !(json && yes && installable.is_some()) {
+        output::print_update(&report, None, json);
+    }
+    let Some((feed, kind)) = installable else {
+        if check && !json && report.installable().is_some() {
+            println!("Run `steward update` without --check to install it.");
+        }
+        return Ok(());
+    };
+    let version = &feed.version;
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    match consent(yes, json, terminal) {
+        Consent::Given => {}
+        Consent::Refused(why) => {
+            bail!("nothing was installed: {why}; pass --yes to install steward {version}")
+        }
+        Consent::Ask => {
+            let question = format!("Install steward {version} now?");
+            if !confirmed(
+                &question,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )? {
+                println!("Nothing was installed.");
+                return Ok(());
+            }
+        }
+    }
+    let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let downloads = update::downloads().context("no home directory to download into")?;
+    let installed = update::Installed {
+        kind,
+        exe: &exe,
+        appimage: appimage.as_deref(),
+        downloads: &downloads,
+    };
+    let done = update::install(&https, feed, &installed, false, update::PUBLIC_KEY)
+        .map_err(|why| anyhow::anyhow!("could not install steward {version}: {why}"))?;
+    if json {
+        output::print_update(&report, Some(&done.text), true);
+    } else {
+        println!("{}", done.text);
+    }
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+enum Consent {
+    Given,
+    Ask,
+    Refused(&'static str),
+}
+
+/// Whether installing has the user's yes: `--yes`, or an answer on the terminal. `--json` never
+/// asks.
+fn consent(yes: bool, json: bool, terminal: bool) -> Consent {
+    match (yes, json, terminal) {
+        (true, _, _) => Consent::Given,
+        (false, true, _) => Consent::Refused("--json never asks"),
+        (false, false, false) => Consent::Refused("there is no terminal to ask on"),
+        (false, false, true) => Consent::Ask,
+    }
+}
+
+/// Asks `question` on the terminal. Only a clear yes counts.
+fn confirmed(
+    question: &str,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> std::io::Result<bool> {
+    write!(out, "{question} [y/N] ")?;
     out.flush()?;
     let mut answer = String::new();
     input.read_line(&mut answer)?;
@@ -519,8 +604,29 @@ mod tests {
             ("n\n", false),
             ("yes please\n", false),
         ] {
-            let sent = confirmed(&mut typed.as_bytes(), &mut Vec::new());
+            let mut asked = Vec::new();
+            let sent = confirmed(
+                "Install steward 0.2.0 now?",
+                &mut typed.as_bytes(),
+                &mut asked,
+            );
             assert_eq!(sent.ok(), Some(want), "{typed:?}");
+            assert_eq!(asked, b"Install steward 0.2.0 now? [y/N] ");
         }
+    }
+
+    #[test]
+    fn an_update_installs_only_after_a_yes() {
+        assert_eq!(consent(true, false, false), Consent::Given);
+        assert_eq!(consent(true, true, false), Consent::Given);
+        assert_eq!(consent(false, false, true), Consent::Ask);
+        assert_eq!(
+            consent(false, false, false),
+            Consent::Refused("there is no terminal to ask on")
+        );
+        assert_eq!(
+            consent(false, true, true),
+            Consent::Refused("--json never asks")
+        );
     }
 }
