@@ -476,7 +476,7 @@ and cannot change a classification or start an action.
 - A window started with `--db` or `--config` comes back after an update on the
   default database and settings: the new window starts without arguments.
 - A settings file with `steward` in `check.disabled_sources` is refused as
-  invalid by steward 0.1.x, which does not know that source.
+  invalid by steward 0.1.0 and 0.1.1, which do not know that source.
 
 ## Reporting
 

@@ -1071,7 +1071,13 @@ minisign 0.12), key id DE0E3064ACF26819, files in `~/steward-signing/` outside t
 Its public half is `PUBLIC_KEY`. The GitHub environment `release` was created with `main` as
 its only deployment branch and no required reviewer; `STEWARD_SIGNING_KEY` was added to it from
 the key file through a pipe whose bytes matched the file (same SHA-256), and
-`STEWARD_SIGNING_KEY_PASSWORD` was set in it by hand the same day. No repository secret exists. The sign and verify jobs have not run on GitHub yet.
+`STEWARD_SIGNING_KEY_PASSWORD` was set in it by hand the same day. No repository secret exists.
+The sign and verify jobs have not run on GitHub yet.
+
+Release 0.1.2 prepared on 2026-12-18: `cargo update` took block-buffer 0.12.3 and cc 1.15.0 and
+kept read-fonts 0.47 and skrifa 0.50 back, as in M8; the version was bumped with `xtask version`
+and its notes shortened. It is the first release with the updater, signatures and `latest.json`,
+and the first run of the sign and verify jobs.
 
 ## Phase 3, pass 1: policies and the planner (2026-12-18)
 

@@ -8,20 +8,22 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-18
+
+From this version on, steward can update itself; earlier versions are updated by hand once.
+
 ### Added
 
-- `steward update` and Check for updates in the window's Settings say whether a newer steward
-  exists and, after you say yes, install it once its signature checks out. `steward check` says
-  when one exists. The window stays open until its install is done, and `steward update` says
-  first when the Windows setup will close a running window.
-- Every release file comes with a minisign signature (`.minisig`), and each release carries
-  `latest.json`, which tells steward about the newest version.
-- `steward plan` lists the labelled updates as actions with the exact command that installs
-  the judged version, what it contacts and how to undo it; it runs nothing. Updates steward
-  must never make (skipped or unclear releases, kernels and drivers, Docker Desktop's distros)
-  are refused.
-- Policies in `policies.json` beside the settings file set levels 0 to 2 or block updates by
-  environment, manager or package; `steward policy path` and `steward policy show` read them.
+- `steward update` and Check for updates in the window's Settings show a newer release and,
+  after you say yes, install it once its signature checks out. `steward check` mentions a
+  newer steward too.
+- Every release file is signed, and each release carries `latest.json`, the update
+  information steward reads.
+- `steward plan` turns recommended updates into actions, each with the exact command to run,
+  what it contacts and how to undo it. It runs nothing, and refuses updates steward must never
+  make.
+- `policies.json` sets how far steward may go, or blocks updates, per environment, package
+  manager or package; `steward policy show` lists the rules.
 
 ## [0.1.1] - 2026-12-18
 
