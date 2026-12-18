@@ -9,10 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
     Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, current_version, find_file, icns, ico, info_plist, list_files,
-    missing_files, next_version, packager_config, parse_releases, parse_version, plan_notes,
-    png_size, release_changelog, release_notes, release_plan, remote_tag, set_version, stage,
-    target, utc_day,
+    bump_version, check_assets, current_version, downloads, find_file, icns, ico, info_plist,
+    list_files, missing_files, next_version, packager_config, parse_releases, parse_version,
+    plan_notes, png_size, release_changelog, release_notes, release_plan, remote_tag, set_version,
+    stage, target, utc_day,
 };
 
 /// A fresh directory, removed when dropped.
@@ -608,6 +608,24 @@ fn each_installer_must_hold_the_window_and_the_cli() {
             assert!(cli == "steward" || cli == "steward.exe", "{installer:?}");
         }
     }
+}
+
+#[test]
+fn a_release_build_downloads_no_tool() {
+    // Lines recorded from `cargo packager -v` 0.11.8 on Windows and Ubuntu 26.04: a tool it
+    // fetched itself, and the runtime appimagetool fetches when LDAI_RUNTIME_FILE is unset.
+    let fetched = "DEBUG cargo_packager::util: Downloading https://github.com/tauri-apps/binary-releases/releases/download/nsis-plugins-v0/NSIS-ApplicationID.zip";
+    let runtime = "[appimage/stderr] Downloading runtime file from https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64";
+    let log = [
+        "WARN cargo_packager::package::nsis: NSIS directory is missing some files. Recreating it...",
+        fetched,
+        "+ dd if=/dev/zero bs=1 count=3 seek=8 conv=notrunc of=/home/user/.cache/.cargo-packager/AppImage/linuxdeploy-x86_64.AppImage",
+        "linuxdeploy version 1-alpha (git commit ID 659c9db), GitHub actions build 10 built on 2024-07-26 15:40:22 UTC",
+        &format!("  {runtime}\r"),
+    ]
+    .join("\n");
+    assert_eq!(downloads(&log), [fetched, runtime]);
+    assert!(downloads(&log.replace(fetched, "").replace(runtime, "")).is_empty());
 }
 
 #[test]

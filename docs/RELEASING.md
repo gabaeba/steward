@@ -94,7 +94,7 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | `notes` | Prints the version's release notes ("Release notes" above). |
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and the `Package` field for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, failing if it downloads a tool ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and the `Package` field for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `check-assets --dir <dir>` | Requires exactly the version's assets in `<dir>`: the four CLI archives and the six installers. |
 | `icons --dir <dir>` | Packs the icon PNGs into `steward.ico` and `steward.icns` (`crates/steward-gui/icons/README.md`). |
 
@@ -134,17 +134,31 @@ holds it as `steward.icns`.
 
 ### Tools downloaded during the build
 
-cargo-packager downloads its packaging tools on first use, into the runner's cache folder, as
-Tauri's builds do:
+cargo-packager 0.11.8 downloads its packaging tools when they are missing from its cache folder
+(`.cargo-packager` in `%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` on Linux,
+`~/Library/Caches` on macOS), and uses a complete folder it finds there as it is. It checks some
+downloads and not others, and appimagetool, run by the AppImage plugin, downloads the AppImage
+runtime by itself. So each build job first puts fixed releases into that folder, each checked
+against a SHA-256 sum written in the workflow ("Pin the AppImage tools", "Pin NSIS and WiX",
+"Pin create-dmg"); a wrong sum stops the job. `xtask installers` then runs cargo-packager with
+`-v` and fails when its log shows any download, cargo-packager's or appimagetool's. The `.deb`
+and the `.app` need no tool.
 
-- NSIS 3.09 with its ApplicationID plugin and nsis_tauri_utils 0.2.1, and WiX Toolset 3.11.2,
-  from fixed releases, checked against SHA-1 or SHA-256 sums written in cargo-packager 0.11.8;
-- create-dmg at a fixed commit;
-- linuxdeploy, AppRun and linuxdeploy's AppImage plugin. cargo-packager takes the plugin from
-  a moving `continuous` release and saves AppRun without read and execute permission for
-  others, which the plugin refuses. So the Linux job puts fixed releases there first (the
-  plugin's `1-alpha-20250213-1`), checked against SHA-256 sums in the workflow, with mode
-  755, and cargo-packager uses them.
+| Tool | Downloaded from | cargo-packager checks it | In the release | Our SHA-256, and where it comes from |
+|---|---|---|---|---|
+| NSIS 3.09 | `tauri-apps/binary-releases`, `nsis-3.9/nsis-3.09.zip` | SHA-1 | `makensis` runs; its stubs and the System, nsDialogs and StartMenu plugins are in the setup | `f5dc52ee…`, of the file whose SHA-1 equals cargo-packager's |
+| ApplicationID plugin | `tauri-apps/binary-releases`, `nsis-plugins-v0/NSIS-ApplicationID.zip` | no | `ApplicationID.dll` is in the setup | `1c2772b0…`, first download (2026-12-18); its DLLs equal those of the plugin's own release 1.1 (`connectiblutz/NSIS-ApplicationID`) |
+| nsis_tauri_utils 0.2.1 | `tauri-apps/nsis-tauri-utils`, release `nsis_tauri_utils-v0.2.1` | SHA-1 | in the setup | `0eed4831…`, of the file whose SHA-1 equals cargo-packager's |
+| WiX Toolset 3.11.2 | `wixtoolset/wix3`, `wix3112rtm/wix311-binaries.zip` | SHA-256 | `candle` and `light` run; WiX's dialogs are in the MSI | `2c1888d5…`, cargo-packager's own sum |
+| AppRun | `tauri-apps/binary-releases`, `apprun-old/AppRun-x86_64` | no | in the AppImage | `f30140a4…`, equal to the digest GitHub shows for the asset |
+| linuxdeploy | `tauri-apps/binary-releases`, `linuxdeploy/linuxdeploy-x86_64.AppImage` | no | runs | `e762bea8…`, first download (2026-12-18); GitHub shows no digest |
+| linuxdeploy's AppImage plugin, with appimagetool | `linuxdeploy/linuxdeploy-plugin-appimage`; cargo-packager takes `continuous`, the job release `1-alpha-20250213-1` | no | runs | `992d502a…`, first download (2026-12-18); GitHub shows no digest |
+| AppImage runtime | appimagetool takes `AppImage/type2-runtime`, `continuous/runtime-x86_64`; the job release `20251108`, passed as `LDAI_RUNTIME_FILE` | not cargo-packager's | the start of the AppImage | `2fca8b44…`, equal to the digest GitHub shows for the asset |
+| create-dmg | `create-dmg/create-dmg` at commit `28867ba`, from `raw.githubusercontent.com` | no | runs | `d4be6253…`, first download (2026-12-18); its git blob `6af8b58` is the file in that commit |
+
+The full sums are in `.github/workflows/release.yml`. cargo-packager also saves AppRun without
+read and execute permission for others, which the plugin refuses; the job sets mode 755 on the
+Linux tools.
 
 The Linux archives are built on Ubuntu 24.04, so they need glibc 2.39 or newer. Built on
 Ubuntu 26.04, `steward` needed glibc 2.39 but `steward-gui` needed 2.43.
@@ -218,8 +232,10 @@ Everything but the hosted run can be rehearsed locally:
   and the remote's tags.
 - `cargo run -p xtask --locked -- notes` after a bump, in a throwaway clone.
 - Each build job's commands with `--target`, `xtask package --out dist` and `xtask installers
-  --out dist` on Windows and in WSL (also `package --target aarch64-unknown-linux-gnu` there,
-  and the "Pin the AppImage tools" step first); then `xtask check-assets --dir` on a folder
+  --out dist` on Windows and in WSL (also `package --target aarch64-unknown-linux-gnu` there).
+  Run the job's pin step first, "Pin NSIS and WiX" with `RUNNER_TEMP` set or "Pin the AppImage
+  tools" with `GITHUB_ENV` set, then export the `LDAI_RUNTIME_FILE` it wrote: `xtask
+  installers` refuses a build that downloads a tool. Then `xtask check-assets --dir` on a folder
   with those assets and stand-ins for the macOS ones. The macOS packages are checked only on
   the macOS runner.
 - The tag step in a throwaway clone, never pushed.

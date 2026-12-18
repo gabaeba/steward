@@ -21,9 +21,9 @@ use std::process::{Command, ExitCode};
 
 use xtask::{
     Facts, Installer, Plan, Result, Target, archive_files, archive_name, bump_version,
-    check_assets, current_version, find_file, icns, ico, installer_name, list_files, missing_files,
-    package_name, packager_config, parse_releases, plan_notes, png_size, release_notes,
-    release_plan, remote_tag, stage, target, utc_day,
+    check_assets, current_version, downloads, find_file, icns, ico, installer_name, list_files,
+    missing_files, package_name, packager_config, parse_releases, plan_notes, png_size,
+    release_notes, release_plan, remote_tag, stage, target, utc_day,
 };
 
 fn main() -> ExitCode {
@@ -322,10 +322,12 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
     )
     .map_err(|error| format!("{}: {error}", config.display()))?;
     let formats: Vec<&str> = target.installers.iter().map(|i| i.format).collect();
-    output(
+    // Verbose, so that every download shows in the log.
+    let log = output(
         Path::new("cargo"),
         &[
             "packager",
+            "-v",
             "--config",
             &config.to_string_lossy(),
             "--formats",
@@ -333,6 +335,13 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
         ],
         root,
     )?;
+    let downloaded = downloads(&log);
+    if !downloaded.is_empty() {
+        return Err(format!(
+            "cargo-packager downloaded its tools during the build: {downloaded:?}. Pin them \
+             first, as the release job does (RELEASING.md, \"Tools downloaded during the build\")."
+        ));
+    }
     let made_names: Vec<String> = fs::read_dir(&made)
         .map_err(|error| format!("Cannot list {}: {error}", made.display()))?
         .filter_map(|entry| entry.ok())

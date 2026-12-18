@@ -734,6 +734,17 @@ pub fn missing_files<'a>(installer: &'a Installer, files: &[String]) -> Vec<&'a 
         .collect()
 }
 
+/// The lines of cargo-packager's verbose log (`-v`, which also relays its tools' output) that
+/// report a download: its own (`Downloading https://...`) and appimagetool's runtime
+/// (`Downloading runtime file from ...`). The release job pins every tool beforehand, so a
+/// release build downloads nothing.
+pub fn downloads(log: &str) -> Vec<&str> {
+    log.lines()
+        .filter(|line| line.contains("Downloading "))
+        .map(str::trim)
+        .collect()
+}
+
 /// A JSON string literal.
 fn json(text: &str) -> String {
     let mut out = String::from("\"");
