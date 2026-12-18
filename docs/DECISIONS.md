@@ -992,8 +992,9 @@ Decided on 2026-12-18, before pass 2:
   and when its timeout ends it.
 - The lock file (`actions.lock` in steward's data directory, never beside `--db`) covers
   actions only, one at a time per data directory; scans and checks keep working. A steward on
-  Windows and one inside a WSL distro have separate data directories and do not share it. `steward apply` needs the answers behind the
-  action from the last 24 hours (`steward plan` keeps using 7 days).
+  Windows and one inside a WSL distro have separate data directories and do not share it.
+  `steward apply` needs the answers behind the action from the last 24 hours (`steward plan`
+  keeps using 7 days).
 - No action starts while an action whose newest row is `interrupted` may still run: until its
   `started` time plus its manager's timeout plus 90 s. This covers a steward killed during the
   command, which kept running with the lock free, and `timeout`'s 30 s after its TERM. The
@@ -1003,7 +1004,12 @@ Decided on 2026-12-18, before pass 2:
   Every approval ends with one of the last five, or stays open until recovery marks it
   `interrupted`. An insert onto an existing id is refused too, since `INSERT OR REPLACE`
   deletes without firing delete triggers.
-- After an action only the environment it changed is scanned.
+- After an action only the environment it changed is scanned, and a WSL distro only when the
+  host's list, read again right then, says it is running.
+- After the yes the plan is made again; unless it gives the same command, nothing runs.
+- A unix command (local or in a distro) that would run as root (`id -u` is 0) is refused, since
+  steward runs actions only with user rights; on the Windows host an elevated console is not
+  detected (`SECURITY.md`, "Known limitations").
 - The yes is recorded against the action's id, which is the hash of item 6. A reinstall (item
   8) is a new action with its own id, offered after a verified update while the scan shows its
   target, at Level 2 only, and only when the registry's answer from the last 24 hours lists the
