@@ -16,6 +16,12 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   first when the Windows setup will close a running window.
 - Every release file comes with a minisign signature (`.minisig`), and each release carries
   `latest.json`, which tells steward about the newest version.
+- `steward plan` lists the labelled updates as actions with the exact command that installs
+  the judged version, what it contacts and how to undo it; it runs nothing. Updates steward
+  must never make (skipped or unclear releases, kernels and drivers, Docker Desktop's distros)
+  are refused.
+- Policies in `policies.json` beside the settings file set levels 0 to 2 or block updates by
+  environment, manager or package; `steward policy path` and `steward policy show` read them.
 
 ## [0.1.1] - 2026-12-18
 

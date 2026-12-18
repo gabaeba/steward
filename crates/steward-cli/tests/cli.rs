@@ -165,6 +165,34 @@ fn scan_twice_then_read_everything_as_json() {
     let (ok, _, stderr) = steward(&db, &["explain", "no such component"]);
     assert!(!ok && stderr.contains("no such component"), "{stderr}");
 
+    // The plan comes from the same labels. Without a policy file nothing is prepared, and
+    // nothing is run.
+    let plan = json(&db, &["plan", "--json"]);
+    assert_eq!(plan["environments"][0]["environment"], local.as_str());
+    assert_eq!(plan["policies"]["exists"], false);
+    assert_eq!(plan["counts"]["prepared_for_approval"], 0);
+    if let Some(a) = plan["actions"].as_array().unwrap().first() {
+        let id = a["id"].as_str().unwrap();
+        assert_eq!(json(&db, &["plan", id, "--json"])["action"], *a);
+        let (ok, text, _) = steward(&db, &["plan", id]);
+        assert!(ok && text.contains("Rollback:"), "{text}");
+    }
+    let (ok, _, stderr) = steward(&db, &["plan", "000000000000"]);
+    assert!(
+        !ok && stderr.contains("no action \"000000000000\""),
+        "{stderr}"
+    );
+    // An invalid policy file stops the plan and names the file; the labels still work.
+    let policies = dir.path().join("policies.json");
+    std::fs::write(&policies, r#"{"rules": [{"level": 3}]}"#).unwrap();
+    let (ok, _, stderr) = steward(&db, &["plan"]);
+    assert!(
+        !ok && stderr.contains(policies.to_str().unwrap()) && stderr.contains("Level 3"),
+        "{stderr}"
+    );
+    assert!(steward(&db, &["updates"]).0);
+    std::fs::remove_file(&policies).unwrap();
+
     let path = json(&db, &["data", "path", "--json"]);
     assert_eq!(path["exists"], true);
 
@@ -302,6 +330,57 @@ fn config_path_and_show() {
     );
     assert!(
         steward(&db, &["config", "path"]).0,
+        "path works with an invalid file"
+    );
+}
+
+#[test]
+fn policy_path_and_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let file = dir.path().join("policies.json");
+
+    let path = json(&db, &["policy", "path", "--json"]);
+    assert_eq!(path["policies"], file.to_str().unwrap());
+    assert_eq!(path["exists"], false);
+    let (ok, text, _) = steward(&db, &["policy", "path"]);
+    assert!(ok && text.contains("Level 1"), "{text}");
+    let shown = json(&db, &["policy", "show", "--json"]);
+    assert_eq!(shown["rules"], Value::Array(Vec::new()));
+    assert_eq!(shown["default_level"], 1);
+    let (ok, _, stderr) = steward(&db, &["plan"]);
+    assert!(
+        !ok && stderr.contains("steward scan"),
+        "no database: {stderr}"
+    );
+
+    std::fs::write(
+        &file,
+        r#"{"rules": [{"manager": "npm", "level": 2},
+                      {"environment": "wsl:work", "manager": "npm", "block": "frozen"}]}"#,
+    )
+    .unwrap();
+    let shown = json(&db, &["policy", "show", "--json"]);
+    assert_eq!(shown["exists"], true);
+    assert_eq!(shown["rules"][0]["rule"], 2, "the more specific rule first");
+    assert_eq!(shown["rules"][0]["specificity"], "environment + manager");
+    assert_eq!(shown["rules"][1]["level"], 2);
+    let (ok, text, _) = steward(&db, &["policy", "show"]);
+    assert!(
+        ok && text.contains(
+            "rule 2 (environment + manager): environment wsl:work, manager npm: blocked (frozen)"
+        ),
+        "{text}"
+    );
+
+    std::fs::write(&file, r#"{"rules": [{"manager": "brew", "level": 1}]}"#).unwrap();
+    let (ok, _, stderr) = steward(&db, &["policy", "show"]);
+    assert!(
+        !ok && stderr.contains(file.to_str().unwrap()) && stderr.contains("unknown manager"),
+        "{stderr}"
+    );
+    assert!(
+        steward(&db, &["policy", "path"]).0,
         "path works with an invalid file"
     );
 }

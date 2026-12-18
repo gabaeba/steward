@@ -1066,6 +1066,46 @@ The four others (a version with a `+`, a relative `APPIMAGE` naming an existing 
 folders among the downloads, the `.deb` notice counted as installable) each got a test, and
 then each break was caught too.
 
+## Phase 3, pass 1: policies and the planner (2026-12-18)
+
+`steward plan`, `steward policy path` and `steward policy show`, with `policies.json` beside the
+settings file (ADR-029). Nothing was executed: no package manager ran except `pipx install
+--help`, `pipx upgrade --help`, `uv tool install --help` and `uv tool upgrade --help` (pipx 1.8.0,
+uv 0.13.17, in Ubuntu-26.04), and pipx's installed source was read for what `install --force`
+records.
+
+Planned from a copy of a database this PC's online check had filled (scans of 2026-12-17,
+16:49 UTC), `steward plan --env host --env wsl:Ubuntu-26.04`:
+
+| | No policy file (Level 1) | `{"manager": "npm", "level": 2}` |
+|---|---|---|
+| Prepared for approval | 0 | 5 (npm: 1 on the host, 4 under nvm in the distro) |
+| Recommended | 38 (5 npm, 33 apt with `sudo`) | 33 (apt) |
+| Refused | 16 (Chocolatey, Insufficient information) | 16 |
+| Not proposed (waiting period) | 4 (3 npm on the host, 1 uv tool) | 4 |
+| No action type | 13 (11 runtimes, 2 Go binaries) | 13 |
+
+The rustup toolchains had no newer release, so they had no label and nothing to plan.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 292 passed, 4 ignored | pass: 293 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+88 rules of this pass, each broken once in a throwaway clone (each precedence rule, the strict
+parsing, each label's mapping, each mandatory restriction, the character checks, the commands,
+the id's inputs, the policy levels, the rollback): 83 were caught at once. The five others (a
+rule naming more fields without naming the other's, refining with other values, which of two
+blocks decides, where the policy file is, the start of an apt name) each got a test or, for the
+file's place, a run of the CLI's tests, and then each break was caught too. After the scan's OS
+family came to decide how a command is written and rustup became plan-only (ADR-029 item 1),
+the whole set ran again with three more rules: all 91 caught.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

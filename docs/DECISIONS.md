@@ -899,7 +899,8 @@ the user's system; the updater (ADR-028) is the precedent for its rules.
    execution they would record nothing. Everything else that has an update (cargo install, pip
    user packages, pnpm globals, apt, Chocolatey) is planned and shown with its command for the
    user to run. winget is never run (Phase 2 decision 5). The window's pages for actions and
-   policies come after the CLI.
+   policies come after the CLI. Decided on 2026-12-18, after the stored labels showed every Rust
+   toolchain as "Insufficient information": rustup stays plan-only.
 2. Autonomy levels 0 (observe), 1 (observe and recommend, the default) and 2 (prepare actions
    for approval) now. Level 3 comes later, after the executor has real runs, as standing
    authorizations the user creates: a scope (environment, manager, allowed labels, at most a

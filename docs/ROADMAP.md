@@ -377,8 +377,8 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 
 | # | Pass | Status |
 |---|---|---|
-| 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | next |
-| 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx, uv tool and rustup updates as the user, with verification, locking and recovery | planned |
+| 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | built (2026-12-18), not released |
+| 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx and uv tool updates as the user (rustup stays plan-only, ADR-029 item 1), with verification, locking and recovery | planned |
 | 3 | The window's Actions and Policies pages | planned |
 | 4 | Level 3 standing authorizations | later, after real runs of pass 2 |
 

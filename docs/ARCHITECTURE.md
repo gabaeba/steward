@@ -29,7 +29,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `actions` (the planner: labelled updates as typed actions with their commands), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -238,6 +238,80 @@ the clock), which tests replace with recorded answers.
 Of a registry's releases the latest and the 100 newest stable ones are kept, and
 the GitHub repository it names (npm `repository`; PyPI `project_urls` labelled as
 source code or home page).
+
+## Policies (`steward_app::policy`)
+
+`policies.json` sits beside the resolved settings file (`policy::path(config)`), so
+`--config` and tests isolate it too. A missing file means no rules. `Policy::load` reads it
+strictly (ADR-029 item 3): `deny_unknown_fields` on the file and on each rule, a BOM
+tolerated; each rule names any of `environment` (`host` or `wsl:<valid distro name>`),
+`manager` (a `Manager` id) and `package` (only with `manager`), and gives exactly one of
+`level` (0 to 2; 3 is "not available yet") or `block` (a non-empty reason). Any error names
+the file and the rule's number. Nothing writes the file in pass 1.
+
+`Policy::evaluate(environment, manager, package)` applies ADR-029 item 4 as amended: of the
+rules that match, a rule is left out when another matching one refines it (names everything it
+names, with the same values, and more); of the rest a block beats a level and the lower level
+beats the higher, and rules with the same outcome are ordered by their content, so the order
+of the file never changes the decision. Without a matching rule the default is Level 1. The
+`Decision` names the deciding rule by its number in the file, and in `why` the rule it
+refined, beat or tied with. Environments compare without case, PyPI names by PEP 503 and
+Chocolatey ids without case, so a rule cannot miss by spelling. `in_precedence_order` lists
+the rules for `steward policy show`: most fields named first, then blocks, then the lower
+level.
+
+## Planner (`steward_app::actions`)
+
+`actions::plan` takes what `updates::updates` judged (the same environments and default as
+`steward updates`) and each environment's latest scan, and returns the actions; the pure core,
+`actions::actions`, takes the scans as `Scanned` (machine, WSL state, components). It contacts
+nothing, writes nothing and runs nothing. For every item with a label:
+
+1. The manager comes from the component key's prefix (`npm`, `pnpm`, `cargo`, `pip`,
+   `pipx`, `uv`, `rustup`, `dpkg` for apt, `choco`). Anything else (runtimes, Go
+   binaries, apps, the operating system, rpm, pacman, flatpak, snap) is counted under "no
+   action type", as are rustup toolchains other than `stable` (the label is about Rust's
+   stable releases, and `rustup update` moves only a channel).
+2. "Wait for further validation" is counted as not proposed.
+3. Package, versions and program: the name the manager takes (apt: the binary package from
+   `dpkg:<pkg>:<arch>`, since the report names the source package; rustup: the toolchain from
+   `rustup:<toolchain>`; otherwise the report's package), the installed version from the
+   scan's component (apt: the binary version; the report has the source version where the two
+   differ), the target from `verdict.version` (apt: the binary candidate). The program is the
+   component's `location` for npm, pip, cargo and pipx, the manager install that listed it;
+   for uv and rustup, whose `location` is the tool or toolchain directory, the environment's
+   one `tool:uv:` or `tool:rustup:` install, and "no action" when there are several; for
+   pnpm (located at its global directory), apt and Chocolatey the bare program name, since
+   the user runs those.
+4. `argv(manager, program, package, version)` builds the command from a fixed table, after
+   the character checks: the name through `steward_online::parse::package_url` for npm,
+   crates.io, PyPI and Chocolatey, Debian Policy's rule for apt, `[A-Za-z0-9._-]` for rustup
+   toolchains; the version `[0-9A-Za-z.+~:-]`, 1 to 64 characters; neither may start with
+   `-`. A failure is the refusal "name or version steward will not pass to <manager>".
+5. Mandatory restrictions, in order: the three refused labels, Docker Desktop's distros,
+   kernel, driver and firmware packages by name, an unknown program, the character checks.
+   A refused action keeps its id and reason but has no command and no policy decision.
+   A distro not running at its last listing keeps its action with the precondition that it
+   must be running. Rights come from the manager (apt root, Chocolatey administrator), and an
+   npm under `/usr/` is taken to need root; such commands get `sudo` in WSL and Linux, and
+   only a pass-2 manager (npm, pipx, uv; rustup stays plan-only, ADR-029 item 1) with user
+   rights is `executable`.
+6. The policy decides the rest: Level 0 is counted, Level 1 is recommended, Level 2 is
+   prepared for approval when executable and otherwise recommended with why, and a block is
+   listed with its rule.
+
+The action id is the first 12 hex digits of SHA-256 over the environment, the key, the argv,
+the installed and the target version. Each action carries what ADR-029 item 10 discloses: the
+machine, the command as argv and as a line to type (POSIX quoting where the scan's OS family is
+`linux` or `macos`, WSL distros included, with nvm's npm prefixed `PATH=<its dir>:"$PATH"` as
+discovery runs it; Command Prompt quoting on Windows; only a scan without an OS falls back to
+the environment's name and the program's path),
+where to type it, the label and its first reason, the risk ("higher" for Update with caution),
+rights, preconditions, the registry contact, that package code runs, what else changes
+(pipx's injected packages, uv's recorded requirement), the manager's offline listing that
+verifies it, the rollback (a reinstall of the installed version when `installed_offered`, none
+for rustup), and the timeout pass 2 will use (10 minutes for npm, pnpm, pipx, uv and pip, 30
+for rustup, apt and Chocolatey, 60 for cargo).
 
 ## Settings (`steward_app::settings`)
 

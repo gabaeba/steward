@@ -18,7 +18,9 @@ over the same data (see [Desktop window](#desktop-window)) and an online
 check for newer versions and security advisories (see
 [Online check](#online-check)). Nothing updates or removes anything, except that
 steward can replace itself with a newer steward, signed with its key, after you
-said yes ([Updating steward](#updating-steward)). See
+said yes ([Updating steward](#updating-steward)). Phase 3 has started: `steward plan`
+prepares updates with their exact commands for you to run, under your policies, and runs
+nothing ([Planning updates](#planning-updates)). See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -80,6 +82,7 @@ cargo build --release
 ./target/release/steward check                      # ask about newer versions and advisories
 ./target/release/steward updates                    # which updates to install, from the stored answers
 ./target/release/steward explain node               # why, with every source
+./target/release/steward plan                       # the commands that install them; runs nothing
 ```
 
 Every command accepts `--json`. Read commands take `--env host` or
@@ -200,6 +203,73 @@ advisory source, so their updates stay "Insufficient information". A Python, Jav
 or .NET release line that has ended still reads "Manual migration required". An
 update from Ubuntu's or Debian's own archive can be safe although apt gives no
 release date; the explanation says so. None of these updates is ever installed.
+
+## Planning updates
+
+`steward plan` turns the labelled updates into actions, each with the exact command that
+installs the version its label judged. It contacts nothing, writes nothing and runs nothing:
+you run the commands yourself. steward does not run any action yet.
+
+```sh
+steward plan --env host --env wsl:Ubuntu-26.04     # actions by status, then what is left out
+steward plan 1a2b3c4d5e6f                          # everything about one action, by its id
+steward policy path                                # where policies.json is, and whether it exists
+steward policy show                                # its rules, the most specific first
+```
+
+An action shows its command, where to run it and with which rights, what must still be true
+before it runs, what it contacts (the registry the manager is configured for, which steward
+does not read), that it runs code from the package, how its result is checked, the rollback
+(a reinstall of the installed version when the registry still offers it, or none) and its
+timeout. Its id changes when the command, the installed or the target version changes.
+
+Planned: npm and pnpm globals, pipx applications, uv tools, stable rustup toolchains,
+`cargo install` crates, pip user packages, apt packages and Chocolatey packages. Runtimes, Go
+binaries, apps and the operating system have no action type and are only counted.
+
+Restrictions no policy lifts: "Skip this release", "Insufficient information" and "Manual
+migration required" are refused; "Wait for further validation" is not proposed until its
+waiting period has passed; a name or version that fails its ecosystem's character check or
+starts with `-` is refused; Docker Desktop's distros are never touched; kernel, driver and
+firmware packages (`linux-image-*`, `linux-headers-*`, `linux-modules*`, `linux-generic*`,
+`linux-firmware*`, `nvidia-*`, Chocolatey ids with `driver`) are refused; an action in a
+distro that was not running at the last scan says that the distro must be running, and steward
+never starts it for an action; apt, Chocolatey and an npm under `/usr/` need root or
+administrator rights, which steward never asks for, so you run those yourself.
+
+### Policies
+
+`policies.json` sits beside the settings file. Without it every action gets Level 1. Unlike
+the settings it is read strictly: an unknown field, manager or value makes `steward plan` stop
+and name the file, because an ignored restriction would allow more than you meant. Scans,
+checks and labels keep working.
+
+```json
+{
+  "rules": [
+    { "manager": "npm", "level": 2 },
+    { "environment": "wsl:Ubuntu-26.04", "block": "work machine: updates go through IT" },
+    { "environment": "wsl:Ubuntu-26.04", "manager": "npm", "level": 2 },
+    { "manager": "pipx", "package": "black", "level": 0 }
+  ]
+}
+```
+
+A rule may name an `environment` (`host` or `wsl:<distro>`), a `manager` (`npm`, `pipx`, `uv`,
+`rustup`, `cargo`, `pip`, `pnpm`, `apt`, `choco`) and a `package` (only with its manager), and
+gives exactly one of `level` or `block` (with its reason):
+
+| Level | What `steward plan` does |
+|---|---|
+| 0 | observe only: the action is counted, not listed |
+| 1 | recommend it: run the command yourself (the default) |
+| 2 | prepare it for approval; steward does not run actions yet, and never runs rustup, apt, Chocolatey, cargo, pip or pnpm |
+
+Level 3 is not available yet and is refused. A rule overrides another only when it names
+everything the other names, with the same values, and more. Of the rules that match an action
+and are not overridden, a block beats a level and the lower level beats the higher, so the
+order of the file never matters. In the example, the block for the distro beats the npm rule
+for every environment, and the third rule, which names both, lifts it for npm there.
 
 ## Updating steward
 
@@ -413,7 +483,7 @@ The export holds every environment with its retained scans (components,
 findings, paths) and expected findings, the machine's hostname and hardware
 summary, and the stored answers of online checks with their failed attempts. It
 refuses to overwrite a file unless you pass `--force`.
-`data delete` leaves the settings file in place. In the window, Settings >
+`data delete` leaves the settings file and `policies.json` in place. In the window, Settings >
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the
 settings file.

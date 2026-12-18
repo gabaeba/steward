@@ -4,9 +4,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
+use steward_app::actions::{self, Action, Group, Rights, Risk, Status};
 use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
+use steward_app::policy::{self, Policy};
 use steward_app::settings::UpdateSettings;
 use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
@@ -1153,6 +1155,239 @@ pub fn print_config_path(path: &Path, json: bool) {
     } else {
         println!("{} (does not exist; defaults apply)", path.display());
     }
+}
+
+fn policy_note(path: &Path, exists: bool) -> String {
+    if exists {
+        format!("Policies: {}", path.display())
+    } else {
+        format!(
+            "Policies: {} does not exist, so every action gets Level 1 (recommend)",
+            path.display()
+        )
+    }
+}
+
+/// `npm corepack 0.22.0 → 0.37.0`.
+fn action_heading(a: &Action) -> String {
+    format!(
+        "{} {} {} {} → {}",
+        a.environment,
+        a.manager.id(),
+        a.package,
+        a.installed,
+        a.target
+    )
+}
+
+fn label_words(a: &Action) -> String {
+    match a.risk {
+        Risk::Higher => format!("{} (higher risk)", a.label.text()),
+        Risk::Normal => a.label.text().to_string(),
+    }
+}
+
+/// `3 (no action type for runtimes: 2; several uv installs: 1)`.
+fn groups_text(groups: &[Group]) -> String {
+    let n: usize = groups.iter().map(|g| g.names.len()).sum();
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|g| format!("{}: {}", g.reason, g.names.len()))
+        .collect();
+    format!("{n} ({})", parts.join("; "))
+}
+
+pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, json: bool) {
+    let count = |s: Status| plan.actions.iter().filter(|a| a.status == s).count();
+    let names = |g: &[Group]| g.iter().map(|g| g.names.len()).sum::<usize>();
+    if json {
+        let mut counts: serde_json::Map<String, Value> = Status::ALL
+            .into_iter()
+            .map(|s| {
+                let key = json!(s).as_str().unwrap_or_default().to_string();
+                (key, json!(count(s)))
+            })
+            .collect();
+        counts.insert("observe_only".into(), json!(plan.observe_only));
+        counts.insert("not_proposed".into(), json!(names(&plan.not_proposed)));
+        counts.insert("no_action".into(), json!(names(&plan.no_action)));
+        print_json(&json!({
+            "environments": plan.environments.iter().map(|(e, at)| json!({
+                "environment": e,
+                "scanned_at": format_utc(*at),
+            })).collect::<Vec<_>>(),
+            "policies": { "path": path, "exists": exists },
+            "counts": counts,
+            "actions": plan.actions,
+            "observe_only": plan.observe_only,
+            "not_proposed": plan.not_proposed,
+            "no_action": plan.no_action,
+        }));
+        return;
+    }
+    for (env, scanned) in &plan.environments {
+        println!(
+            "{env}: from the scan of {} ({} ago)",
+            format_utc(*scanned),
+            ago(now_ms - *scanned)
+        );
+    }
+    println!("{}", policy_note(path, exists));
+    for status in Status::ALL {
+        let listed: Vec<&Action> = plan.actions.iter().filter(|a| a.status == status).collect();
+        if listed.is_empty() {
+            continue;
+        }
+        let heading = match status {
+            Status::PreparedForApproval => "Prepared for approval",
+            Status::Recommended => "Recommended: run it yourself",
+            Status::Blocked => "Blocked by a policy",
+            Status::Refused => "Refused",
+        };
+        println!("{heading} ({}):", listed.len());
+        for a in listed {
+            println!("  {}  {}  {}", a.id, action_heading(a), label_words(a));
+            match (&a.command, status) {
+                (Some(c), Status::PreparedForApproval | Status::Recommended) => {
+                    println!("      {}", c.line)
+                }
+                _ => println!("      {}", a.why),
+            }
+        }
+    }
+    if !plan.not_proposed.is_empty() {
+        println!("Not proposed: {}", groups_text(&plan.not_proposed));
+    }
+    if !plan.no_action.is_empty() {
+        println!("No action: {}", groups_text(&plan.no_action));
+    }
+    if plan.observe_only > 0 {
+        println!("Observe only (Level 0): {}", plan.observe_only);
+    }
+    if plan.actions.is_empty() && plan.not_proposed.is_empty() && plan.no_action.is_empty() {
+        println!("Nothing to plan: no update has a label; run `steward check` first.");
+    }
+    println!(
+        "`steward plan ID` shows everything about an action. steward ran nothing, installed nothing and asked nothing online."
+    );
+}
+
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
+}
+
+/// Everything about one action, in the order of ADR-029 item 10.
+pub fn print_action(a: &Action, json: bool) {
+    if json {
+        print_json(&json!({ "action": a }));
+        return;
+    }
+    println!("Action {}: {}", a.id, action_heading(a));
+    println!("  Status: {}: {}", a.status.text(), a.why);
+    if let Some(d) = &a.policy {
+        println!("  Policy: {}: {}", d.outcome.text(), d.why);
+    }
+    let user = if a.environment.starts_with("wsl:") {
+        "the distro's default user"
+    } else {
+        "the user steward runs as"
+    };
+    println!("  Where: {} on {}, as {user}", a.environment, a.machine);
+    println!("  Component: {} ({})", a.name, a.key);
+    let rights = match a.rights {
+        Rights::User => "user",
+        Rights::Administrator => "administrator",
+        Rights::Root => "root",
+    };
+    let runs = if a.executable {
+        "steward may run it after your yes, once it runs actions"
+    } else {
+        "steward never runs it: you do"
+    };
+    println!(
+        "  Manager: {}, with {rights} rights; {runs}",
+        a.manager.id()
+    );
+    match &a.reason {
+        Some(r) => println!("  Label: {}: {r}", label_words(a)),
+        None => println!("  Label: {}", label_words(a)),
+    }
+    match &a.command {
+        Some(c) => {
+            println!("  Command, {}:", c.run_in);
+            println!("    {}", c.line);
+            let program = c.argv.iter().find(|a| *a != "sudo");
+            println!("  Program: {}", program.map_or("", String::as_str));
+        }
+        None => println!("  Command: none"),
+    }
+    for p in &a.preconditions {
+        println!("  Before: {p}");
+    }
+    println!("  Contacts: {}", a.contacts);
+    println!("  Runs code: {}", a.runs_code);
+    for i in &a.impact {
+        println!("  Impact: {i}");
+    }
+    println!("  Verified by: {}", a.verification);
+    println!("  Rollback: {}", a.rollback.text);
+    if let Some(c) = &a.rollback.command {
+        println!("    {}", c.line);
+    }
+    println!(
+        "  Timeout: {} when steward runs it",
+        minutes(a.timeout_secs)
+    );
+    println!("  Audit history: none yet; steward records actions once it runs them.");
+}
+
+pub fn print_policy_path(path: &Path, json: bool) {
+    let exists = path.exists();
+    if json {
+        print_json(&json!({ "policies": path, "exists": exists }));
+    } else if exists {
+        println!("{}", path.display());
+    } else {
+        println!(
+            "{} (does not exist; every action gets Level 1)",
+            path.display()
+        );
+    }
+}
+
+/// The rules, the most specific first.
+pub fn print_policy(p: &Policy, path: &Path, json: bool) {
+    let rules = p.in_precedence_order();
+    if json {
+        let rules: Vec<Value> = rules
+            .iter()
+            .map(|(n, r)| {
+                let mut v = json!(r);
+                v["rule"] = json!(n);
+                v["specificity"] = json!(r.specificity());
+                v
+            })
+            .collect();
+        print_json(&json!({
+            "policies": path,
+            "exists": p.exists,
+            "default_level": policy::DEFAULT_LEVEL,
+            "rules": rules,
+        }));
+        return;
+    }
+    println!("{}", policy_note(path, p.exists));
+    for (n, r) in &rules {
+        println!("  rule {n} ({}): {}", r.specificity(), r.describe());
+    }
+    println!(
+        "A rule overrides another only when it names everything the other names, and more. \
+         Of the others, a block beats a level and the lower level wins. Without a matching \
+         rule an action gets Level 1."
+    );
 }
 
 #[cfg(test)]

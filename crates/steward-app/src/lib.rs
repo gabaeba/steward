@@ -14,7 +14,9 @@ use steward_discovery::wsl::{self, Disposition, WslDistro};
 use steward_discovery::{scan_host, scan_wsl_distro};
 use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
 
+pub mod actions;
 pub mod check;
+pub mod policy;
 mod products;
 pub mod settings;
 pub mod update;

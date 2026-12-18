@@ -104,6 +104,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   with argv, never through a shell, and never asks for administrator rights.
   Tests never start an installer, msiexec, or `tar` on a real install, and
   replace files only in temp folders.
+- The planner (`steward_app::actions`) builds commands only as argv from its typed
+  table of managers, after the name and version passed their character checks and
+  never when either starts with `-`. Its mandatory restrictions stay in code, ahead of
+  any policy. Nothing it plans is executed until pass 2 of Phase 3 brings the
+  approval, audit and execution rules of ADR-029.
 - Use only free sources that need no account. Anything paid or needing an
   account or key needs explicit approval first.
 

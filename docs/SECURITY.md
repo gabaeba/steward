@@ -17,8 +17,10 @@ nothing it does not have to, and keep what it learns local.
   elevation is Windows Installer's own administrator prompt when an MSI copy
   of steward updates itself: msiexec asks for it, steward never does.
 - Read-only discovery: no install, update, removal, service start or config
-  write. Destructive or sensitive actions (later phases) will require
-  explicit approval and an audit trail.
+  write. Discovery stays read-only in Phase 3 too: actions are planned apart
+  from it (see "Maintenance actions"), and so far steward runs none of them.
+  Running them (Phase 3, pass 2) will require a yes per action and an audit
+  trail.
 - Minimal collection: steward does not read browser data, cookies, SSH or GPG
   keys, tokens, shell history or documents. It lists directory entries on
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
@@ -52,7 +54,7 @@ nothing it does not have to, and keep what it learns local.
 
 | Threat | Mitigation now | Later |
 |---|---|---|
-| Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. | Same rule for action execution. |
+| Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. The planner builds each command as argv from a fixed table per manager, after the name and version passed their character checks and never when either starts with `-` (see "Maintenance actions"). | The same argv runs in pass 2, through `WslExec` in a distro. |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
 | Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. steward installs nothing except a newer steward, signed with its key, after you said yes; a changed or unsigned steward file is refused before it is written ("Updates"). | Never auto-update without policy approval. |
@@ -62,6 +64,48 @@ nothing it does not have to, and keep what it learns local.
 | Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. The one thing steward runs from a download is a newer steward, and only a file whose signature verified with the key built into steward, after the user's yes; the feed can name a version and signatures, never a command, a path or an address. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
 | Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. | Registered repos (Phase 4) only when the user registers them. |
+
+## Maintenance actions (Phase 3)
+
+Decided in ADR-029. Pass 1 plans and shows; it runs nothing.
+
+What `steward plan` does: it reads the latest scans and the stored answers as `steward updates`
+does, and `policies.json`; it turns each labelled update of a known manager into an action with
+its exact command and disclosure. It contacts nothing, writes nothing (no database row, no
+file), starts no process and asks for no rights. `steward policy path` and `steward policy show`
+only read the policy file. Nothing in pass 1 executes, approves or records an action.
+
+Mandatory restrictions, in code, applied before any policy, each with its own reason and test:
+
+- "Skip this release", "Insufficient information" and "Manual migration required" are refused;
+  "Wait for further validation" is not proposed.
+- A name or version becomes an argument only after the ecosystem's character check (the
+  registry name check for npm, crates.io, PyPI and Chocolatey; Debian Policy for apt;
+  `[A-Za-z0-9._-]` for rustup toolchains; versions `[0-9A-Za-z.+~:-]`, at most 64 characters),
+  and never when it starts with `-`, so `--registry=x` or `-g` cannot become an option.
+- Commands come only from the typed table of managers; nothing from a website, a release note,
+  a document or a model reaches them. The target is the version the label judged, never
+  "latest".
+- Docker Desktop's distros are refused. A distro not running at its last listing keeps its
+  action with the precondition that it must be running; steward never starts one for an action.
+- Kernel, driver and firmware packages are refused by name (`linux-image-*`,
+  `linux-headers-*`, `linux-modules*`, `linux-generic*`, `linux-firmware*`, `nvidia-*`,
+  Chocolatey ids containing `driver`); the operating system has no action type. The list is
+  a heuristic: a driver package named otherwise is not caught.
+- apt and Chocolatey need root or administrator rights, and an npm under `/usr/` is taken to
+  need root: those are never executable. Only npm, pipx and uv with user rights may be
+  prepared for approval; rustup, cargo, pip, pnpm, apt and Chocolatey are always for the user
+  to run.
+
+The policy file is parsed strictly, unlike the settings: an unknown field, manager or value, a
+Level 3, a rule with both or neither of a level and a block, or a package without its manager
+makes `steward plan` refuse and name the file, because an ignored block would fail open. A
+policy can lower or block what the restrictions allow; it cannot lift a restriction.
+
+An action's disclosure says that the manager contacts the registry it is configured for, which
+steward does not read, and that installing runs code from the package and its dependencies
+(apt's and Chocolatey's scripts with root or administrator rights). Running such a command
+yourself has those effects, whatever steward checked.
 
 ## Network access (Phase 2)
 

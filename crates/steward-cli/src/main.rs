@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
+use steward_app::actions;
 use steward_app::check::CheckOptions;
+use steward_app::policy::{self, Policy};
 use steward_app::settings::{self, Settings};
 use steward_app::update::{self, Latest};
 use steward_app::updates::{Updates, updates};
@@ -15,6 +17,7 @@ use steward_core::ComponentKind;
 use steward_core::diff::diff;
 use steward_core::text::now_ms;
 use steward_online::http::Https;
+use steward_store::Store;
 
 mod output;
 
@@ -129,6 +132,23 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Turn the labelled updates into actions, each with its exact command. Runs nothing.
+    ///
+    /// Contacts nothing and writes nothing: it plans from the same labels as `steward updates`,
+    /// applies the restrictions no policy can lift, then the rules in policies.json beside the
+    /// settings file (`steward policy path`). steward does not run any action yet.
+    Plan {
+        /// An action's id from the list: show everything about it.
+        id: Option<String>,
+        /// Environment (repeatable; default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
+    },
+    /// Locate or show the policy file.
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
     /// Say why a component has its label, with every source.
     Explain {
         /// Its name, its package name, or its key from `steward inventory --json`.
@@ -182,6 +202,14 @@ enum ConfigCommand {
     /// Print the settings file path and whether it exists.
     Path,
     /// Print the effective settings as JSON, defaults included.
+    Show,
+}
+
+#[derive(Subcommand)]
+enum PolicyCommand {
+    /// Print the policy file path and whether it exists.
+    Path,
+    /// Print the rules, the most specific first.
     Show,
 }
 
@@ -267,15 +295,49 @@ fn main() -> Result<()> {
         Command::Updates { env } => {
             let settings = Settings::load(&config()?)?;
             let now = now_ms();
-            let u = judged(&db, env, &settings, now)?;
+            let u = judged(&open_existing(&db)?, env, &settings, now)?;
             output::print_updates(&u, &settings.updates, now, cli.json);
             Ok(())
         }
         Command::Update { check, yes } => self_update(check, yes, cli.json),
         Command::Explain { name, env } => {
             let now = now_ms();
-            let u = judged(&db, env, &Settings::load(&config()?)?, now)?;
+            let u = judged(&open_existing(&db)?, env, &Settings::load(&config()?)?, now)?;
             output::print_explain(&u, &u.find(&name)?, now, cli.json);
+            Ok(())
+        }
+        Command::Plan { id, env } => {
+            let config = config()?;
+            let settings = Settings::load(&config)?;
+            // An invalid policy file stops the plan before anything is read.
+            let path = policy::path(&config);
+            let policy = Policy::load(&path)?;
+            let store = open_existing(&db)?;
+            let now = now_ms();
+            let u = judged(&store, env, &settings, now)?;
+            let plan = actions::plan(&store, &u, &policy)?;
+            match id {
+                Some(id) => {
+                    let a = plan.actions.iter().find(|a| a.id == id).with_context(|| {
+                        format!("no action {id:?} in the plan; see `steward plan`")
+                    })?;
+                    output::print_action(a, cli.json);
+                }
+                None => output::print_plan(&plan, &path, policy.exists, now, cli.json),
+            }
+            Ok(())
+        }
+        Command::Policy {
+            command: PolicyCommand::Path,
+        } => {
+            output::print_policy_path(&policy::path(&config()?), cli.json);
+            Ok(())
+        }
+        Command::Policy {
+            command: PolicyCommand::Show,
+        } => {
+            let path = policy::path(&config()?);
+            output::print_policy(&Policy::load(&path)?, &path, cli.json);
             Ok(())
         }
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
@@ -430,12 +492,12 @@ fn check(
     Ok(())
 }
 
-fn judged(db: &Path, mut envs: Vec<String>, settings: &Settings, now: i64) -> Result<Updates> {
+fn judged(store: &Store, mut envs: Vec<String>, settings: &Settings, now: i64) -> Result<Updates> {
     if envs.is_empty() {
         envs.push(selector(None));
     }
     let opts = CheckOptions::from_settings(settings, false);
-    updates(&open_existing(db)?, &envs, &opts, &settings.updates, now)
+    updates(store, &envs, &opts, &settings.updates, now)
 }
 
 /// `steward update`: reports, then installs a newer release this copy can install, after a yes
