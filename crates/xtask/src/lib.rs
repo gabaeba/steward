@@ -266,6 +266,9 @@ pub fn release_notes(text: &str, version: &str, since: Option<&str>) -> Result<S
     let Some(since) = since else {
         return Ok(body(current));
     };
+    if compare_versions(since, version) != Ordering::Less {
+        return Err(format!("--since {since} must be older than {version}."));
+    }
     let mut included: Vec<&(&str, &str, String)> = sections
         .iter()
         .filter(|(name, _, _)| {

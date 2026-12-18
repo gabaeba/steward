@@ -280,6 +280,11 @@ fn notes_are_the_versions_section_or_every_section_since_a_stable_release() {
         "{all}"
     );
     assert!(!all.contains("A new thing"), "{all}");
+    // Nothing since the version itself or a later one: empty notes are refused.
+    for since in ["0.2.1", "0.3.0"] {
+        let message = release_notes(CHANGELOG, "0.2.1", Some(since)).unwrap_err();
+        assert!(message.contains("must be older"), "{message}");
+    }
     // Sections newer than the version are not its notes.
     assert_eq!(
         release_notes(CHANGELOG, "0.2.0", Some("0.0.0")).unwrap(),
