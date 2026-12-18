@@ -1070,8 +1070,8 @@ The signing key, 2026-12-18: made by hand in Ubuntu-26.04 with `minisign -G` (Ub
 minisign 0.12), key id DE0E3064ACF26819, files in `~/steward-signing/` outside the repository.
 Its public half is `PUBLIC_KEY`. The GitHub environment `release` was created with `main` as
 its only deployment branch and no required reviewer; `STEWARD_SIGNING_KEY` was added to it from
-the key file through a pipe whose bytes matched the file (same SHA-256). No repository secret
-exists. The sign and verify jobs have not run on GitHub yet.
+the key file through a pipe whose bytes matched the file (same SHA-256), and
+`STEWARD_SIGNING_KEY_PASSWORD` was set in it by hand the same day. No repository secret exists. The sign and verify jobs have not run on GitHub yet.
 
 ## Phase 3, pass 1: policies and the planner (2026-12-18)
 
