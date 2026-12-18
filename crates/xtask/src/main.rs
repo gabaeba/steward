@@ -214,7 +214,7 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
         remote_tag: remote_tag.as_ref(),
         head: head.trim(),
     });
-    // Notes are written after the tag is pushed: missing ones must stop the run before that.
+    // Missing or empty notes stop the run here, before anything is built or tagged.
     plan_notes(&read(&root.join("CHANGELOG.md"))?, &version, &plan)
         .map_err(|error| format!("{error} The release would have no notes."))?;
     let (action, channel, since, tagged) = match &plan {
