@@ -95,9 +95,13 @@ pub fn package_url(source: Source, name: &str) -> Option<String> {
                 name.to_ascii_lowercase()
             )
         })?,
-        Source::NodeJs | Source::GoReleases | Source::EndOfLife | Source::Osv | Source::GitHub => {
-            return None;
-        }
+        Source::NodeJs
+        | Source::GoReleases
+        | Source::EndOfLife
+        | Source::Osv
+        | Source::GitHub
+        | Source::Steward
+        | Source::StewardPackage => return None,
     };
     Some(format!("https://{}/{path}", source.host()))
 }

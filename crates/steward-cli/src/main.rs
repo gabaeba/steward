@@ -8,6 +8,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use steward_app::check::CheckOptions;
 use steward_app::settings::{self, Settings};
+use steward_app::update::{self, Latest};
 use steward_app::updates::{Updates, updates};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
@@ -85,8 +86,9 @@ enum Command {
     },
     /// Ask public registries and OSV.dev about newer versions and security advisories.
     ///
-    /// The only command that uses the network. It first prints every host it contacts and every
-    /// package name and version it sends, then asks whether to send it.
+    /// With `steward update`, the only command that uses the network. It first prints every host
+    /// it contacts and every package name and version it sends, then asks whether to send it.
+    /// It also asks for steward's own latest release, unless the settings turn that off.
     Check {
         /// Environment (repeatable; default: the one steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
@@ -110,6 +112,12 @@ enum Command {
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
     },
+    /// Say whether a newer steward exists. Only reports; installs nothing.
+    ///
+    /// Running it is the request to go online: it asks github.com, which redirects to
+    /// release-assets.githubusercontent.com, for one public file, the feed of steward's latest
+    /// release. It sends no name and no version.
+    Update,
     /// Say why a component has its label, with every source.
     Explain {
         /// Its name, its package name, or its key from `steward inventory --json`.
@@ -250,6 +258,16 @@ fn main() -> Result<()> {
             let now = now_ms();
             let u = judged(&db, env, &settings, now)?;
             output::print_updates(&u, &settings.updates, now, cli.json);
+            Ok(())
+        }
+        Command::Update => {
+            let https = Https::new().map_err(anyhow::Error::msg)?;
+            let exe = std::env::current_exe().context("finding the running steward")?;
+            let report = update::report(&https, &exe, update::PUBLIC_KEY);
+            if let Latest::Failed { why } = &report.latest {
+                bail!("could not read steward's latest release: {why}");
+            }
+            output::print_update(&report, cli.json);
             Ok(())
         }
         Command::Explain { name, env } => {

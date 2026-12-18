@@ -8,8 +8,9 @@ nothing it does not have to, and keep what it learns local.
 - Local-first: no telemetry, no account, no cloud. The core works without
   any LLM. steward contacts public data sources only in an online check you
   start: `steward check`, or Check online in the desktop window followed by Send
-  this list (see "Network access"). Scans, every other command and the rest of
-  the desktop window stay offline.
+  this list (see "Network access"), and asks for its own latest release only
+  in such a check or when you run `steward update` (see "Updates"). Scans,
+  every other command and the rest of the desktop window stay offline.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights, and Phase 1 has no code path that elevates.
 - Read-only discovery: no install, update, removal, service start or config
@@ -41,6 +42,7 @@ nothing it does not have to, and keep what it learns local.
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs no command of its own besides the scan's probes: "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
+| steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off) and in `steward update`, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward (see "Updates"). Nothing is installed yet. |
 | AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
 
 ## Threats
@@ -65,6 +67,8 @@ ADR-022), built in M5. The sources are the npm registry, the crates.io sparse
 index, PyPI, the Go module proxy, Chocolatey's community repository, the
 Node.js release index, the Go release list, endoflife.date, OSV.dev and GitHub
 releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
+steward's own releases on GitHub were added with the updater (ADR-028,
+2026-12-18).
 
 ### When steward goes online
 
@@ -86,6 +90,11 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   to renew one failed. Without an answer an
   update is "Insufficient information", never "Safe to update". Only an update in the
   distribution's security archive, which the scan knows, is recommended without one.
+- steward's own feed (ADR-028) is one more listed question of every online
+  check, unless `check.disabled_sources` has `steward`, and the whole of
+  `steward update`, which goes online without asking first: running it is the
+  request, and its help names the hosts. Nothing about the feed is stored in
+  the database.
 - Discovery keeps its Phase 1 rule: no command that contacts the network.
   Package-manager commands that refresh their own indexes (`winget upgrade`,
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
@@ -126,6 +135,10 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   `check.exclude` in the settings. A scan stored before steward knew the difference (schema v5) is
   refused until the next scan. What a manager does not say, steward cannot
   know: see "Known limitations".
+- github.com gets no name and no version for steward's own feed
+  (`releases/latest/download/latest.json`), the same file for everybody. That a
+  computer asks for it says only that it runs steward. GitHub redirects the
+  request to release-assets.githubusercontent.com, which the dry run names too.
 - The Go module proxy is asked with `Disable-Module-Fetch: true`. Without it
   the proxy contacts the module's own host when it has not cached the module.
 - A generic `User-Agent: steward/<version>`. No user name, host name,
@@ -144,12 +157,18 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   hosts the dry run could not list (ADR-022). Proxy variables in the
   environment are ignored; an explicit proxy setting may come later.
 - Redirects: at most 3, HTTPS only, and only within the same host. A redirect
-  to another host fails, because the dry run did not list it.
+  to another host fails, naming that host, because the dry run did not list it.
+  The exception is steward's own releases: their requests may also follow
+  GitHub's redirects to release-assets.githubusercontent.com (traced on
+  2026-12-18: `releases/latest/download/X` to `releases/download/vX.Y.Z/X` on
+  github.com, then to that host), and to no other host.
 - Timeouts: 10 s to connect, 30 s per request, 120 s for npm. Response bodies
   are capped per source after decompression: 8 MiB, 32 MiB for PyPI and 64 MiB
   for npm, whose full package documents are the only ones with release dates
   (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI). These
   limits, and no revocation check, were approved on 2026-12-17.
+  steward's feed is capped at 64 KiB and 30 s, a release file at 128 MiB and
+  10 minutes (ADR-028).
   Reading stops at the cap and the answer is not used.
 
 ### Caching and rate limits
@@ -206,6 +225,41 @@ fetched text are data:
   only when it has the characters that source allows;
 - stored with its source URL, retrieval time, HTTP status and content hash,
   so every classification can cite where its evidence came from.
+
+The notes in steward's own feed are cleaned the same way and cut at 8 KiB;
+they are shown, never stored. Each signature in it is capped at 1 KiB, and
+its version must be plain `x.y.z`, or the feed is refused.
+
+### Updates
+
+ADR-028. `steward update` and the online check read steward's feed; nothing
+is installed yet. The rules a release file must pass before steward uses it:
+
+- Only a plain `x.y.z` strictly greater than the running version is an update.
+  The same version is "up to date"; an older one means the feed offers nothing
+  newer and nothing is downloaded. A 404 for the feed means the latest release
+  publishes no update information yet (0.1.1 has none).
+- The file is chosen by a pure function of the install kind (the
+  `install-kind` marker a release package carries beside the executable), the
+  target steward was built for and the version, with the release's own file
+  names. A copy without a marker, or with an unknown one, is "not installed
+  from a release" and never updates itself. A `.deb` gets a notice with the
+  download address and `sudo apt install ./steward_X_amd64.deb`: apt owns it.
+- Its signature is the feed's entry for that file name. It must verify with
+  minisign's Ed25519 (prehashed; legacy signatures are refused) over the
+  complete downloaded bytes, with the public key built into steward (another
+  key id is refused), and its trusted comment, which the signature covers too,
+  must be exactly `file:<name>`. So a signature for another file, version or
+  format, by another key, a missing one, changed bytes and a changed comment
+  are all refused. No bytes are returned before that check passed.
+- Until the release key exists, no key is built in and every file is refused
+  ("no signing key is built into this steward").
+
+What a signature does not protect against: it proves that a file came from
+steward's release pipeline, not that the code in it is good. Anyone who can
+push to `main` or start the release workflow can get anything signed. The
+signature guards against a changed file on GitHub's hosts or on the way, not
+against a compromised repository or account.
 
 Instructions inside fetched text have no effect: the classification rules
 (`steward_app::updates`) are deterministic code over structured fields (advisory

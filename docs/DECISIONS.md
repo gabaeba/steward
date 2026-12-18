@@ -788,7 +788,7 @@ builds were put before any other work, modeled on the agent-studio repository.
    `cargo run -p xtask --locked -- ...`.
 9. `rust-toolchain.toml` pins the toolchain (ADR-018).
 
-An updater comes next (R2), with its own decisions.
+An updater comes next (R2), with its own decisions (ADR-028).
 
 ## ADR-027: Public repository
 
@@ -811,3 +811,60 @@ closed pull request, no issue, no secret and no release.
 - GitHub's standard hosted runners cost nothing for a public repository (ADR-014), and branch
   protection and artifact attestations become available; none is set up.
 - The updater (R2) can read the public releases without a token, as agent-studio's does.
+
+## ADR-028: Updater
+
+Status: accepted on 2026-12-18. Decided on 2026-12-18: steward updates itself, in three
+passes. The first, built now, reads the feed, chooses the file and checks signatures, and
+`steward update` only reports; signing in the release pipeline and installing come in the
+next two. `SECURITY.md`, "Updates", holds the verification rules as built.
+
+1. Mechanism: an updater of steward's own on `steward-online`'s HTTPS client, which stays the
+   only one, plus `minisign-verify` 0.3.2 for signatures (one crate, MIT, no dependencies, by
+   minisign's author). Not cargo-packager-updater 0.2.3: measured, it adds 44 crates and a
+   second HTTP client that follows any redirect, reads proxy variables and caps no body; it
+   never checks the signed comment, builds PowerShell and osascript command strings from paths
+   and calls `exit()` inside the library.
+2. Formats that update themselves: the Windows NSIS setup, the Windows MSI (through msiexec,
+   whose own administrator prompt Windows Installer shows; steward itself never elevates), the
+   Linux AppImage, the macOS `steward.app` and the four CLI archives. The `.deb` gets a notice
+   only, since apt and dpkg own it: the download address and
+   `sudo apt install ./steward_X_amd64.deb`.
+3. When: on request (`steward update`, a Check for updates button in the window's settings)
+   and in every online check, which asks for steward's feed as one more listed question unless
+   `check.disabled_sources` has `steward`. Installing always needs an explicit yes. Never at
+   startup, never in the background.
+4. Key: minisign (Ed25519), the secret key protected by a password. Repository secrets
+   `STEWARD_SIGNING_KEY` and `STEWARD_SIGNING_KEY_PASSWORD`; adding them needs explicit
+   approval each time. Only a `sign` job gets them, and it signs with Ubuntu's own `minisign`
+   package; build jobs never see the key. A backup lives in a password manager, never in the
+   repository. Changing the key: one release signed by the old key that trusts both, then the
+   secret switches; a lost key means reinstalling every copy by hand. The public key is built
+   into steward.
+5. Feed: a `latest.json` asset on every release, read from
+   `https://github.com/gabaeba/steward/releases/latest/download/latest.json`:
+   `{"version", "pub_date", "notes", "signatures": {asset name: minisig text}}`.
+6. Proof in CI: a `verify` job with read-only permission and no secrets runs steward's own
+   verification code on every package and on `latest.json` before the release job may publish.
+
+Trust rules, each with a unit test:
+
+- The running version is `CARGO_PKG_VERSION`. Only a plain `x.y.z` strictly greater is an
+  update; the same is up to date; older or not plain offers nothing, and nothing is downloaded.
+- steward builds every address itself from fixed parts and the checked version
+  (`https://github.com/gabaeba/steward/releases/download/v{version}/{asset}`). The feed carries
+  no address; anything else in it is ignored.
+- The file is chosen from the install kind (an `install-kind` marker in each package), the
+  target steward was built for and the version, by a pure function with the release's own file
+  names. A kind the target has no package of means updates are unavailable.
+- The signature is the feed's entry for that file name. It must verify with the built-in key
+  (same key id, prehashed, not legacy), and its trusted comment must be exactly `file:<asset>`,
+  checked only after minisign-verify checked the global signature over it.
+- Nothing is written, extracted or run before the signature check passed on the complete bytes.
+- Until the real key exists the built-in key is empty and every file is refused: fail closed.
+- Requests for steward's releases may follow at most 3 HTTPS redirects, only to `github.com`
+  and `release-assets.githubusercontent.com`. The feed is capped at 64 KiB and 30 s, a release
+  file at 128 MiB and 10 minutes.
+
+A signature proves that a file came from the release pipeline. It does not protect against
+anyone who can push to `main` or start the release workflow: they can get anything signed.

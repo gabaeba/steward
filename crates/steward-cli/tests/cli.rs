@@ -128,6 +128,27 @@ fn scan_twice_then_read_everything_as_json() {
         }
     }
 
+    // `steward update` says where it goes, and fails before any connection without the
+    // certificates to make one.
+    let (ok, help, _) = steward(&db, &["update", "--help"]);
+    assert!(
+        ok && help.contains("github.com") && help.contains("release-assets.githubusercontent.com")
+    );
+    let no_certs = dir.path().join("no-certificates.pem");
+    std::fs::write(&no_certs, "").unwrap();
+    for args in [&["update"][..], &["update", "--json"]] {
+        let out = command(&db, args)
+            .env("SSL_CERT_FILE", &no_certs)
+            .env_remove("SSL_CERT_DIR")
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains("no trusted root certificates"),
+            "{args:?}: {stderr}"
+        );
+    }
+
     // Nothing was asked yet, so nothing can be called safe.
     let updates = json(&db, &["updates", "--json"]);
     assert_eq!(updates["environments"][0]["environment"], local.as_str());

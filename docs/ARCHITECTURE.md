@@ -13,8 +13,9 @@ steward-gui ─┘        │                                    ▲
 ```
 
 `steward-online` is the only crate with an HTTP client. `steward-cli` creates
-the client (`steward_online::http::Https`) for `steward check`, and
-`steward-gui` for its check after Send this list; nothing else does. Both
+the client (`steward_online::http::Https`) for `steward check` and
+`steward update`, and `steward-gui` for its check after Send this list; nothing
+else does. Both
 front ends depend on `steward-online` for that type and for `Source`.
 
 `steward-cli` also uses `steward-core` and `steward-store` types and
@@ -27,8 +28,8 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
-| `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `update` (steward's own updater: feed, release file, signature check), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list |
 
@@ -114,6 +115,30 @@ time window instead.
 and whether the request was sent (`Session::requests` before and after: a source given
 up on earlier in the check, or GitHub past its share, is not asked). An answer to the
 question deletes the row.
+
+## Updater (`steward_app::update`)
+
+ADR-028. The first of three passes: it reads steward's feed, picks the release file and
+checks signatures; nothing is installed yet.
+
+- `steward_online::steward` holds the feed address, `package_url` (the address of one
+  release file, built only from a plain `x.y.z` and a plain file name) and `feed`, the parser
+  of `latest.json`. `Source::Steward` (the feed: 64 KiB, 30 s, in `Source::ALL`, so the
+  settings can turn it off for checks) and `Source::StewardPackage` (release files: 128 MiB,
+  10 minutes, never part of a check) may follow redirects to
+  `release-assets.githubusercontent.com` (`Source::redirect_hosts`); every other source stays
+  on its own host.
+- `install_kind` reads the `install-kind` marker from the running executable's folder D:
+  `D/install-kind`, `D/../lib/steward-gui/install-kind`, `D/../Resources/install-kind`, the
+  first found decides. `asset` maps (kind, `TARGET`, version) to the release's file name, or
+  to the `.deb` notice. `latest` asks the feed through a `Session` and compares versions;
+  `verify` checks a file against the feed's signature with a given public key; `download`
+  fetches a file and returns it only verified. `report` puts them together for
+  `steward update`. `PUBLIC_KEY` is empty until the release key exists, so every file is
+  refused.
+- The online check adds a disclosure for `steward` (unless turned off) and, after GitHub,
+  asks the feed once. `CheckReport::steward` carries the result; nothing about it is stored,
+  neither an answer nor a failed attempt.
 
 ## Updates (`steward_app::updates`)
 

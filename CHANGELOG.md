@@ -8,6 +8,11 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Added
+
+- `steward update` says whether a newer steward exists and shows its notes, and `steward check`
+  says so too. It only reports for now; installing comes later.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added

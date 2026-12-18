@@ -1,6 +1,7 @@
 //! The only crate with an HTTP client (docs/SECURITY.md, "Network access"). It knows the
 //! online sources, how to ask them politely and how to read their answers. It decides nothing
-//! about what is asked: `steward-app::check` does, when the user starts an online check.
+//! about what is asked: `steward-app::check` does, when the user starts an online check, and
+//! `steward-app::update`, when the user asks about steward's own releases.
 
 use std::time::Duration;
 
@@ -12,6 +13,7 @@ pub mod github;
 pub mod http;
 pub mod lines;
 pub mod parse;
+pub mod steward;
 
 /// A public data source: free, without an account, used through its documented API (ADR-022).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -26,10 +28,15 @@ pub enum Source {
     EndOfLife,
     Osv,
     GitHub,
+    /// steward's own latest release: the feed ([`steward::FEED`]).
+    Steward,
+    /// Files of steward's releases. Never part of an online check, so not in [`Self::ALL`].
+    StewardPackage,
 }
 
 impl Source {
-    pub const ALL: [Self; 10] = [
+    /// The sources an online check may ask, each of which the settings can turn off.
+    pub const ALL: [Self; 11] = [
         Self::Npm,
         Self::CratesIo,
         Self::PyPi,
@@ -40,6 +47,7 @@ impl Source {
         Self::EndOfLife,
         Self::Osv,
         Self::GitHub,
+        Self::Steward,
     ];
 
     /// Name in the settings file and in stored evidence.
@@ -55,6 +63,8 @@ impl Source {
             Self::EndOfLife => "endoflife",
             Self::Osv => "osv",
             Self::GitHub => "github",
+            Self::Steward => "steward",
+            Self::StewardPackage => "steward-package",
         }
     }
 
@@ -74,6 +84,7 @@ impl Source {
             Self::EndOfLife => "endoflife.date",
             Self::Osv => "api.osv.dev",
             Self::GitHub => "api.github.com",
+            Self::Steward | Self::StewardPackage => "github.com",
         }
     }
 
@@ -90,6 +101,18 @@ impl Source {
             Self::EndOfLife => "endoflife.date",
             Self::Osv => "OSV.dev",
             Self::GitHub => "GitHub releases",
+            Self::Steward => "steward's own releases",
+            Self::StewardPackage => "steward's release files",
+        }
+    }
+
+    /// Hosts a redirect may lead to besides [`Self::host`]. GitHub serves release files from a
+    /// host of their own (traced on 2026-12-18: `github.com/.../releases/latest/download/X` to
+    /// `github.com/.../releases/download/vX.Y.Z/X` to `release-assets.githubusercontent.com`).
+    pub fn redirect_hosts(self) -> &'static [&'static str] {
+        match self {
+            Self::Steward | Self::StewardPackage => &[steward::RELEASE_ASSETS],
+            _ => &[],
         }
     }
 
@@ -130,19 +153,25 @@ impl Source {
 
     /// Largest accepted response body, after decompression. Measured on 2026-12-17: 26 MB for
     /// `npm` itself (npm states release dates only in its full package document) and 6.3 MB
-    /// for `ruff` on PyPI, which grows with every release.
+    /// for `ruff` on PyPI, which grows with every release. steward's feed is a few KiB.
     pub fn max_body(self) -> usize {
         match self {
             Self::Npm => 64 << 20,
             Self::PyPi => 32 << 20,
+            Self::Steward => 64 << 10,
+            Self::StewardPackage => 128 << 20,
             _ => 8 << 20,
         }
     }
 
     /// Longest time for one request, body included. npm's documents are the largest: 6.6 MB
-    /// compressed for `npm` itself.
+    /// compressed for `npm` itself. A release file of steward can take minutes on a slow line.
     pub fn timeout(self) -> Duration {
-        Duration::from_secs(if self == Self::Npm { 120 } else { 30 })
+        Duration::from_secs(match self {
+            Self::Npm => 120,
+            Self::StewardPackage => 600,
+            _ => 30,
+        })
     }
 
     /// How long an answer is used without asking again, unless the server allows longer. A day

@@ -88,7 +88,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   not raw machine ids.
 - Strip control characters from external text before storing or printing
   (`ScanReport::sanitize`).
-- Network access lives only in the explicit online check (`steward check`,
+- Network access lives only in the explicit online check and in the updater
+  (`steward check`, `steward update`, the window's Check for updates; all through
   `crates/steward-online`), never in discovery, and follows "Network access" in `docs/SECURITY.md`: HTTPS only,
   one shared client with caching and per-source rate limits, no user, host,
   machine or repository identifiers in requests, and every response treated

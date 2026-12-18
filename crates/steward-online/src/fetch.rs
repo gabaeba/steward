@@ -106,11 +106,12 @@ impl<'t, T: Transport> Session<'t, T> {
                         403 if has_requests_left(&r) => return Err("refused (HTTP 403)".into()),
                         301 | 302 | 307 | 308 => {
                             redirects += 1;
-                            let to = r.location.as_deref();
-                            request.url = self
-                                .same_host(to)
-                                .filter(|_| redirects <= REDIRECTS)
-                                .ok_or("redirected to another address; not followed")?;
+                            if redirects > REDIRECTS {
+                                return Err(format!(
+                                    "more than {REDIRECTS} redirects; not followed"
+                                ));
+                            }
+                            request.url = self.redirect(&request.url, r.location.as_deref())?;
                             continue;
                         }
                         403 | 429 => return Err(self.stop(format!("refused (HTTP {})", r.status))),
@@ -179,19 +180,36 @@ impl<'t, T: Transport> Session<'t, T> {
         why
     }
 
-    /// An absolute HTTPS address for a redirect within the source's own host. The dry run
-    /// promised that no other host is contacted.
-    fn same_host(&self, location: Option<&str>) -> Option<String> {
-        let location = location?;
-        let host = self.source.host();
+    /// The absolute HTTPS address a redirect from `from` leads to, if it stays on the source's
+    /// own host or its [`Source::redirect_hosts`]. The dry run promised that no other host is
+    /// contacted.
+    fn redirect(&self, from: &str, location: Option<&str>) -> Result<String, String> {
+        let location = location.ok_or("redirected without an address; not followed")?;
         if location.starts_with('/') && !location.starts_with("//") {
-            return Some(format!("https://{host}{location}"));
+            // `from` is an address steward built or followed: `https://host/...`.
+            let host = from
+                .strip_prefix("https://")
+                .and_then(|r| r.split('/').next())
+                .unwrap_or(self.source.host());
+            return Ok(format!("https://{host}{location}"));
         }
-        location
-            .strip_prefix("https://")
-            .and_then(|r| r.strip_prefix(host))
-            .filter(|rest| rest.starts_with('/'))
-            .map(|_| location.to_string())
+        let (scheme, rest) = location
+            .split_once("://")
+            .unwrap_or(("", location.trim_start_matches('/')));
+        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let allowed = scheme == "https"
+            && rest[host.len()..].starts_with('/')
+            && (host == self.source.host() || self.source.redirect_hosts().contains(&host));
+        if allowed {
+            return Ok(location.to_string());
+        }
+        let shown = match scheme {
+            "https" | "" => host.to_string(),
+            _ => format!("{scheme}://{host}"),
+        };
+        Err(crate::parse::line(&format!(
+            "redirected to {shown}; not followed"
+        )))
     }
 }
 
@@ -431,9 +449,81 @@ mod tests {
             assert!(s.fetch(URL, None, None, None).is_err(), "{elsewhere}");
             assert_eq!(s.requests, 1, "{elsewhere}");
         }
+        // GitHub's own release host is for steward's releases only.
+        let t = Script::new([to("https://release-assets.githubusercontent.com/x")]);
+        let e = Session::new(&t, Source::Osv)
+            .fetch(URL, None, None, None)
+            .unwrap_err();
+        assert_eq!(
+            e,
+            "redirected to release-assets.githubusercontent.com; not followed"
+        );
         let t = Script::new([to("/a"), to("/b"), to("/c"), to("/d")]);
         let mut s = Session::new(&t, Source::Osv);
         assert!(s.fetch(URL, None, None, None).is_err(), "a fourth redirect");
+    }
+
+    /// The chain GitHub answered for a release file on 2026-12-18.
+    #[test]
+    fn steward_releases_follow_github_to_its_release_host_and_nowhere_else() {
+        let to = |l: &str| {
+            Ok(Response {
+                location: Some(l.into()),
+                ..status(302)
+            })
+        };
+        let feed = crate::steward::FEED;
+        let tagged = "https://github.com/gabaeba/steward/releases/download/v0.2.0/latest.json";
+        let assets =
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1?sp=r";
+        for source in [Source::Steward, Source::StewardPackage] {
+            let t = Script::new([to(tagged), to(assets), to("/again"), Ok(status(200))]);
+            Session::new(&t, source)
+                .fetch(feed, None, None, None)
+                .unwrap();
+            let sent: Vec<String> = t
+                .sent
+                .into_inner()
+                .unwrap()
+                .into_iter()
+                .map(|x| x.1)
+                .collect();
+            assert_eq!(
+                sent,
+                [
+                    feed,
+                    tagged,
+                    assets,
+                    "https://release-assets.githubusercontent.com/again"
+                ]
+            );
+
+            for (elsewhere, named) in [
+                (
+                    "https://objects.githubusercontent.com/x",
+                    "objects.githubusercontent.com",
+                ),
+                (
+                    "http://release-assets.githubusercontent.com/x",
+                    "http://release-assets.githubusercontent.com",
+                ),
+                ("https://github.com.example.com/x", "github.com.example.com"),
+                ("https://github.com@example.com/x", "github.com@example.com"),
+                ("https://api.github.com/x", "api.github.com"),
+                ("//example.com/x", "example.com"),
+            ] {
+                let t = Script::new([to(tagged), to(elsewhere)]);
+                let mut s = Session::new(&t, source);
+                let e = s.fetch(feed, None, None, None).unwrap_err();
+                assert_eq!(e, format!("redirected to {named}; not followed"));
+                assert_eq!(s.requests, 2, "{elsewhere}");
+            }
+            let t = Script::new([to(tagged), to(assets), to(tagged), to(assets)]);
+            let e = Session::new(&t, source)
+                .fetch(feed, None, None, None)
+                .unwrap_err();
+            assert_eq!(e, "more than 3 redirects; not followed");
+        }
     }
 
     #[test]

@@ -20,7 +20,7 @@ use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, Environment,
     Hardware, Machine, OsInfo, ScanReport,
 };
-use steward_online::{Request, Response, Source, Transport, TransportError};
+use steward_online::{Request, Response, Source, Transport, TransportError, steward};
 use steward_store::{FailedAttempt, Store};
 
 const HOUR: i64 = 3_600_000;
@@ -406,6 +406,11 @@ fn names_sent(sent: &[Request]) -> BTreeSet<(String, String)> {
                 assert!(parts[3].starts_with("releases"), "{path}");
                 vec![format!("{}/{}", parts[1], parts[2])]
             }
+            // steward's own feed: a constant address too.
+            None if r.source == Source::Steward => {
+                assert_eq!(r.url, steward::FEED);
+                vec![r.url.clone()]
+            }
             // A whole document: nothing but its constant address.
             None if r.source.document().is_some() => {
                 assert_eq!(Some(r.url.as_str()), r.source.document());
@@ -448,6 +453,7 @@ fn a_check_sends_only_what_the_dry_run_listed() {
             "api.osv.dev",
             "community.chocolatey.org",
             "endoflife.date",
+            "github.com",
             "go.dev",
             "nodejs.org",
             "pypi.org",
@@ -455,6 +461,7 @@ fn a_check_sends_only_what_the_dry_run_listed() {
         ])
     );
     assert_eq!(names_sent(&sent), names_listed(&plan));
+    assert!(names_listed(&plan).contains(&("github.com".into(), steward::FEED.into())));
 
     // The same holds for the checks after it, as answers get old at different times.
     let mut everything = format!("{sent:?}");
@@ -584,14 +591,19 @@ fn fresh_answers_are_not_asked_again_and_expired_ones_are_revalidated() {
     net.take();
 
     // Only the repositories the first answers named are new.
+    // steward's own feed is stored nowhere, so every check asks for it.
     let (plan, second) = check(&mut store, &options(), &net);
-    assert_eq!(contacted(&plan), BTreeSet::from(["api.github.com"]));
+    assert_eq!(
+        contacted(&plan),
+        BTreeSet::from(["api.github.com", "github.com"])
+    );
     net.take();
     assert_eq!(second.items.len(), first.items.len());
 
     let (plan, again) = check(&mut store, &options(), &net);
-    assert!(contacted(&plan).is_empty());
-    assert!(net.take().is_empty());
+    assert_eq!(contacted(&plan), BTreeSet::from(["github.com"]));
+    let sent: Vec<String> = net.take().into_iter().map(|r| r.url).collect();
+    assert_eq!(sent, [steward::FEED]);
     assert_eq!(again.items, second.items);
 
     net.clock.fetch_add(HOUR, Ordering::SeqCst);
@@ -605,7 +617,10 @@ fn fresh_answers_are_not_asked_again_and_expired_ones_are_revalidated() {
         "support dates are kept for a day"
     );
     let sent = net.take();
-    let registries: Vec<&Request> = sent.iter().filter(|r| r.source != Source::Osv).collect();
+    let registries: Vec<&Request> = sent
+        .iter()
+        .filter(|r| !matches!(r.source, Source::Osv | Source::Steward))
+        .collect();
     assert_eq!(registries.len(), 3);
     assert!(
         registries
@@ -807,13 +822,21 @@ fn a_source_turned_off_is_never_contacted_and_said_to_be_missing() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = store(&dir);
     let opts = CheckOptions {
-        disabled: vec![Source::Osv, Source::PyPi, Source::EndOfLife, Source::GitHub],
+        disabled: vec![
+            Source::Osv,
+            Source::PyPi,
+            Source::EndOfLife,
+            Source::GitHub,
+            Source::Steward,
+        ],
         ..options()
     };
     let net = Net::new(recorded);
     let (plan, r) = check(&mut store, &opts, &net);
     assert!(net.take().iter().all(|r| r.source == Source::Npm));
     assert_eq!(plan.disclosures.len(), 1);
+    assert_eq!(r.steward, None);
+    assert!(!steward_app::check::disclosure_text(&plan).contains("github.com"));
     assert_eq!(
         missing(of(&r, "requests")),
         [
@@ -821,6 +844,62 @@ fn a_source_turned_off_is_never_contacted_and_said_to_be_missing() {
             (Topic::Advisories, "OSV.dev is turned off in the settings")
         ]
     );
+}
+
+/// steward's own feed is listed, asked once, reported and never stored, whatever it answers.
+#[test]
+fn a_check_reports_steward_s_own_latest_release_and_stores_nothing_about_it() {
+    let feed = || {
+        json!({
+            "version": "99.0.0",
+            "notes": "Faster.",
+            "signatures": { "steward_99.0.0_x64-setup.exe": "x" },
+        })
+        .to_string()
+    };
+    let answers: [(Box<Answer>, &str); 3] = [
+        (Box::new(recorded), "no_information"),
+        (
+            Box::new(move |r: &Request| match r.source {
+                Source::Steward => ok(feed()),
+                _ => recorded(r),
+            }),
+            "newer",
+        ),
+        (
+            Box::new(|r: &Request| match r.source {
+                Source::Steward => Err(TransportError::Network("down".into())),
+                _ => recorded(r),
+            }),
+            "failed",
+        ),
+    ];
+    for (answer, want) in answers {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let net = Net::new(answer);
+        let (plan, r) = check(&mut store, &options(), &net);
+        let text = steward_app::check::disclosure_text(&plan);
+        assert!(
+            text.contains(
+                "  github.com and release-assets.githubusercontent.com (steward's own releases):\n    \
+                 steward's own latest version: one public file, sends no name and no version\n"
+            ),
+            "{text}"
+        );
+        let feeds = net.take().into_iter().filter(|r| r.url == steward::FEED);
+        let feeds: Vec<Source> = feeds.map(|r| r.source).collect();
+        let retries = if want == "failed" { 3 } else { 1 };
+        assert_eq!(feeds, vec![Source::Steward; retries], "{want}");
+        let got = serde_json::to_value(&r.steward).unwrap();
+        assert_eq!(got["status"], want, "{got}");
+        let usage = r.usage.iter().find(|u| u.source == "steward").unwrap();
+        assert_eq!((usage.host, usage.requests), ("github.com", retries as u32));
+        let stored = store.all_evidence().unwrap();
+        assert!(!stored.is_empty() && stored.iter().all(|e| e.source != "steward"));
+        let failed = store.all_failed_attempts().unwrap();
+        assert!(failed.iter().all(|f| f.source != "steward"), "{failed:?}");
+    }
 }
 
 #[test]
@@ -1011,7 +1090,8 @@ fn excluded_names_match_however_they_are_spelled() {
             ..CheckOptions::default()
         };
         let p = plan(&store, &["host".to_string()], &opts, 0).unwrap();
-        assert!(p.disclosures.is_empty(), "{pattern}");
+        let sources: Vec<&str> = p.disclosures.iter().map(|d| d.source).collect();
+        assert_eq!(sources, ["steward"], "{pattern}");
     }
 }
 
@@ -2157,7 +2237,7 @@ fn a_stopped_check_sends_nothing_more_and_blames_no_source() {
     let p = plan_for(&store, &envs, net.now_ms());
     let r = run(&mut store, &p, &options(), &net, &net.stop).unwrap();
     let sent = net.take();
-    assert_eq!(sent.len(), 2);
+    assert_eq!(sent.len(), 3, "the two left and steward's feed");
     assert!(names_sent(&sent).is_subset(&names_listed(&p)));
     assert!(!r.stopped);
     assert_eq!(stopped(&r), 0);

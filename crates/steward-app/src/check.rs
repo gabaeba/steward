@@ -1,7 +1,8 @@
 //! The online check (ADR-019, ADR-022): what it would ask, the asking, and what came back for
 //! each installed component. It runs only when the user starts it. [`plan`] contacts nothing
 //! and lists every package name, installed version and repository [`run`] may send; the only
-//! other things `run` sends are versions and advisory ids the sources themselves returned.
+//! other things `run` sends are versions and advisory ids the sources themselves returned. It
+//! also asks for steward's own feed (ADR-028), which sends nothing about the machine.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -25,12 +26,15 @@ use steward_discovery::unix::{
 use steward_discovery::windows::CHOCO_ORIGINS;
 use steward_online::fetch::{STOPPED, Session};
 use steward_online::parse::{self, OsvQuery};
-use steward_online::{Request, Response, Source, Transport, TransportError, github, lines};
+use steward_online::{
+    Request, Response, Source, Transport, TransportError, github, lines, steward,
+};
 use steward_store::{FailedAttempt, Store};
 
 use crate::latest;
 use crate::products::{self, Product};
 use crate::settings::Settings;
+use crate::update::{self, Latest};
 
 /// Queries per OSV batch. OSV accepts 1,000; smaller batches stay well inside the request
 /// timeout (a batch with Ubuntu's kernel in it took 4 s).
@@ -326,6 +330,9 @@ pub struct CheckReport {
     pub duration_ms: u64,
     /// The check was stopped before it ended: questions not asked by then are missing.
     pub stopped: bool,
+    /// steward's own latest release against the running one. `None` when the settings turn
+    /// the source off. Never stored.
+    pub steward: Option<Latest>,
 }
 
 /// One question: the address and the subject, as in the evidence table.
@@ -501,6 +508,21 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
                 || (source == Source::Osv && unread),
             asks,
             document,
+        });
+    }
+    // Nothing is stored about it, so it is never fresh.
+    if opts.on(Source::Steward) {
+        disclosures.push(Disclosure {
+            source: Source::Steward.id(),
+            title: Source::Steward.title(),
+            host: Source::Steward.host(),
+            contacted: true,
+            asks: Vec::new(),
+            document: Some(Document {
+                url: steward::FEED,
+                used_for: vec!["steward"],
+                fresh: false,
+            }),
         });
     }
     Ok(Plan {
@@ -1359,6 +1381,16 @@ pub fn run<T: Transport>(
         run.release_notes(&mut session, github, &items)?;
         run.usage.push(usage(Source::GitHub, &session));
     }
+    let asks_steward = plan
+        .disclosures
+        .iter()
+        .any(|d| d.source == Source::Steward.id() && d.contacted);
+    let steward = asks_steward.then(|| {
+        let mut session = Session::new(transport, Source::Steward);
+        let latest = update::latest(&mut session, update::INSTALLED);
+        run.usage.push(usage(Source::Steward, &session));
+        latest
+    });
     let notes_unread = run.notes_unread(&items)?;
     let now = transport.now_ms();
     let reports = run.reader().reports(&items, now)?;
@@ -1374,6 +1406,7 @@ pub fn run<T: Transport>(
         notes_unread,
         duration_ms: u64::try_from(now - started).unwrap_or(0),
         stopped: stop.load(SeqCst),
+        steward,
     })
 }
 
@@ -1587,7 +1620,8 @@ impl<T: Transport> Run<'_, T> {
         // Source → (address, what it is asked about).
         let mut asks: BTreeMap<Source, Vec<(String, Subjects)>> = BTreeMap::new();
         for d in &plan.disclosures {
-            let Some(source) = Source::parse(d.source) else {
+            // steward's feed is asked at the end and never stored.
+            let Some(source) = Source::parse(d.source).filter(|s| *s != Source::Steward) else {
                 continue;
             };
             let mut questions: Vec<(String, Vec<Subject>)> = Vec::new();
@@ -2056,7 +2090,11 @@ pub const ALL_FRESH: &str = "Nothing is sent: every stored answer is still fresh
 pub fn disclosure_text(plan: &Plan) -> String {
     let mut out = String::new();
     let contacted: Vec<_> = plan.disclosures.iter().filter(|d| d.contacted).collect();
-    match contacted.len() {
+    // GitHub can redirect steward's feed to the host it serves release files from.
+    let redirects =
+        |d: &Disclosure| Source::parse(d.source).map_or(&[][..], Source::redirect_hosts);
+    let hosts: usize = contacted.iter().map(|d| 1 + redirects(d).len()).sum();
+    match hosts {
         0 if plan.disclosures.is_empty() => out.push_str("Nothing to ask online.\n"),
         0 => out.push_str(ALL_FRESH),
         n => out.push_str(&format!(
@@ -2070,7 +2108,15 @@ pub fn disclosure_text(plan: &Plan) -> String {
         } else {
             format!(" ({})", d.title)
         };
-        out.push_str(&format!("  {}{title}: {}\n", d.host, sent_to(d)));
+        let host = [&[d.host][..], redirects(d)].concat().join(" and ");
+        if d.source == Source::Steward.id() {
+            out.push_str(&format!(
+                "  {host}{title}:\n    steward's own latest version: one public file, sends no \
+                 name and no version\n"
+            ));
+            continue;
+        }
+        out.push_str(&format!("  {host}{title}: {}\n", sent_to(d)));
         if let Some(doc) = &d.document {
             let products: Vec<String> = doc.used_for.iter().map(|p| p.to_string()).collect();
             out.push_str(&wrapped(&products, ","));

@@ -6,7 +6,7 @@ Windows, macOS, Linux and WSL, written in Rust.
 steward answers "what is installed on this machine, where did it come from,
 and what changed since last time?" It runs locally, stores its history in a
 local SQLite file and needs no account or LLM. It uses the network only when
-you run `steward check`, which shows what it sends first.
+you run `steward check`, which shows what it sends first, or `steward update`.
 
 ## Status
 
@@ -119,9 +119,9 @@ downloaded; see [docs/RELEASING.md](docs/RELEASING.md), "Getting a release".
 
 ## Online check
 
-`steward check` asks public sources about the packages of the latest scan. It
-is the only command that uses the network, it needs no account, and it runs
-only when you start it.
+`steward check` asks public sources about the packages of the latest scan. With
+`steward update` it is the only command that uses the network, it needs no
+account, and it runs only when you start it.
 
 ```sh
 ./target/release/steward check --dry-run                  # list every host, name and version; contact nothing
@@ -138,6 +138,7 @@ only when you start it.
 | Node.js release index, Go release list, [endoflife.date](https://endoflife.date) | newest releases of the installed runtimes (Node.js, Go, Python, Java, Rust) and how long those, .NET and the operating system are supported; whole public lists, so no name is sent |
 | [OSV.dev](https://osv.dev) | security advisories for npm, crates.io, PyPI and Go packages, for Go itself and for Ubuntu and Debian packages |
 | GitHub releases | release notes of newer versions, from repositories the registries name; at most 30 requests per check |
+| steward's own releases (github.com) | whether a newer steward exists; one public file, so no name and no version is sent |
 
 For each package it reports a newer version, the advisories listed for the
 installed version and which of them the newer version fixes. For apt packages
@@ -196,6 +197,23 @@ advisory source, so their updates stay "Insufficient information". A Python, Jav
 or .NET release line that has ended still reads "Manual migration required". An
 update from Ubuntu's or Debian's own archive can be safe although apt gives no
 release date; the explanation says so. Nothing is ever installed.
+
+## Updating steward
+
+```sh
+./target/release/steward update            # installed version, newest release and its notes
+./target/release/steward update --json
+```
+
+`steward update` asks github.com, which redirects to
+release-assets.githubusercontent.com, for one public file that names steward's
+latest release; it sends no name and no version. It says whether a newer steward
+exists, with its notes, and which release file would replace this copy. A
+`.deb` install gets the download address and `sudo apt install ./steward_X_amd64.deb`
+instead, and a copy built from source or not installed from a release cannot
+update itself. It only reports for now: installing comes later, and every file
+must pass a signature check first ([docs/SECURITY.md](docs/SECURITY.md),
+"Updates"). `steward check` also says when a newer steward exists.
 
 ## Desktop window
 
@@ -314,7 +332,7 @@ with an error naming the file. Fields steward does not know are ignored.
 - `history.scans_per_environment`: scans kept per environment, 2 to 1000.
 - `check.disabled_sources`: sources `steward check` never contacts: `npm`,
   `crates.io`, `pypi`, `go-proxy`, `chocolatey`, `nodejs`, `go-releases`,
-  `endoflife`, `osv`, `github`.
+  `endoflife`, `osv`, `github`, `steward` (steward's own latest release).
 - `check.exclude`: package names it never sends, each an exact name or a
   prefix ending in `*`, such as `@your-company/*`.
 - `updates.wait_days`: days after its release before `steward updates` calls an

@@ -364,7 +364,7 @@ described in [RELEASING.md](RELEASING.md).
 | # | Milestone | Status |
 |---|---|---|
 | R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` on request, before the manual tests |
-| R2 | Updater | next after R1, decided 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
+| R2 | Updater | in progress: decided on 2026-12-18 (ADR-028); pass 1 of 3 (feed, release file, signature check, `steward update` reporting, the feed in the online check) built, signing in the release pipeline and installing next |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build to install
 for the manual tests at the end.

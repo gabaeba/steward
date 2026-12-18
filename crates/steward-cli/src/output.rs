@@ -8,6 +8,7 @@ use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
 use steward_app::settings::UpdateSettings;
+use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
 use steward_app::{EnvironmentRow, ScanResult};
 use steward_core::diff::{Changes, Direction};
@@ -564,7 +565,57 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
     if report.stopped {
         println!("The check was stopped: what it did not ask is insufficient information.");
     }
+    if let Some(Latest::Newer(feed)) = &report.steward {
+        println!(
+            "steward {} is available: run `steward update`.",
+            feed.version
+        );
+    }
     println!("Done in {}.", secs(u128::from(report.duration_ms)));
+}
+
+pub fn print_update(r: &update::Report, json: bool) {
+    if json {
+        print_json(&json!(r));
+        return;
+    }
+    match r.kind {
+        Some(kind) => println!("Installed: steward {} ({})", r.installed, kind.title()),
+        None => println!("Installed: steward {}", r.installed),
+    }
+    match &r.latest {
+        Latest::NoInformation => {
+            println!("The latest release publishes no update information yet.");
+        }
+        Latest::UpToDate { .. } => println!("Up to date: this is the latest release."),
+        Latest::NothingNewer { version } => {
+            println!("The latest release, {version}, is not newer: nothing to update.");
+        }
+        Latest::Newer(feed) => {
+            let published = feed
+                .published_ms
+                .map(|ms| format!(", published {}", day(ms)));
+            println!(
+                "steward {} is available{}.",
+                feed.version,
+                published.unwrap_or_default()
+            );
+            for line in feed.notes.lines() {
+                println!("  {line}");
+            }
+        }
+        Latest::Failed { why } => println!("steward's latest release could not be read: {why}"),
+    }
+    match &r.asset {
+        Some(Asset::Download { name }) => println!("Its file for this copy: {name}"),
+        Some(Asset::Notice { name, url, command }) => println!(
+            "apt manages this copy: download {name} from\n  {url}\nand install it with `{command}`."
+        ),
+        None => {}
+    }
+    if let Some(why) = &r.unavailable {
+        println!("Cannot update: {why}.");
+    }
 }
 
 /// `37 packages, 12 runtimes and the operating system`.
