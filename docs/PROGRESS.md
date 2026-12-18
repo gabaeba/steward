@@ -970,6 +970,30 @@ mesa-vulkan-drivers`, `Priority: optional`; `dpkg-deb` warns that it has no `Mai
 Gates passed on Windows and on Linux with the aarch64 cross build; `actionlint` passed. 20
 xtask tests; 82 rules each broken once, every break caught.
 
+Release 0.1.1, 2026-12-18: run 50233492562 on commit `36585cd` published `v0.1.1` as the
+latest release, with the four CLI archives and the six installers. The first run of the
+installers and of the macOS `.dmg` and `.app`. Every step passed; 246 tests passed on each OS.
+
+| Job | Whole job | Installing cargo-packager (cold cache) | `cargo test --release` | Packaging and its checks |
+|---|---|---|---|---|
+| Linux (`ubuntu-24.04`) | 13:04 | 1:10 | 5:47 | 0:12 |
+| Windows | 21:10 | 3:26 | 10:25 | 0:35 |
+| macOS | 14:35 | 2:42 | 7:14 | 0:33 |
+
+Plan took 16 s and release 20 s. On macOS the packaging step mounted the `.dmg` and unpacked
+the `.app.tar.gz`, and each one's CLI printed `steward 0.1.1`.
+
+Checked afterwards on this PC, nothing installed:
+- The setup, the MSI, the `.deb` and the AppImage, downloaded with `gh`, matched the SHA-256
+  GitHub shows for each asset.
+- The setup holds `steward-gui.exe`, `steward.exe` and `uninstall.exe`. The MSI, extracted
+  with `msiexec /a` into a temporary folder, gave a `steward.exe` that printed
+  `steward 0.1.1`, and the user `Path` stayed unchanged.
+- In WSL the `.deb` declares `Depends: libc6 (>= 2.39), libgcc-s1, libxcb1, libxkbcommon0,
+  libxkbcommon-x11-0, libvulkan1` and `Recommends: mesa-vulkan-drivers`; both programs need
+  glibc 2.39 at most. Its CLI and the AppImage's, unpacked, printed `steward 0.1.1`.
+- The tag `v0.1.1` is annotated, at `36585cd`.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
