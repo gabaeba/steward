@@ -42,5 +42,4 @@ sources only during an online check the user starts, and never installs or remov
   their evidence, and settings, with one notification after a check when something needs
   attention.
 - Downloads for Windows, Linux (x86_64, and the command line for arm64) and macOS on Apple
-  silicon. Every command line output is also available as JSON, and all data can be exported
-  or deleted.
+  silicon. Every command can also print JSON, and all data can be exported or deleted.
