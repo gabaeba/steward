@@ -54,8 +54,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   dependency rules in ADR-018: a reason in the commit message, an allowed
   license (`deny.toml`), `cargo update` as its own commit at the start of a
   milestone and before a release, `=` pins only for churning pre-1.0 crates.
-- `rust-version` in the root `Cargo.toml` is the toolchain the gates last
-  passed on. Raising it is a changelog entry.
+- `rust-toolchain.toml` pins the toolchain every build and gate uses; rustup
+  installs it on first use. `rust-version` in the root `Cargo.toml` names
+  its release. Raising the pin is a changelog entry (ADR-018).
+- The version lives only in `[workspace.package]` in the root `Cargo.toml`:
+  workspace crates depend on each other by `path` alone.
 - Experiments go in `spikes/<name>/` with their own `[workspace]` and
   lockfile, never in `crates/`.
 - Prefer the standard library and existing helpers. No abstraction without a

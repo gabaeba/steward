@@ -241,6 +241,13 @@ confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
   `cargo +<rust-version> check --workspace --all-targets --locked`. GPUI
   tracks the latest stable, so once the GUI lands `rust-version` follows
   stable closely.
+- Changed on 2026-12-17 by ADR-026: `rust-toolchain.toml` pins the toolchain
+  (1.100.1 with clippy and rustfmt), so the gates, CI and release builds all
+  run on it, and the pinned toolchain is the MSRV. The `cargo +<rust-version>`
+  check is now implicit. `rust-version` names the pinned release; raising the
+  pin is a `Changed` line in the changelog. Workspace crates depend on each
+  other by `path` alone, so the version is written only in
+  `[workspace.package]`.
 - Updates: `Cargo.lock` is committed and every gate uses `--locked`. Run
   `cargo update` at the start of each milestone and before each release, as
   its own commit, after reading which crates changed. Semver-incompatible
@@ -714,6 +721,31 @@ Status: accepted by the owner on 2026-12-17, before M8.
 
 ## ADR-026: Release pipeline
 
-Status: proposed, 2026-12-17. The owner asked that promotion and release builds come before any
-other work, modeled on their agent-studio repository. The study, the proposed design and the
-open decisions are in `RELEASING.md`. Until the owner decides, ADR-015 to ADR-017 stand.
+Status: accepted by the owner on 2026-12-17. The owner asked that promotion and release builds
+come before any other work, modeled on their agent-studio repository. `RELEASING.md` describes
+the pipeline as built; this records what the owner decided.
+
+1. Branches `development`, `beta` and `main`. A plain push of `development` to `beta`
+   publishes `vX.Y.Z` as a GitHub pre-release; a plain push of `beta` to `main`, as it is,
+   makes that same release the stable one without building again. Versions are plain x.y.z
+   and never replaced: a fixed candidate gets a new patch number.
+2. Assets: a `.zip` for Windows x86_64 (`steward.exe`, `steward-gui.exe`), `.tar.gz` for Linux
+   x86_64 (both binaries), Linux aarch64 (CLI only) and macOS arm64 (`steward` and a minimal,
+   ad-hoc signed `steward.app` holding `steward-gui`). Each holds `README.md` and
+   `CHANGELOG.md`; one `SHA256SUMS` asset covers every archive. No installers.
+3. No signing that costs money: macOS ad-hoc only, Windows unsigned. The paid and free routes
+   found are in `RELEASING.md`.
+4. No Intel Mac build. The hosted `x86_64-apple-darwin` check is dropped; the local release
+   checklist type-checks both Mac targets.
+5. Linux archives are built on `ubuntu-24.04` (glibc 2.39): built on Ubuntu 26.04, `steward-gui`
+   needs glibc 2.43.
+6. The release job creates the annotated tag `vX.Y.Z` at the built commit, then the release.
+   This replaces the manual tag of ADR-017.
+7. Hosted tests run inside each build job, only when a version is published: clippy and
+   `cargo test --release` on each OS, then the release build from the same compiled
+   dependencies; on Linux also fmt, `cargo deny` and the aarch64 cross build.
+8. The release tool is `crates/xtask`, a Rust crate in the workspace run with
+   `cargo run -p xtask --locked -- ...`.
+9. `rust-toolchain.toml` pins the toolchain (ADR-018).
+
+An updater comes next (R2), with its own decisions.

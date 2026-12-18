@@ -56,7 +56,8 @@ says exactly what has been tested where.
 
 ## Quickstart
 
-Requires Rust 1.100 or newer (`rust-version` in `Cargo.toml`).
+Builds with Rust 1.100.1, pinned in `rust-toolchain.toml`; rustup installs it
+on first use.
 `cargo build --release` also builds the desktop window, which needs the
 platform tools listed under [Desktop window](#desktop-window); to build only
 the CLI, use `cargo build --release -p steward-cli`.
