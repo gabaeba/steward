@@ -2,8 +2,8 @@
 
 ## Phase 1 status (2026-12-16)
 
-Done on `development`, not released. The owner decided on 2026-12-16 not to
-promote to `main` until they accept a first version (ADR-016).
+Done on `development`, not released. Decided on 2026-12-16 not to
+promote to `main` until a first version is accepted (ADR-016).
 
 - Workspace with `steward-core`, `steward-discovery`, `steward-store`,
   `steward-cli`; `Cargo.lock` committed.
@@ -22,15 +22,15 @@ promote to `main` until they accept a first version (ADR-016).
 Pending:
 
 - Confirm the aarch64 Linux cross build in CI on the next run (the first
-  promotion, or a manual run the owner approves). It builds locally (below).
-- First release: version and timing are the owner's call (ADR-016, ADR-017).
+  promotion, or an explicitly approved manual run). It builds locally (below).
+- First release: version and timing need an explicit decision (ADR-016, ADR-017).
 - Branch protection: unavailable for this private repository on GitHub Free
   (API returns HTTP 403 "Upgrade to GitHub Pro or make this repository
   public"). Not retried.
 
 ## Phase 1 validation on Linux (2026-12-16)
 
-Owner's decision 2 of the Phase 2 plan. In Ubuntu-26.04 on WSL2 (this PC):
+Decision 2 of the Phase 2 plan. In Ubuntu-26.04 on WSL2 (this PC):
 rustup 1.29.3 user install without shell rc changes, rustc 1.100.1,
 `gcc-aarch64-linux-gnu` 15.2.0 and `libc6-dev-arm64-cross` 2.43 from apt.
 The repository is cloned into the Linux filesystem from the Windows
@@ -82,7 +82,7 @@ An earlier run on the primary display measured 406 ms over 30 s, but the
 window had taken focus and received clicks that were not scripted, so it is
 not used.
 
-macOS and Linux runs are the owner's (steps in the spike README); not
+macOS and Linux runs are manual runs on the test machines (steps in the spike README); not
 reported yet on 2026-12-16.
 
 Also done before Phase 2 code:
@@ -92,8 +92,8 @@ Also done before Phase 2 code:
 - Clickable UI mockup of the main screens, built from a real scan of this PC
   (private claude.ai artifact: https://claude.ai/artifact/3FB3zKSCweck7KdRrrXDQQ).
 - Phase 2 milestone plan in `ROADMAP.md`, ADR-019 to ADR-023, and the
-  network design in `SECURITY.md`. The owner approved the plan and answered
-  its decisions on 2026-12-16 (`ROADMAP.md`).
+  network design in `SECURITY.md`. The plan was approved and
+  its decisions answered on 2026-12-16 (`ROADMAP.md`).
 
 ## Phase 2, M1: versions and package identity (2026-12-16)
 
@@ -158,8 +158,8 @@ repository):
   identical stdout when run again with HTTP(S) proxy variables pointing at a
   closed local port.
 - pipx, pip, uv and Go were not installed in Ubuntu-26.04 at first, so pip,
-  uv and Go were proven on Windows only and pipx not at all. After M3 the
-  owner accepted installing test tools there (apt: pipx 1.8.0, python3-pip
+  uv and Go were proven on Windows only and pipx not at all. After M3
+  installing test tools there was accepted (apt: pipx 1.8.0, python3-pip
   25.1.1, golang-go 1.26.8; uv 0.13.17 through pipx; ruff as a uv tool).
   Then `pipx list --json`, `pip3 list --user ...`, `uv tool list ...`,
   `go env -json ...` and `go version -m /usr/lib/go/bin` gave identical
@@ -200,8 +200,8 @@ Results:
 
 ## Phase 2, M3: OS package adapters and expanded WSL (2026-12-16, partial)
 
-Done on `development` for what this PC can prove; the rest waits for the owner
-(below).
+Done on `development` for what this PC can prove; the rest waits for the manual
+runs (below).
 
 - Chocolatey listing (`packages.choco`, `choco list --limit-output`).
 - winget: `packages.winget` is reported as not run, with the measured reason.
@@ -248,8 +248,8 @@ Results:
 
 Not done in M3, because the command could not be shown to work offline on
 any machine here: Scoop (not installed), Homebrew (macOS), dnf, pacman and
-flatpak candidates (not installed in this distro). winget is never run (owner
-decision 5, 2026-12-16).
+flatpak candidates (not installed in this distro). winget is never run
+(decision 5, 2026-12-16).
 
 ## Phase 2, M4 part A: shared app crate and settings (2026-12-16)
 
@@ -287,7 +287,7 @@ Environments, Inventory (kind filter, search, column sort), Changes, Health
 (mark as expected) and Settings (theme, open on, scanning, stopped distros,
 history, export, delete), later-phase sections visible but disabled. Scans
 and store reads run off the UI thread. `deny.toml` gains the two MPL-2.0
-exceptions the owner approved; CI installs GPUI's Linux libraries and the
+exceptions that were approved; CI installs GPUI's Linux libraries and the
 aarch64 cross build excludes the GUI. `Cargo.lock` grows from 132 to 680
 packages.
 
@@ -312,7 +312,7 @@ Tested:
   now), the settings file followed, the database survived the cancelled
   delete, and closing exited with code 0.
 - Keyboard: Tab order, Ctrl+K and Enter/Space were not tested with real
-  keystrokes, which would take focus from the owner's screen.
+  keystrokes, which would take focus from the work on the screen.
 - Measured on this PC (computer reserved, no other heavy work), release
   build, real data (3 environments), second display:
 
@@ -328,7 +328,7 @@ Tested:
 - Linux: the window ("steward (Ubuntu-26.04)", 1200×780) opened under WSLg
   in Ubuntu-26.04 after a real scan inside the distro; hardware Vulkan is not
   available there, so it renders in software; content not checked.
-- macOS: not built here; the owner tests it on their Mac.
+- macOS: not built here; it is tested by hand on a Mac.
 
 ## Phase 2, M5a: online check and evidence (2026-12-17)
 
@@ -413,7 +413,7 @@ module is not seen.
 `steward check` now also asks the Node.js release index, Go's release list,
 endoflife.date, Chocolatey's community repository and GitHub releases, and it
 covers runtimes, rustup toolchains and the operating system (ADR-022). It asks
-before it sends (owner, 2026-12-17). Database schema v6. `cargo update` at the
+before it sends (decided 2026-12-17). Database schema v6. `cargo update` at the
 start offered only second versions of `skrifa` and `read-fonts`, so
 `Cargo.lock` changed only by `quick-xml` 0.42 becoming a direct dependency.
 
@@ -496,7 +496,7 @@ days in the settings. Database schema v7. `cargo update` at the start took
 `sqlite-wasm-rs` 0.7.1; second versions of `skrifa` and `read-fonts` stayed out. No
 new dependency.
 
-The owner answered three questions about the rules first (ADR-021), with numbers from
+Three questions about the rules were answered first (ADR-021), with numbers from
 the stored database of M5b: 43 apt packages with updates, 37 of which would have read
 "Insufficient information" for want of a release date, and 520 of 564 stored answers
 that expire after an hour.
@@ -530,7 +530,7 @@ Found on the way and fixed:
   migration, but 14 defects, most of them explanations that claimed more than the
   answers: "advisories it does not fix" when that was not known, a Node.js security
   release of a later line called unmarked, "no newer line is known" for Windows. 13
-  were fixed; the last is the owner's decision that a vendor's mark is enough, now
+  were fixed; the last is the decision that a vendor's mark is enough, now
   written down. The second look found that one fix had added two new defects, also
   fixed. Those last fixes were not reviewed again.
 - 48 rules were broken on purpose, one at a time. Each made a test fail, after three
@@ -577,8 +577,8 @@ offered only second versions of `read-fonts` and `skrifa`, which stay out, so
 `Cargo.lock` changed only by `steward-gui` using `steward-online` and `steward-app`
 using `winreg` (already there for discovery).
 
-The owner answered six questions first (ADR-021, ADR-023): all the recommended
-options. On that day's data the rule for notifications covers 8 security updates and
+Six questions were answered first (ADR-021, ADR-023): all with the recommended
+option. On that day's data the rule for notifications covers 8 security updates and
 2 ended release lines (16 components, counted as `steward updates` groups them).
 
 Found on the way and fixed:
@@ -592,12 +592,12 @@ Found on the way and fixed:
   with default settings when the settings file was invalid, two updates sharing one
   accessible name, and a stop that dropped real failures from before it). All fixed;
   the fixes were checked again, which left two small limits (below).
-- Two tests touched the owner's registry; the registration is now removed only with
+- Two tests touched the development PC's registry; the registration is now removed only with
   the default database, and no test calls it.
-- The UI Automation script pulled the focus from the owner's work: it opened Export's
+- The UI Automation script pulled the focus from the work on the computer: it opened Export's
   and Delete's native dialogs, which Windows brings to the front. It now presses them
-  only with `-Dialogs` and stops as soon as steward takes the focus. The owner asked
-  that no run show a window, dialog or notification while they work.
+  only with `-Dialogs` and stops as soon as steward takes the focus. Decided then:
+  no run shows a window, dialog or notification while the computer is in use.
 - Rules broken on purpose, one at a time: 9 for failed attempts, 5 for their review
   fixes, 5 for Stop, 8 in the window's model, 2 for its review fixes. Each made a test
   fail, except one of Stop's: the loops that stop asking after a stop change nothing
@@ -627,7 +627,7 @@ Tested:
   run, read for private names: 10 hosts, public packages only (one new since M6,
   `@anthropic-ai/claude-code`).
 
-Runs that show windows, while the owner left the computer idle (2026-12-17, about
+Runs that show windows, while the computer was left idle (2026-12-17, about
 18:30 to 19:10 UTC), release build of the fixed window:
 
 - The UI Automation script with `-Dialogs -AllowFocus`: on a copy of `judged.db` 83
@@ -696,9 +696,9 @@ the window to the front, so the script runs only while nobody uses the computer.
 read-fonts 0.47 and skrifa 0.50, and the resolver's proposal to move four crates to
 `windows-sys` 0.52, which would have put a second version into the Windows build.
 
-The owner answered four questions first (ADR-025): budgets in the docs with opt-in tests, one
-CI run for macOS, no native Linux run, and a probe of the focus problem when they are away.
-They then chose 100 ms over 250 ms for `steward updates`.
+Four questions were answered first (ADR-025): budgets in the docs with opt-in tests, one
+CI run for macOS, no native Linux run, and a probe of the focus problem while nobody uses the
+computer. Then 100 ms was chosen over 250 ms for `steward updates`.
 
 Measured, computer reserved, release build. During the 4 min 48 s other programs used 18 %
 of the CPU on average, part of it WSL working for the scans themselves; no other chat ran a
@@ -718,7 +718,7 @@ code did not change since, and the window (M7; budgets 1.5 s, 2 % and 100 MiB), 
 opens windows. steward's own window code did not change, but the crate update above did change
 what it is built from (kurbo on Windows, zbus on Linux).
 
-The updated window on Windows, later that day while the owner was away, computer reserved
+The updated window on Windows, later that day while nobody used the computer, computer reserved
 (Agent Studio's own window used 5.8 % of the CPU meanwhile), `budgets.ps1` on a copy of the
 real v8 database, one run:
 
@@ -751,7 +751,7 @@ So the switch is the cause, but it holds only in a process that has not used .NE
 Automation client, which has no such switch. The window script finds and reads every control
 through .NET. Moving only its actions to the COM client was tried and failed the same way: the
 script stopped itself at its first action. The script stays a tool for when nobody uses the
-computer. Running it while the owner works would need its reads moved to the COM client too, or
+computer. Running it while the computer is in use would need its reads moved to the COM client too, or
 its actions done by a separate process that never uses .NET's client. Whether the second way
 works is not tested: it depends on whether .NET's effect stays in its own process.
 
@@ -781,8 +781,8 @@ Tested:
 Found on the way:
 
 - No CI run can be started by hand: GitHub looks for the workflow on the default branch, and
-  `main` has been that since 2026-12-17 without the file. The run the owner approved did not
-  start, and they chose to wait. `AGENTS.md` and `TESTING.md` had promised that command.
+  `main` has been that since 2026-12-17 without the file. The approved run did not
+  start, and the project chose to wait. `AGENTS.md` and `TESTING.md` had promised that command.
 - The likely cause of the window script taking the focus: UI Automation's `AutoSetFocus`,
   which is on by default (documented by Microsoft, and read as 1 on this PC). Not confirmed
   with the window yet.
@@ -864,13 +864,13 @@ artifact names. After the fixes:
   workflow, `cargo-deny-action`, and the steps on GitHub's runners. `cargo deny check` passed
   as the fifth gate on Windows; cargo-deny is not installed in WSL.
 
-The tag probe, approved by the owner, on 2026-12-18 (run 50200085412, `ubuntu-24.04`): a
+The tag probe, approved explicitly, on 2026-12-18 (run 50200085412, `ubuntu-24.04`): a
 throwaway branch whose commit added workflow files that `main` lacked ran a job with
 `contents: write`. Its token pushed an annotated tag on that commit and deleted it, then created
 and deleted a tag through the API. The job took 8 s, billed as one Linux minute; the branch was
 deleted and no tag is left (`RELEASING.md`, "The first release").
 
-The owner named the first version, 0.1.0, and approved its push to `beta`. `cargo update`
+The first version was named, 0.1.0, and its push to `beta` approved. `cargo update`
 proposed only read-fonts 0.47 and skrifa 0.50, kept back in M8; nothing was updated.
 
 First release run, 2026-12-18: run 50200539367 on commit `ea71191`, started by
@@ -899,12 +899,12 @@ its archive printed the same, and built on Ubuntu 24.04 both binaries need glibc
 (`steward-gui` needed 2.43 when built on 26.04). The macOS archive holds `steward` and
 `steward.app` with `Info.plist`, `MacOS/steward-gui` and `_CodeSignature/CodeResources`.
 
-The owner then asked for 0.1.0 to become stable before their tests: `git push origin beta:main`
+On request, 0.1.0 then became stable before the manual tests: `git push origin beta:main`
 started run 50205784642, whose plan said promote (notes since 0.0.0), with no build; plan 16 s,
 release 13 s. `v0.1.0` is now the latest release, not a pre-release, and its `SHA256SUMS`
 downloaded again equals the beta's.
 
-On 2026-12-18 the owner dropped `beta` and pre-releases (ADR-026): the workflow runs on `main`
+On 2026-12-18 `beta` and pre-releases were dropped (ADR-026): the workflow runs on `main`
 only and notes are the version's section as plain text; 15 xtask tests, 49 rules each broken
 once and every break caught, and `plan --branch main` on 0.1.0 says "v0.1.0 is already
 released".

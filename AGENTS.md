@@ -20,7 +20,7 @@ Opt-in tests (run locally, never in CI):
 ```sh
 # Real WSL scan; the distro must already be running (the test refuses to start one).
 STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-discovery --test real_wsl -- --ignored --nocapture
-# Performance budgets (docs/TESTING.md), on the owner's PC and best with nothing else running.
+# Performance budgets (docs/TESTING.md), on the development PC and best with nothing else running.
 cargo test -p steward-store --release --test store -- --ignored --nocapture timing
 STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-cli --release --test cli -- --ignored --nocapture budgets
 ```
@@ -95,13 +95,13 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   as untrusted text that is never executed or turned into a command. Tests
   answer from recorded responses and never touch the network.
 - Use only free sources that need no account. Anything paid or needing an
-  account or key needs the owner's approval first.
+  account or key needs explicit approval first.
 
 ## Docs and claims
 
-- `docs/PRODUCT_BRIEF.md` is the owner's requirements, verbatim. Read the
-  sections for a phase before starting it. Change the file only at the
-  owner's request. Where a later owner decision in `docs/DECISIONS.md`
+- `docs/PRODUCT_BRIEF.md` is the product requirements. Read the
+  sections for a phase before starting it. Change the file only on an
+  explicit request. Where a later decision in `docs/DECISIONS.md`
   differs (for example ADR-026, the release pipeline), the decision wins.
 - Keep `README.md` and `docs/` true to the code in the same change.
 - Add a line under `Unreleased` in `CHANGELOG.md` for every user-visible
@@ -123,7 +123,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   working.
 - Releases go `development` -> `main` by a plain fast-forward push,
   `git push origin development:main`; `main` holds released versions only.
-  Push only when the owner asks for a release and names its version
+  Push only on an explicit release request that names the version
   (ADR-016). Follow the checklist in
   [docs/RELEASING.md](docs/RELEASING.md): bump with
   `cargo run -p xtask --locked -- version <x.y.z>` on `development`, run the

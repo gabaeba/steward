@@ -435,7 +435,7 @@ after another.
   capability, `steward check` does not ask about Chocolatey packages.
 - `packages.winget` never runs winget. Measured on 2026-12-16, `winget list`
   refreshes its source index over the network when the index is older than
-  15 minutes, so the capability is `unavailable` with that reason: the owner
+  15 minutes, so the capability is `unavailable` with that reason: it was
   decided on 2026-12-16 that steward never runs it (Phase 2 decision 5).
 
 ### Update candidates (`candidates.apt`)

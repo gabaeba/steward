@@ -9,8 +9,8 @@ has actually reached; nothing is claimed ahead of evidence.
    or synthesized output (see `crates/steward-discovery/tests/fixtures/README.md`).
 4. **Tested on a real environment**: a real scan ran on that OS and the
    output was checked.
-5. **Fully validated**: real-environment tested across the OS versions we
-   claim, with CI covering it continuously.
+5. **Fully validated**: real-environment tested across the OS versions
+   the project claims, with CI covering it continuously.
 
 Evidence so far (2026-12-16):
 
@@ -34,9 +34,9 @@ Evidence so far (2026-12-16):
 - `aarch64-unknown-linux-gnu`: compiled locally in that distro with the CI
   workflow's cross toolchain (2026-12-16), and in CI on Ubuntu 24.04 for the v0.1.0 release
   (2026-12-18); never run. Level 2.
-- GPUI spike (ADR-012): passed on Windows 11; not run on macOS or Linux. The
-  owner decided on 2026-12-16 to build the GUI on GPUI without those runs and
-  to test it on their Mac.
+- GPUI spike (ADR-012): passed on Windows 11; not run on macOS or Linux. It was
+  decided on 2026-12-16 to build the GUI on GPUI without those runs and
+  to test it by hand on a Mac.
 - `steward-gui` M7 (2026-12-17): the Updates page and a real check with its
   notification on Windows 11; the Linux window read under WSLg (no notification
   service there). macOS not built.
@@ -46,14 +46,14 @@ Evidence so far (2026-12-16):
   under WSLg (Wayland, software rendering) after a real scan inside the
   distro; its content was not checked there. macOS: not compiled on this PC
   (GPUI's build script needs Apple's `metal` tool and bundled SQLite a macOS
-  C compiler); the owner tests it on their Mac.
+  C compiler); it is tested by hand on a Mac.
 - macOS since M8 (2026-12-17): clippy `-D warnings` passes for the whole workspace, window
   included, for `aarch64-apple-darwin` and `x86_64-apple-darwin`, inside WSL with stand-in C
   tools (`TESTING.md`). That is a type-check of the Rust code, not a build, so it raises no
   level below. Since 2026-12-18 macOS has been built and tested in CI (the release run below).
 - Native Linux: none of Phase 2 has run there. Level 4 for Linux below rests on WSL2
-  Ubuntu 26.04, and on Phase 1's CI run where a cell says "CI smoke". The owner decided on
-  2026-12-17 that this is enough (ADR-025), so the window is claimed under WSLg only. Since
+  Ubuntu 26.04, and on Phase 1's CI run where a cell says "CI smoke". Decided on
+  2026-12-17: this is enough (ADR-025), so the window is claimed under WSLg only. Since
   2026-12-18 the test suite, with the CLI smoke scan, also passed on a native Ubuntu 24.04
   runner (the release run below).
 - First release run, 2026-12-18, run 50200539367 on commit ea71191 (v0.1.0, a pre-release):
@@ -93,7 +93,7 @@ Fixture tests are platform-independent and passed on all three CI runners.
 | Origin of language packages (no ecosystem for local and private ones, M5) | 4 Real env (nothing local installed; every package kept its ecosystem) | 4 Real env (same); throwaway linked npm, pnpm, editable pip, uv, pipx and Go installs lose it, as recorded | 3 Fixtures | 3 Fixtures (tests passed on macOS 26 arm64 in CI, 2026-12-18) |
 | `packages.choco` | 4 Real env (27 packages) | – | – | – |
 | `origins.choco` | 4 Real env (the community repository only; other sources only in synthesized output) | – | – | – |
-| `packages.winget` | reported as not run, by design (owner decision 5) | – | – | – |
+| `packages.winget` | reported as not run, by design (decision 5) | – | – | – |
 | `candidates.apt` | – | 4 Real env (55 candidates, dated) | 3 Fixtures (recorded in WSL; ran in the CLI smoke test inside WSL, output not checked) | – |
 | `origins.apt` | – | 4 Real env (689 of 689 packages from the distribution; a vendor archive and a local package only in a recorded, simulated apt configuration) | 4 Real env, Linux build inside WSL2 Ubuntu 26.04 only | – |
 | `wsl.config` | 4 Real env (`.wslconfig`, 4 settings) | 4 Real env (`/etc/wsl.conf`, 2 settings) | – | – |
@@ -137,7 +137,7 @@ No capability is at level 5 yet.
 - Online answers for winget, Windows and macOS apps, Homebrew, rpm, pacman,
   flatpak and snap packages, and tools on PATH that are not runtimes.
   `steward check` lists them as not asked about.
-- Package listings from winget (never run, owner decision), Scoop, Homebrew
+- Package listings from winget (never run, by decision), Scoop, Homebrew
   and MacPorts (the managers themselves are detected as tools). npm, pnpm,
   cargo, pip, pipx, uv, Go and rustup listings arrived in Phase 2 M2,
   Chocolatey in M3.

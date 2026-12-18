@@ -608,7 +608,7 @@ impl Root {
         matches!(self.check, CheckState::Idle)
     }
 
-    /// Check online: works out the environments (owner decision 3) and the list of what a check
+    /// Check online: works out the environments (decided before M7, ADR-023) and the list of what a check
     /// sends, off the UI thread, and shows it. Nothing is sent.
     fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.check_idle() || self.scanning.is_some() || self.busy {

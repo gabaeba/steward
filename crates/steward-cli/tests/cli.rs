@@ -294,7 +294,7 @@ fn unknown_environment_is_an_error() {
     assert!(!ok && stderr.contains("unknown environment"), "{stderr}");
 }
 
-/// Real scans, the database they fill and `updates`, each within its budget on the owner's PC
+/// Real scans, the database they fill and `updates`, each within its budget on the development PC
 /// (docs/TESTING.md, "Performance budgets"). Offline, and never starts a distro.
 /// STEWARD_TEST_WSL_DISTRO names a running distro. STEWARD_TEST_DATABASE may name a database a
 /// check filled: `updates` then judges a copy of it, with its answers, instead of the new scans.

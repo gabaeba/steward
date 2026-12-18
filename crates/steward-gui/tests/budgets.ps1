@@ -15,7 +15,7 @@ Windows PowerShell 5.1.
 A database with scans, best one a check filled. The file itself is never opened.
 
 .PARAMETER Display
-Display index passed to --display (1 is the second display on the owner's PC).
+Display index passed to --display (1 is the second display on the development PC).
 #>
 param([Parameter(Mandatory)] [string]$Database, [int]$Display = 1)
 

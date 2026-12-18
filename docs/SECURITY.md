@@ -60,7 +60,7 @@ nothing it does not have to, and keep what it learns local.
 
 ## Network access (Phase 2)
 
-Status: approved by the owner with the Phase 2 plan on 2026-12-16 (ADR-019,
+Status: approved with the Phase 2 plan on 2026-12-16 (ADR-019,
 ADR-022), built in M5. The sources are the npm registry, the crates.io sparse
 index, PyPI, the Go module proxy, Chocolatey's community repository, the
 Node.js release index, the Go release list, endoflife.date, OSV.dev and GitHub
@@ -78,11 +78,11 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   on the terminal whether to send it, and sends no name and contacts no host that is not in it
   (tested: every request of simulated checks is compared with the list, also
   when part of the answers is already stored). Without a terminal to ask on it sends
-  nothing unless `--yes` is passed (owner, 2026-12-17).
+  nothing unless `--yes` is passed (decided 2026-12-17).
 - With no network, or a source down, the check reports that source as
   unavailable and its items as "insufficient information".
 - `steward updates` and `steward explain` contact nothing. They use stored answers
-  for 7 days (owner, 2026-12-17) and show how old they are, and when the last attempt
+  for 7 days (decided 2026-12-17) and show how old they are, and when the last attempt
   to renew one failed. Without an answer an
   update is "Insufficient information", never "Safe to update". Only an update in the
   distribution's security archive, which the scan knows, is recommended without one.
@@ -91,14 +91,14 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   `scoop status` without `--local`, `choco outdated`, `npm outdated`,
   `snap refresh --list`) are not run by a scan or a check (ADR-019). `winget
   list` is not run either: M3 measured that it refreshes its index over the
-  network, and the owner decided it is never run (decision 5).
+  network, and it was decided that it is never run (decision 5).
 
 ### What is sent
 
 - Package names, versions and ecosystems, to the source that serves that
   ecosystem: for example npm package names to the npm registry and crate
-  names to the crates.io index. The dry run always lists them first. The
-  owner chose these per-item queries over downloading whole advisory
+  names to the crates.io index. The dry run always lists them first. These
+  per-item queries were chosen over downloading whole advisory
   databases (4 MB to 956 MB per ecosystem) on 2026-12-16.
 - OSV.dev also gets the newer version a registry or the distribution's own archive
   named, to see which advisories an update fixes, and the ids of advisory records
@@ -134,7 +134,7 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
   Repology bulk use) are avoided in favour of ones that do not (the
   crates.io sparse index).
 - No accounts, no API keys, no paid tiers. Anything that needs one requires
-  the owner's approval first.
+  explicit approval first.
 
 ### Transport
 
@@ -148,8 +148,8 @@ releases. Homebrew's JSON API, also in ADR-022, waits for a Homebrew adapter.
 - Timeouts: 10 s to connect, 30 s per request, 120 s for npm. Response bodies
   are capped per source after decompression: 8 MiB, 32 MiB for PyPI and 64 MiB
   for npm, whose full package documents are the only ones with release dates
-  (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI). The
-  owner approved these limits, and no revocation check, on 2026-12-17.
+  (measured on 2026-12-17: 26 MB for `npm`, 6.3 MB for `ruff` on PyPI). These
+  limits, and no revocation check, were approved on 2026-12-17.
   Reading stops at the cap and the answer is not used.
 
 ### Caching and rate limits

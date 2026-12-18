@@ -97,12 +97,11 @@ CI OS.
 
 ## ADR-012: GUI toolkit (Phase 2)
 
-Status: accepted by the owner on 2026-12-16 without macOS and Linux spike
-runs. The Windows spike passed. The owner accepted the MPL-2.0 exceptions
-(decision 4 of the Phase 2 plan) and, after M3, decided not to wait for the
-spike on macOS and Linux: "research on the net and if you don't see anyone
-complaining that it straight up doesn't work, assume it does; GPUI is from
-Zed and current Zed works on Mac". The owner will test the app on their Mac.
+Status: accepted on 2026-12-16 without macOS and Linux spike runs. The Windows spike
+passed. The MPL-2.0 exceptions were accepted (decision 4 of the Phase 2 plan) and, after M3,
+the project chose not to wait for the spike on macOS and Linux: if a search of the web finds
+no one reporting that it does not work at all, it is assumed to work, since GPUI comes from
+Zed and current Zed works on the Mac. The app is tested on a Mac by hand.
 
 A web search on 2026-12-16 found no report of GPUI 0.3.0 not working on
 macOS or Linux. Reported problems all had a known fix: on macOS a missing
@@ -157,7 +156,7 @@ GPUI fails on macOS or Linux.
 
 ## ADR-013: No license yet
 
-The owner has not chosen a license. No `LICENSE` file until they do. Since 2026-12-17 the
+No license has been chosen. No `LICENSE` file until one is. Since 2026-12-17 the
 repository is public (ADR-027); without a license, its code is visible but no right to reuse
 it is granted.
 
@@ -183,7 +182,7 @@ is available (not set up).
 
 ## ADR-015: development and main, CI on main only
 
-Decided by the owner on 2026-12-16 to save Actions minutes. `development` is the
+Decided on 2026-12-16 to save Actions minutes. `development` is the
 perpetual integration branch; all work targets it (`main` is the GitHub default
 branch since 2026-12-17, see below). `main` changes only when `development` is promoted, and every promotion bumps
 the workspace version. CI runs only on pushes to `main` (plus manual
@@ -195,9 +194,9 @@ promotion rather than before it. It is fixed on `development` and promoted again
 a manual CI run on `development` before promoting avoids that at the cost of one
 extra run. It is possible only after the first promotion (ADR-025).
 
-The integration branch was named `develop` until 2026-12-17, when the owner
-renamed it `development` (on GitHub with its history). The same day the
-owner made `main` the GitHub default branch, with the rule that all
+The integration branch was named `develop` until 2026-12-17, when it was
+renamed `development` (on GitHub with its history). The same day `main`
+became the GitHub default branch, with the rule that all
 development still targets `development`: work starts from it and pull
 requests use it as their base (AGENTS.md, "Branches, CI and releases").
 
@@ -207,24 +206,24 @@ runs on pushes to `main` and `beta` and tests only when it publishes; nothing ru
 `development`. A promotion to `beta` bumps the version; `beta` to `main` does not, since it
 releases the same version.
 
-Changed on 2026-12-18 by the owner (ADR-026): no `beta`. `development` is pushed to `main`
+Changed on 2026-12-18 (ADR-026): no `beta`. `development` is pushed to `main`
 (a fast-forward), which publishes the version as the latest release; the workflow runs on pushes
 to `main` only, and every push that publishes bumps the version.
 
-## ADR-016: No release until the owner accepts a first version
+## ADR-016: No release until a first version is accepted
 
-Decided by the owner on 2026-12-16, when asked whether to promote `development`
-to `main` as v0.1.0: "let's not promote until I'm satisfied with a v1".
+Decided on 2026-12-16, when promoting `development` to `main` as v0.1.0 was
+proposed: no promotion until a first version is judged good enough.
 `main` stays at the bootstrap commit, so CI does not run and the aarch64
 Linux cross-build fix from ADR-014 stays unverified until the first
-promotion. The owner names the first release's version when the time comes
-(see ADR-017); on 2026-12-16 they decided it will be a 0.x version, not
+promotion. The first version is named explicitly when a release is requested
+(see ADR-017); on 2026-12-16 it was decided that it will be a 0.x version, not
 1.0.0. Until the first promotion the local gates are the only check, plus
-manual CI runs the owner approves one at a time. The aarch64 cross build was
+manual CI runs, each approved explicitly. The aarch64 cross build was
 confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
 
-On 2026-12-17, with the release pipeline built (ADR-026), the owner named the first version,
-0.1.0 ("you can put 0.1"), and approved its push to `beta` as a release candidate.
+On 2026-12-17, with the release pipeline built (ADR-026), the first version was named, 0.1.0,
+and its push to `beta` as a release candidate was approved.
 
 ## ADR-017: Versioning, changelog and tags
 
@@ -232,7 +231,7 @@ On 2026-12-17, with the release pipeline built (ADR-026), the owner named the fi
   flags, exit codes), its `--json` output and its database file: a newer
   steward migrates an older database, an older steward refuses a newer one.
 - While the version is 0.y.z, a breaking change to that interface bumps y
-  and anything else bumps z. 1.0.0 is the owner's call (ADR-016).
+  and anything else bumps z. 1.0.0 needs an explicit decision (ADR-016).
 - `CHANGELOG.md` follows Keep a Changelog 2.0.0. Every user-visible change
   adds a line under `Unreleased` in the same commit. A release renames
   `Unreleased` to `[X.Y.Z] - YYYY-MM-DD` and starts a new empty one.
@@ -257,7 +256,7 @@ On 2026-12-17, with the release pipeline built (ADR-026), the owner named the fi
     in the tree; unmaintained crates fail when steward depends on them
     directly; yanked crates warn; an ignore needs an id, a reason and a
     revisit date;
-  - licenses: a permissive allow list; any other license needs the owner's
+  - licenses: a permissive allow list; any other license needs explicit
     approval and a per-crate exception (today: `option-ext`, MPL-2.0,
     through `directories`);
   - bans: wildcard versions denied; `openssl-sys` and `native-tls` denied so
@@ -293,7 +292,7 @@ On 2026-12-17, with the release pipeline built (ADR-026), the owner named the fi
 
 ## ADR-019: Offline scans, explicit online checks
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16).
+Status: accepted with the Phase 2 plan (2026-12-16).
 
 steward learns "latest version" in two separate ways:
 
@@ -312,7 +311,7 @@ own indexes (`winget upgrade`, `scoop status`, `choco outdated`, `npm outdated`,
 steward no control over rate limits, caching or what is disclosed. That
 includes winget: no documented public API answers "latest version of a
 winget package", M3 measured that `winget list` refreshes its index over the
-network, and the owner decided on 2026-12-16 that neither a scan nor a check
+network, and it was decided on 2026-12-16 that neither a scan nor a check
 runs it (decision 5 in the Phase 2 plan).
 
 Package listing uses structured output where the manager has it (`--json`,
@@ -325,10 +324,10 @@ Decided while building M2 (2026-12-16):
   output under `unshare -rn`; on Windows, no socket owned by the command's
   process tree while it runs (the TCP and UDP tables polled about every
   15 ms, with a positive control that does connect) plus identical output
-  with HTTP(S) proxies pointing at a closed port. A command the owner cannot
-  run here (Scoop, Homebrew, dnf, pacman, flatpak) gets no adapter until it
+  with HTTP(S) proxies pointing at a closed port. A command that cannot
+  run on the development PC (Scoop, Homebrew, dnf, pacman, flatpak) gets no adapter until it
   is shown on a real machine. pipx, pip, uv and Go were shown in Ubuntu-26.04
-  after the owner allowed test tools there; macOS waits for the owner.s run.
+  after test tools were allowed there; macOS waits for the manual run on a Mac.
 - Go binaries are listed with the text form of `go version -m <dir>`: its
   `-json` form leaves out each binary's file name, and older Go versions do
   not have it.
@@ -342,7 +341,7 @@ Decided while building M3 (2026-12-16):
 - winget is not run for listing. Measured: `winget list` downloads and
   installs a new source index when its copy is older than 15 minutes, and
   queries the Microsoft Store source; it also writes its databases and logs
-  on every run. The owner decided on 2026-12-16 that steward never runs it,
+  on every run. Decided on 2026-12-16: steward never runs it,
   in scans or checks (decision 5); `packages.winget` reports why.
 - An apt candidate is a package `apt-get -s dist-upgrade` would upgrade from
   the lists on disk (the same set `apt list --upgradable` shows; plain
@@ -358,7 +357,7 @@ Decided while building M3 (2026-12-16):
 
 ## ADR-020: Package identity and version schemes
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M1.
+Status: accepted with the Phase 2 plan (2026-12-16); built in M1.
 
 A package is identified by environment, ecosystem (npm, crates.io, PyPI, Go,
 Debian, RPM, Homebrew, Chocolatey, Scoop, winget, Windows registry, macOS
@@ -398,8 +397,8 @@ Decided while building M1 (2026-12-16):
 
 ## ADR-021: Evidence and update classification
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5 and
-M6. The seven labels are the brief's, verbatim (owner, 2026-12-16). The rules
+Status: accepted with the Phase 2 plan (2026-12-16); built in M5 and
+M6. The seven labels are the brief's, verbatim (decided 2026-12-16). The rules
 below are the ones M6 built; what it changed in the draft, and why, is at the end.
 
 Evidence rows record kind (observed fact, vendor claim, community report,
@@ -462,7 +461,7 @@ Decided while building M5 (2026-12-17):
   shown to work offline) and versions its own comparison can read, and treats
   a distribution without a single listed advisory as not covered.
 
-Owner's answers on 2026-12-17, before M6, with the numbers they were based on:
+Decisions on 2026-12-17, before M6, with the numbers they were based on:
 
 - An update from the distribution's own archive can be "Safe to update" without a
   release date. apt names only its index's date, and of this PC's 17 source
@@ -507,10 +506,10 @@ Decided while building M6 (2026-12-17):
 - An advisory counts as fixed only when it does not cover the newer version under an
   alias either. Aliases are known only for records steward has read.
 - A vendor's mark counts also while OSV does not answer. The explanation then says
-  that the advisories are not known. The owner confirmed this on 2026-12-17.
+  that the advisories are not known. Confirmed on 2026-12-17.
 - When a source fails during a check, `steward check` says "insufficient information",
   but `steward updates` uses that source's stored answer if it is at most 7 days old.
-  The owner confirmed this on 2026-12-17, and asked that it also show that the last
+  Confirmed on 2026-12-17, with the requirement that it also show that the last
   attempt failed (M7).
 - The mark of a later release line (Node.js 26.15.0) says nothing about the installed
   one, which often got the same fixes that day: it does not count.
@@ -537,7 +536,7 @@ Decided while building M7 (2026-12-17):
 
 ## ADR-022: Online sources, budgets and the HTTP client
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M5.
+Status: accepted with the Phase 2 plan (2026-12-16); built in M5.
 
 Sources are free, need no account, and are used through documented APIs:
 endoflife.date, OSV.dev, the crates.io sparse index, the npm registry, PyPI's
@@ -548,7 +547,7 @@ check). Budgets and caching are in `SECURITY.md`. The HTTP client crate is
 chosen in M5 by the number of crates it adds and the binary size, with
 rustls and no OpenSSL (ADR-018). Checks send per-item queries: package names
 and versions go to the source that serves their ecosystem, and the dry run
-always lists them first (owner's decision 3, 2026-12-16). GitHub stays
+always lists them first (decision 3, 2026-12-16). GitHub stays
 anonymous (decision 6).
 
 Decided while building M5 (2026-12-17):
@@ -590,7 +589,7 @@ Decided while building M5 (2026-12-17):
   did not come from the public registry, as cargo's already did, and
   `check.exclude` covers what managers do not say.
 
-Owner's answers on 2026-12-17, after the first part of M5: a check asks on the
+Decisions on 2026-12-17, after the first part of M5: a check asks on the
 terminal before it sends the list it printed, and without a terminal it needs
 `--yes`; `aws-lc-rs` stays; the limits looser than the plan's are approved
 (64 MiB and 120 s for npm, 32 MiB for PyPI, no certificate revocation check).
@@ -638,14 +637,14 @@ Decided while building the second part of M5 (2026-12-17):
   largest seen, unpack to about 5 MB, inside the 8 MiB limit. Release notes are
   shown as text and never decide anything; without them nothing is "missing".
 
-Owner's answers on 2026-12-17, after M5: the printed list keeps naming every
+Decisions on 2026-12-17, after M5: the printed list keeps naming every
 repository, so most release notes arrive with the second check; runtimes the
 distribution installed stay out of the comparison with upstream; Chocolatey stays on
 by default, although its pace sets the time of a day's first check.
 
 ## ADR-023: GUI crates
 
-Status: accepted with the Phase 2 plan (owner, 2026-12-16); built in M4 and M7.
+Status: accepted with the Phase 2 plan (2026-12-16); built in M4 and M7.
 
 Scan orchestration moves from `steward-cli` into a library crate
 (`steward-app`): open the store, scan, save, diff. `steward-cli` and a new
@@ -653,9 +652,9 @@ Scan orchestration moves from `steward-cli` into a library crate
 `steward-gui` depends on GPUI pinned with `=` (ADR-012). In CI the Linux job
 installs GPUI's system libraries, and the aarch64 cross build excludes
 `steward-gui` because it would need arm64 builds of those libraries.
-The owner accepted GPUI's MPL-2.0 dependencies on 2026-12-16 (decision 4).
+GPUI's MPL-2.0 dependencies were accepted on 2026-12-16 (decision 4).
 
-Owner answers on the mockup (2026-12-16): the environment selector lives in
+Decisions on the mockup (2026-12-16): the environment selector lives in
 the sidebar; the GUI opens on "All environments"; online checks run only on
 request for now; the brief's seven labels are kept verbatim; sections of
 later phases are visible but disabled.
@@ -665,7 +664,7 @@ Built in M4 part A: `steward-app` holds data locations, the settings file
 prints. `steward-cli` keeps argument parsing, the tokio runtime and all
 output. `steward_discovery::local_selector` stays in discovery.
 
-Owner's answers on 2026-12-17, before M7:
+Decisions on 2026-12-17, before M7:
 
 - The Check button follows the environment selector: the selected environment, or
   with "All environments" every environment whose latest scan an online check can
@@ -725,37 +724,37 @@ in the GUI. A stopped WSL distro is never started from a setting (ADR-007).
 
 ## ADR-025: Performance budgets and what Phase 2 claims per platform
 
-Status: accepted by the owner on 2026-12-17, before M8.
+Status: accepted on 2026-12-17, before M8.
 
-- Budgets come from measured runs on the owner's PC and are listed in `TESTING.md`. Opt-in
+- Budgets come from measured runs on the development PC and are listed in `TESTING.md`. Opt-in
   tests fail when a scan, `steward updates`, the database or the store exceeds its budget.
   They never run in CI, whose computers are other ones. The window has a script of its own.
   The online check's budgets are numbers in the docs only, because no test uses the network.
 - The database budget counts bytes after 50 scans worked out from the growth of 5. 50 real
   scans of the host and Ubuntu-26.04 gave 8,298,496 bytes; the test worked out 8,289,475 and
   8,458,240 in two runs.
-- macOS: the owner approved one CI run started by hand on `development`, but GitHub starts a
+- macOS: one CI run started by hand on `development` was approved, but GitHub starts a
   workflow by hand only when its file is on the default branch, and `main` has been that
-  since 2026-12-17 without the file. Asked again, the owner chose to wait for the first
-  release or their Mac rather than switch the default branch or push a temporary one. Until
+  since 2026-12-17 without the file. The project chose to wait for the first release or the
+  test Mac rather than switch the default branch or push a temporary one. Until
   then macOS is type-checked only (`TESTING.md`, "macOS type-check from Windows").
-- Linux: the owner dropped their run on a native installation, which M4, M7 and M8 asked
-  for. The evidence is WSL2 (Ubuntu-26.04) and, once it runs again, CI's Linux job, and
+- Linux: the manual run on a native installation, which M4, M7 and M8 asked for, was
+  dropped. The evidence is WSL2 (Ubuntu-26.04) and, once it runs again, CI's Linux job, and
   `PLATFORM_SUPPORT.md` says so wherever it counts: the window was seen only under WSLg, and
   its notification on Linux stays at level 2.
-- The window's UI Automation script brings steward to the front. The cause, measured while the
-  owner was away: UI Automation's own `AutoSetFocus`, on by default, which sets the focus
+- The window's UI Automation script brings steward to the front. The cause, measured while
+  nobody used the computer: UI Automation's own `AutoSetFocus`, on by default, which sets the focus
   before most actions (Microsoft's documentation of `IUIAutomation2`). The COM client can turn
   it off, but that holds only in a process that has not used .NET's client, and the script
   reads through .NET. The script stays a tool for when nobody uses the computer.
 
 ## ADR-026: Release pipeline
 
-Status: accepted by the owner on 2026-12-17; decision 1 changed by the owner on 2026-12-18. The owner asked that promotion and release builds
-come before any other work, modeled on their agent-studio repository. `RELEASING.md` describes
-the pipeline as built; this records what the owner decided.
+Status: accepted on 2026-12-17; decision 1 changed on 2026-12-18. Promotion and release
+builds were put before any other work, modeled on the agent-studio repository.
+`RELEASING.md` describes the pipeline as built; this records what was decided.
 
-1. Changed on 2026-12-18 by the owner: branches `development` and `main` only, no `beta` and
+1. Changed on 2026-12-18: branches `development` and `main` only, no `beta` and
    no pre-releases. A plain fast-forward push of `development` to `main` publishes `vX.Y.Z` as
    the latest release. Versions are plain x.y.z and never replaced: a fix gets a new patch
    number. The reason: upstream agent-studio has only `development` and `main` on GitHub, and
@@ -785,15 +784,14 @@ An updater comes next (R2), with its own decisions.
 
 ## ADR-027: Public repository
 
-Decided by the owner on 2026-12-17, while the first release candidate was building: "I think
-it's ok to make this repo public, I probably wouldn't be able to monetize it anyway." Brief
-section 21.1 keeps the repository private unless the owner asks for a visibility change; this
-is that request.
+Decided on 2026-12-17, while the first release candidate was building: the repository can be
+public, since it is not expected to make money anyway. Brief section 21.1 keeps the repository
+private unless a visibility change is requested explicitly; this is that request.
 
 Before the change, every version of every file on every branch was searched for keys and
-tokens, the employer, the owner's work identity, the computer's name and user paths, and
+tokens, the employer, any work identity, the computer's name and user paths, and
 the list of every path ever committed for databases, logs, keys and environment files:
-nothing was found. All commits carry the owner's personal address. On GitHub there was one
+nothing was found. All commits carry a personal address, not a work one. On GitHub there was one
 closed pull request, no issue, no secret and no release.
 
 - Anyone can read the code, its history, the docs, the recorded fixtures (scrubbed as
@@ -801,7 +799,7 @@ closed pull request, no issue, no secret and no release.
   sign-in.
 - Still no license (ADR-013): the code is visible, but no right to reuse it is granted. An
   OSI license would make SignPath Foundation's free Windows signing possible (`RELEASING.md`,
-  "Signing"); choosing one stays the owner's decision.
+  "Signing"); choosing one needs an explicit decision.
 - GitHub's standard hosted runners cost nothing for a public repository (ADR-014), and branch
   protection and artifact attestations become available; none is set up.
 - The updater (R2) can read the public releases without a token, as agent-studio's does.

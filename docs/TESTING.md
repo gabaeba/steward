@@ -12,7 +12,7 @@ cargo test --workspace --locked
 | Version ordering per scheme (SemVer, PEP 440, Debian, RPM and RPM EVR, Go modules, dotted): at least 20 strictly increasing cases each, checked pairwise, plus equal and rejected versions; which changes are a new major version | `steward-core/src/version.rs`, lists in `steward-core/tests/fixtures/versions/` | fixtures |
 | Diff (added, removed, version with direction, OS, not-compared sources, candidates never compared) | `steward-core/src/diff.rs` | unit |
 | Diagnostics (disk thresholds and dedupe, PATH, multiple installs marked on/not on PATH, Windows-style paths case-insensitive, WSL configuration notice) | `steward-core/src/findings.rs` | unit |
-| `.wslconfig` and `/etc/wsl.conf` checks: the owner's recorded `.wslconfig` and a recorded `wsl.conf` give no issues; synthesized files cover unknown sections and keys, invalid booleans, sizes, numbers and enum values, unrecognized lines, settings before any section, case-insensitive matches, quoted values, a BOM and empty files | `steward-core/src/wslconf.rs`, files in `steward-core/tests/fixtures/wslconf/` | fixtures |
+| `.wslconfig` and `/etc/wsl.conf` checks: a recorded `.wslconfig` from the development PC and a recorded `wsl.conf` give no issues; synthesized files cover unknown sections and keys, invalid booleans, sizes, numbers and enum values, unrecognized lines, settings before any section, case-insensitive matches, quoted values, a BOM and empty files | `steward-core/src/wslconf.rs`, files in `steward-core/tests/fixtures/wslconf/` | fixtures |
 | `wsl.exe --list --verbose` (UTF-16LE with and without BOM, UTF-8, no distros, not installed, garbage), scan selection; `.wslconfig` missing, present with an issue, unreadable | `steward-discovery/src/wsl.rs` | fixtures |
 | os-release, uname, sw_vers, df, dpkg, rpm, pacman, flatpak, snap, locate output, WSL skip decision; `apt-get -s dist-upgrade` (recorded: 55 candidates attached to a recorded dpkg listing, 2 new dependencies; multi-origin, `pkg:i386`, garbage) and list file dates; `apt-cache policy` (recorded, with a vendor archive and a local package added through a throwaway apt configuration): distribution packages told from others, superseded versions, garbage; a candidate's archives (forms recorded with a throwaway apt configuration) | `steward-discovery/src/unix.rs` | fixtures |
 | Locate script run with `/bin/sh` (skip `/mnt/<drive>` only when asked) | `steward-discovery/src/unix.rs` | real process, unix only |
@@ -103,7 +103,7 @@ distro list could not be read", never "not found", and never starts it.
 
 ## Performance budgets
 
-Set in M8 from measured runs on the owner's PC (Windows 11 Pro, i7-12700K, Ubuntu-26.04
+Set in M8 from measured runs on the development PC (Windows 11 Pro, i7-12700K, Ubuntu-26.04
 in WSL2), release build. They are for finding regressions there, not promises for other
 computers. The measurements behind them are in `PROGRESS.md`.
 
@@ -179,14 +179,14 @@ has sources and release-notes links), starts `steward-gui --display 1
   (saved) and an invalid one (the file keeps the valid one), Export data
   without a database (it must say there is nothing to export), and Scan now
   (waits until the button is enabled again). Open folder is listed but not
-  invoked: it opens the system file manager on the owner's screen. Export data
+  invoked: it opens the system file manager on the screen in use. Export data
   with a database and Delete all steward data open native dialogs, which
   Windows brings to the front, so they are pressed only with `-Dialogs` (each
   must open a dialog, which the script closes, and the database must survive);
 - closes the window and checks the exit code is 0.
 
 It exits with 1 on any failure. `-Display` picks another display (default
-1, the second display on the owner's PC). The window opens without taking
+1, the second display on the development PC). The window opens without taking
 focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
 Select) brings it to the front; reading the tree does not (measured 2026-12-18
 with `focus-probe.ps1` outside the repository; GPUI has no activation call on

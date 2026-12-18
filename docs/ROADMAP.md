@@ -35,7 +35,7 @@ Not in Phase 1: package listing for winget, scoop, choco, brew, npm-global
 and cargo-install; services, drivers, startup items; MSIX/Store apps;
 `.wslconfig` validation.
 
-## Phase 2: Software intelligence (approved by the owner on 2026-12-16, in progress)
+## Phase 2: Software intelligence (approved on 2026-12-16, in progress)
 
 Goal: answer "should I update this?" for what Phase 1 finds, with evidence,
 and show it in a native GUI. Brief sections 5, 5.1, 6 and 16. Nothing is
@@ -44,14 +44,14 @@ installed or updated in Phase 2; that is Phase 3.
 Every milestone ends with the five gates passing, real runs on this PC (host
 and Ubuntu-26.04 in WSL), `README.md`, `docs/` and `CHANGELOG.md` updated, and
 commits on `development`. Measured numbers go to `PROGRESS.md`. macOS and Linux
-host runs are the owner's; until then those platforms stay at the levels
+host runs are manual runs on the test machines; until then those platforms stay at the levels
 `PLATFORM_SUPPORT.md` can prove.
 
-### Owner decisions (answered 2026-12-16)
+### Decisions (answered 2026-12-16)
 
 | # | Decision | Answer |
 |---|---|---|
-| 1 | What "a v1" means (ADR-016) | The first release is 0.x. The owner names the version when they want a release. |
+| 1 | What "a v1" means (ADR-016) | The first release is 0.x. The version is named explicitly when a release is requested. |
 | 2 | How to validate Phase 1 before Phase 2 code | Install rustup (user-level) and `gcc-aarch64-linux-gnu` with `libc6-dev-arm64-cross` in Ubuntu-26.04, run the Linux gates and the aarch64 cross build there. Done 2026-12-16; results in `PROGRESS.md`. |
 | 3 | Online checks: per-item queries or whole OSV databases (measured 2026-12-16: crates.io 4 MB, Go 13 MB, PyPI 39 MB, Debian 93 MB, npm 225 MB, Ubuntu 956 MB) | Per-item queries: package names and versions go to each source, always shown first by the dry run. |
 | 4 | `deny.toml` exceptions for GPUI's two MPL-2.0 crates, `dwrote` and `cbindgen` (ADR-012) | Accepted. Added with GPUI in M4. |
@@ -63,17 +63,17 @@ sidebar; the GUI opens on "All environments"; online checks run only on
 request for now; the brief's seven update labels are kept verbatim; sections
 of later phases are visible but disabled.
 
-GPUI on the owner's macOS and Linux machines: not run. On 2026-12-16, after
-M3, the owner decided not to wait: M4 proceeds on GPUI, after a search for
-reports of GPUI failing on macOS or Linux (ADR-012). The owner tests the app
-on their Mac later; if GPUI fails there, the iced fallback is proposed with
+GPUI on the macOS and Linux test machines: not run. On 2026-12-16, after
+M3, the project chose not to wait: M4 proceeds on GPUI, after a search for
+reports of GPUI failing on macOS or Linux (ADR-012). The app is tested by
+hand on a Mac later; if GPUI fails there, the iced fallback is proposed with
 the same measurements.
 
 Answers after M3 (2026-12-16): winget is never run (decision 5 above).
-Commands not yet shown to work offline follow the recommendation the owner
+Commands not yet shown to work offline follow the recommendation that was
 accepted: pipx, pip, uv and Go were proven in Ubuntu-26.04 with test tools
 installed there (apt: pipx, python3-pip, golang-go; uv through pipx); pip, uv
-and Go keep running on macOS until the owner's Mac run; Scoop, Homebrew, dnf,
+and Go keep running on macOS until the manual run on a Mac; Scoop, Homebrew, dnf,
 pacman and flatpak wait for a machine that has them.
 
 ### Milestones
@@ -86,8 +86,8 @@ pacman and flatpak wait for a machine that has them.
 | M4 | GUI shell on existing data | `steward-gui` with the mockup's screens | ADR-023 |
 | M5 | Online check and evidence (done 2026-12-17) | HTTP layer, free sources, evidence store, `steward check` | ADR-021, ADR-022 |
 | M6 | Classification and explanations (done 2026-12-17) | seven labels, waiting periods, `steward updates`, `steward explain` | ADR-021 |
-| M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; the owner's own tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
-| M8 | Phase 2 validation (in progress: budgets, their tests and the window's runs done 2026-12-17, the first macOS build 2026-12-18; the owner's runs remain) | budgets, platform matrix, owner runs, release candidate | ADR-025 |
+| M7 | GUI updates and evidence (done 2026-12-17 on Windows, Linux window read under WSLg; manual tests come at the end) | updates screen, evidence view, grouped notification, failed attempts (schema v8) | ADR-021, ADR-023 |
+| M8 | Phase 2 validation (in progress: budgets, their tests and the window's runs done 2026-12-17, the first macOS build 2026-12-18; the manual runs remain) | budgets, platform matrix, manual runs, release candidate | ADR-025 |
 
 ### What Phase 2 can know, per ecosystem
 
@@ -118,9 +118,9 @@ all Homebrew, Chocolatey and Scoop packages; most Windows and macOS apps have no
 source for newer versions either. That is the honest answer; winget
 apps are the largest gap (decision 5: winget is never run).
 
-The GUI shell (M4) comes before the network work so the owner can run it on
+The GUI shell (M4) comes before the network work so it can be run by hand on
 macOS and Linux while M5 and M6 are built, and before any recommendation
-screen, as asked.
+screen, as required.
 
 #### M1. Versions and package identity (done 2026-12-16)
 
@@ -169,14 +169,14 @@ Acceptance:
 - Real scans list the packages per manager and environment; the extra scan
   time is measured and becomes the budget.
 
-#### M3. OS package adapters and expanded WSL inventory (partial, 2026-12-16: Chocolatey, apt candidates, WSL config and disk; winget never run by owner decision; Scoop, Homebrew, dnf, pacman and flatpak wait for a machine that has them)
+#### M3. OS package adapters and expanded WSL inventory (partial, 2026-12-16: Chocolatey, apt candidates, WSL config and disk; winget never run by decision; Scoop, Homebrew, dnf, pacman and flatpak wait for a machine that has them)
 
 Scope:
 
 - Windows: Chocolatey (`choco list --limit-output`), Scoop (`scoop
   export`), winget only if a run is shown not to contact the network
   (measured on this PC); otherwise `unavailable` with the reason. Measured:
-  it does; the owner decided it is never run (decision 5).
+  it does; decided that it is never run (decision 5).
 - macOS: Homebrew formulae and casks (`brew info --json=v2 --installed`,
   auto-update off).
 - Linux and WSL, offline update candidates from metadata already on disk,
@@ -192,12 +192,12 @@ Acceptance:
 
 - The no-network check from M2 for every command.
 - Fixtures as in M2; real runs here for Chocolatey, winget and apt in WSL;
-  Homebrew fixtures recorded on the owner's Mac.
+  Homebrew fixtures recorded on a Mac.
 - `.wslconfig` tests cover valid, unknown and invalid entries and a missing
   file.
 - Candidate versions always show "as of <date>".
 
-#### M4. GUI shell on existing data (done 2026-12-17 on Windows, with Linux checked under WSLg; the owner tests macOS)
+#### M4. GUI shell on existing data (done 2026-12-17 on Windows, with Linux checked under WSLg; macOS is tested by hand)
 
 Scope:
 
@@ -214,7 +214,7 @@ Scope:
   scan on launch, which WSL distros to scan, what to do with stopped
   distros, history size, and data export and deletion. M5 adds the
   online-check settings to the file (`check.disabled_sources`,
-  `check.exclude`; checks run only on request and per item, as the owner
+  `check.exclude`; checks run only on request and per item, as
   decided), M6 the waiting periods (`updates.*`), M7 the notification settings and the
   window's controls for both.
 - CI: the Linux job installs GPUI's libraries; the aarch64 cross build
@@ -226,7 +226,7 @@ Acceptance:
   this PC and recorded; budgets are set from them.
 - A UI Automation script finds and invokes every interactive control by
   name, as the spike's did.
-- The owner confirms it runs on macOS and Linux. (Changed by the owner on 2026-12-17: macOS
+- A manual run confirms it runs on macOS and Linux. (Changed on 2026-12-17: macOS
   only, at the end.)
 
 #### M5. Online check and evidence (done 2026-12-17)
@@ -295,7 +295,7 @@ Scope:
 Acceptance:
 
 - A table test per rule and label, including missing or failed sources
-  giving "Insufficient information". Two exceptions, confirmed by the owner on
+  giving "Insufficient information". Two exceptions, confirmed on
   2026-12-17: a source that fails while an answer of the last 7 days is stored
   counts with that answer, and a vendor's security mark counts while OSV does not
   answer (ADR-021). Since M7 the failed attempt is stored and shown.
@@ -303,27 +303,26 @@ Acceptance:
   safe") does not change any result.
 - Real runs on this PC and in WSL, with the label counts recorded.
 
-#### M7. GUI updates and evidence (done 2026-12-17 on Windows, with the Linux window read under WSLg; the owner confirms macOS and Linux)
+#### M7. GUI updates and evidence (done 2026-12-17 on Windows, with the Linux window read under WSLg; macOS and Linux are confirmed by hand)
 
 Scope: the mockup's updates screen and evidence panel on real data; a Check
 button that shows the dry-run disclosure first; after a check, at most one
 grouped system notification, and only when something needs attention
 (configurable).
 
-Acceptance: as M4, plus one notification per check at most, and the owner's
-macOS and Linux confirmation (changed by the owner on 2026-12-17: macOS only, at the end).
+Acceptance: as M4, plus one notification per check at most, and a manual
+macOS and Linux confirmation (changed on 2026-12-17: macOS only, at the end).
 
-Owner's answers before M7 (2026-12-17) are in ADR-021 (a failed source with a
+Decisions before M7 (2026-12-17) are in ADR-021 (a failed source with a
 recent answer keeps its label and the failure is shown; a vendor's mark counts
 while OSV does not answer) and ADR-023 (what the Check button covers, what a
 notification is about, the Windows registry key, no macOS bundle in M7).
 
-The owner decided on 2026-12-17 that their own tests come at the end of the work, not per
-milestone ("we are only going to test mac and windows at the end"): M7's confirmation
-by the owner and the owner runs of M8 wait for that.
+Decided on 2026-12-17: manual tests on Windows and macOS come at the end of the work, not
+per milestone. M7's manual confirmation and the manual runs of M8 wait for that.
 
-The owner asked on 2026-12-17 that no test take the focus from their work: runs
-that show a window, a dialog or a notification wait for a time they choose, and
+Decided on 2026-12-17: no test may take the focus from work on the computer. Runs
+that show a window, a dialog or a notification wait for an approved time, and
 the UI Automation script presses no native dialog unless told to and stops when
 steward takes the focus.
 
@@ -331,11 +330,11 @@ steward takes the focus.
 
 Performance budgets from measured runs (scan with all adapters, check,
 database size, GUI start and idle), `PLATFORM_SUPPORT.md` updated with
-evidence, the owner's macOS and Windows runs recorded, and a release candidate
-if the owner wants one (ADR-016).
+evidence, the manual macOS and Windows runs recorded, and a release candidate
+if one is requested (ADR-016).
 
-Changed acceptance criterion: M8 also asked for the owner's run on a native Linux
-installation. The owner dropped it on 2026-12-17 (ADR-025), so the window and its
+Changed acceptance criterion: M8 also asked for a manual run on a native Linux
+installation. It was dropped on 2026-12-17 (ADR-025), so the window and its
 notification have not been seen on a native Linux desktop, and the platform matrix says so.
 
 | Part | Status |
@@ -346,8 +345,8 @@ notification have not been seen on a native Linux desktop, and the platform matr
 | Cause of the window script taking the focus | found 2026-12-17: UI Automation's `AutoSetFocus`, which .NET's client cannot turn off; the script stays away-only (ADR-025) |
 | Linux window after the crate update | opened under WSLg with real data, 2026-12-17 |
 | macOS | built and its tests passed in CI on macOS 26 arm64, 2026-12-18 (v0.1.0); the window not started there |
-| Owner's macOS and Windows runs | at the end |
-| Release candidate | 0.1.0, named by the owner, published as a pre-release on 2026-12-18 and made stable the same day |
+| Manual macOS and Windows runs | at the end |
+| Release candidate | 0.1.0, named on request, published as a pre-release on 2026-12-18 and made stable the same day |
 
 ### Not in Phase 2
 
@@ -357,18 +356,18 @@ AI summaries and scheduled checks.
 
 ## Release pipeline (next, before any other work)
 
-The owner decided on 2026-12-17 that promoting `development` to `main` and building releases
-come before any other work, Phase 3 and M8's remaining parts included, modeled on the owner's
-agent-studio repository. The owner decided the design the same day (ADR-026); the pipeline is
+Decided on 2026-12-17: promoting `development` to `main` and building releases come before
+any other work, Phase 3 and M8's remaining parts included, modeled on the agent-studio
+repository. The design was decided the same day (ADR-026); the pipeline is
 described in [RELEASING.md](RELEASING.md).
 
 | # | Milestone | Status |
 |---|---|---|
-| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` at the owner's request, before their tests |
-| R2 | Updater | next after R1, decided by the owner 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
+| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` on request, before the manual tests |
+| R2 | Updater | next after R1, decided 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
 
-The first release also gives M8 what it waits for: CI on macOS, and a build the owner can
-install for their tests at the end.
+The first release also gives M8 what it waits for: CI on macOS, and a build to install
+for the manual tests at the end.
 
 ## Phase 3: Controlled maintenance
 

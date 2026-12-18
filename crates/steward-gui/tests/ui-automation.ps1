@@ -39,7 +39,7 @@ Do not stop when steward takes the focus, which every action through UI Automati
 when nobody else is using the computer.
 
 .PARAMETER Display
-Display index passed to --display (1 is the second display on the owner's PC).
+Display index passed to --display (1 is the second display on the development PC).
 #>
 param(
     [switch]$NoScan,
@@ -424,7 +424,7 @@ try {
         if ($hasData -and $Dialogs) {
             if (Test-Path $db) { Write-Pass 'database still there after the cancelled delete' } else { Write-Fail 'database deleted although the prompt was cancelled' }
         }
-        Write-Output "note: 'Open folder' is found but not invoked: it opens the system file manager on the owner's screen"
+        Write-Output "note: 'Open folder' is found but not invoked: it opens the system file manager on the screen in use"
     }
     if (Invoke-Named 'Scan now') {
         $done = $false

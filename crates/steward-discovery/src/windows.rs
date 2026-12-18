@@ -21,8 +21,8 @@ const CHOCO_COMMUNITY: [&str; 2] = [
     "https://community.chocolatey.org/api/v2",
     "https://chocolatey.org/api/v2",
 ];
-/// Why steward does not run `winget list` (ROADMAP M3, Phase 2 owner decision 5).
-pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16), so steward never runs it (owner decision, 2026-12-16)";
+/// Why steward does not run `winget list` (ROADMAP M3, Phase 2 decision 5).
+pub const WINGET_NOT_RUN: &str = "not run: `winget list` refreshes its source index over the network when the index is older than 15 minutes (measured 2026-12-16), so steward never runs it (decided 2026-12-16)";
 
 /// `choco list --limit-output`: one `name|version` line per package.
 pub fn parse_choco(text: &str) -> Result<Vec<Component>, String> {

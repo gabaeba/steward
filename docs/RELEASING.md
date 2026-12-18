@@ -1,8 +1,8 @@
 # Releasing
 
-How steward versions are released. The owner decided the design on 2026-12-17 (ADR-026), after
-their agent-studio repository. Its first runs, on 2026-12-18, published 0.1.0 as a pre-release
-and then made it the stable release ("The first release"). The same day the owner dropped the
+How steward versions are released. The design was decided on 2026-12-17 (ADR-026), after the
+agent-studio repository. Its first runs, on 2026-12-18, published 0.1.0 as a pre-release
+and then made it the stable release ("The first release"). The same day the project dropped the
 `beta` branch and pre-releases: releases go from `development` to `main` only.
 
 ## Branches
@@ -123,7 +123,7 @@ clear it once:
 
 ## Signing
 
-Nothing that costs money (the owner's decision, 2026-12-17): macOS ad hoc only, Windows
+Nothing that costs money (decided 2026-12-17): macOS ad hoc only, Windows
 unsigned. What was found:
 
 - Apple: Developer ID signing and notarization need the Apple Developer Program, $99 a year.
@@ -131,8 +131,8 @@ unsigned. What was found:
   the USA and Canada; certificates from a CA cost more.
 - SignPath Foundation signs Windows binaries for free, but only for a public repository with an
   OSI license, and shows "SignPath Foundation" as the publisher. The repository is public since
-  2026-12-17 (ADR-027) but has no license (ADR-013), so this waits for the owner's choice of
-  one. macOS stays paid either way.
+  2026-12-17 (ADR-027) but has no license (ADR-013), so this waits for a license to be
+  chosen. macOS stays paid either way.
 - GitHub artifact attestations and Sigstore's keyless signing are free for a public repository.
   They prove which workflow built a file, not who published it, and the OS prompts stay; not set
   up.
@@ -148,12 +148,12 @@ become private again, GitHub bills per minute (ADR-014): Linux $0.006, Windows $
 $0.062, with $12 included a month, rounding each job up to whole minutes. Estimates per
 published version at those prices: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
 ($1.24), plan and release $0.01, so about $1.73. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
-WSL on the owner's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in
+WSL on the development PC's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in
 `PROGRESS.md`.
 
 ## Release checklist
 
-On `development`, when the owner asks for a release and names its version (ADR-016):
+On `development`, on an explicit release request that names the version (ADR-016):
 
 1. `cargo update` as its own commit, after reading what changed (ADR-018).
 2. `cargo run -p xtask --locked -- version <x.y.z>`; read the renamed section of
@@ -180,7 +180,7 @@ Everything but the hosted run can be rehearsed locally:
 
 ## The first release
 
-- The owner named the first version on 2026-12-17: 0.1.0, the version `Cargo.toml` already
+- The first version was named on 2026-12-17: 0.1.0, the version `Cargo.toml` already
   had. The tool only moves the version up, so that once `Unreleased` was renamed by hand.
   `cargo update` then proposed only read-fonts 0.47 and skrifa 0.50, which M8 kept back
   because they add a second version of each; nothing was updated.
@@ -189,7 +189,7 @@ Everything but the hosted run can be rehearsed locally:
 - Users report that GitHub refuses a push by the workflow's token ("refusing to allow a GitHub
   App to create or update workflow ... without `workflows` permission") when tags land on a
   commit whose workflow files differ from the default branch's; GitHub does not document it. A
-  probe settled it for this flow on 2026-12-18 (run 50200085412, approved by the owner): on a
+  probe settled it for this flow on 2026-12-18 (run 50200085412, approved explicitly): on a
   throwaway branch whose commit added workflow files `main` lacked, the job's token pushed and
   deleted an annotated tag, and created and deleted a tag through the API. The branch was
   deleted afterwards; it cost one Linux minute. The reports concern tags on older commits after
@@ -203,11 +203,11 @@ Everything but the hosted run can be rehearsed locally:
   builds ran (ADR-027); what GitHub bills for this run is not known yet. The release holds the
   four archives and `SHA256SUMS`, its tag is annotated by `github-actions[bot]` at `ea71191`,
   and a download matched every checksum.
-- The owner asked for 0.1.0 to become stable before their tests. `git push origin beta:main`
+- On request, 0.1.0 became stable before the manual tests. `git push origin beta:main`
   fast-forwarded `main` to `ea71191` and run 50205784642 (plan 16 s, release 13 s, no build)
   made `v0.1.0` the stable, latest release on 2026-12-18, with the same archives and
   `SHA256SUMS` and notes listing every version since 0.0.0.
-- On 2026-12-18, after these runs, the owner dropped `beta` and pre-releases: agent-studio
+- On 2026-12-18, after these runs, the project dropped `beta` and pre-releases: agent-studio
   itself has only `development` and `main` on GitHub, and its beta support goes unused. The
   remote `beta` branch was deleted, and the workflow now runs on `main` only (ADR-026). The
   tag probe above still covers it: the release job tags the commit just pushed to `main`.

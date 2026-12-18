@@ -15,7 +15,7 @@ use crate::check::{
 };
 use crate::settings::UpdateSettings;
 
-/// Answers older than this are not used for a label (owner, 2026-12-17).
+/// Answers older than this are not used for a label (decided 2026-12-17).
 pub const MAX_ANSWER_AGE_DAYS: i64 = 7;
 
 /// The brief's seven labels (section 6), in the order they are shown.

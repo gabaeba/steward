@@ -1142,7 +1142,7 @@ pub struct Checkable {
     pub old_scans: Vec<String>,
 }
 
-/// Owner decision 3: the selected environment, or with "All environments" every one whose latest
+/// Decided before M7 (ADR-023): the selected environment, or with "All environments" every one whose latest
 /// scan the store can answer for. Never scanned distros and scans from before v5, which did not
 /// tell private packages from public ones, are left out.
 pub fn checkable(envs: &[EnvData], sel: &Selection) -> Checkable {
@@ -1186,7 +1186,7 @@ pub fn low_confidence(j: &Judged) -> bool {
     j.verdict.dimensions.confidence == Confidence::Low
 }
 
-/// Owner decision 1: security updates, manual migrations and installed release lines past their
+/// Decided before M7 (ADR-023): security updates, manual migrations and installed release lines past their
 /// end of support need attention.
 fn needs_attention(j: &Judged) -> bool {
     matches!(

@@ -1,9 +1,10 @@
 # Product brief
 
-The owner's original requirements, recorded verbatim on 2026-12-16. This is
+The product's original requirements, recorded on 2026-12-16; on 2026-12-18 the sentences
+written in the first person were restated impersonally, with the same meaning. This is
 the source of truth for what steward must become. `ROADMAP.md` tracks status
 against it; `DECISIONS.md` records how requirements were interpreted. Change
-this file only at the owner's request.
+this file only on an explicit request.
 
 ---
 
@@ -16,14 +17,14 @@ and workstation intelligence platform.
 
 The objective is to create a personal infrastructure engineer
 that continuously understands, monitors, maintains, and improves
-my computing environments.
+the user's computing environments.
 
 This is NOT merely a software updater, package manager, system
 cleaner, or generic AI chatbot.
 
 The system should understand the relationships between installed
 applications, operating systems, development tools, dependencies,
-hardware, configuration files, and my personal preferences.
+hardware, configuration files, and the user's personal preferences.
 
 It should proactively identify problems and opportunities,
 research possible solutions, and present actionable recommendations
@@ -40,10 +41,10 @@ to potentially become a commercial product in the future.
 
 ## 2. User profile
 
-I am an experienced software engineer with multiple professional
+The user is an experienced software engineer with multiple professional
 and personal development environments.
 
-My computing environments include:
+The user's computing environments include:
 
 - Windows 11 Pro desktop
 - MacBook Pro M5 running macOS
@@ -51,22 +52,22 @@ My computing environments include:
 - Windows Subsystem for Linux (WSL)
 - Docker and containerized development environments
 
-My desktop hardware includes:
+The user's desktop hardware includes:
 
 - Intel i7-12700K
 - NVIDIA RTX 3080 10GB
 - 64GB DDR4 RAM
 - NVMe SSD
 
-My MacBook Pro M5 has 24GB RAM.
+The user's MacBook Pro M5 has 24GB RAM.
 
-I regularly switch between operating systems depending on
-my professional workload, personal projects, and gaming needs.
+The user regularly switches between operating systems depending on
+their professional workload, personal projects, and gaming needs.
 
 No operating system should be considered secondary or treated
 as an afterthought.
 
-My software ecosystem includes, but is not limited to:
+The user's software ecosystem includes, but is not limited to:
 
 - Rust
 - Go
@@ -88,7 +89,7 @@ My software ecosystem includes, but is not limited to:
 - Windows package managers
 - Linux package managers
 
-I work with multiple companies and maintain separate professional
+The user works with multiple companies and maintains separate professional
 and personal environments.
 
 Preserving separation between these environments, protecting
@@ -98,11 +99,11 @@ critical requirements.
 Do not assume that all tools listed above are installed.
 Discover and verify their presence individually.
 
-The application should not hardcode assumptions about my current
+The application should not hardcode assumptions about the user's current
 hardware, applications, operating systems, or development tools.
 
 These details are provided to establish the target use cases,
-not to limit the product to my current setup.
+not to limit the product to the user's current setup.
 
 
 ## 3. Technology requirements
@@ -494,7 +495,7 @@ is free from regressions.
 
 ## 7. Dependency and development environment intelligence
 
-Allow me to explicitly register repositories that the application
+Allow the user to explicitly register repositories that the application
 is permitted to inspect.
 
 Support dependency analysis for:
@@ -736,7 +737,7 @@ Favor measured improvements over programming language preferences.
 For every alternative, explain:
 
 - What problem it solves
-- What features I might lose
+- What features the user might lose
 - What compatibility concerns exist
 - Whether migration is worthwhile
 - What evidence supports the recommendation
@@ -744,7 +745,7 @@ For every alternative, explain:
 Consider whether the alternative supports the user's actual
 operating systems and use cases.
 
-Allow me to dismiss recommendations permanently or temporarily.
+Allow the user to dismiss recommendations permanently or temporarily.
 
 Do not recommend replacing functioning software merely because
 a newer or more fashionable alternative exists.
@@ -1045,7 +1046,7 @@ Support:
 - Accessible interface controls
 - System tray or menu bar integration where supported
 
-The application should notify me only when something genuinely
+The application should notify the user only when something genuinely
 requires attention.
 
 Do not create notification fatigue.
@@ -1475,7 +1476,7 @@ Never create a public repository.
 Do not create the repository under an employer's GitHub account
 or organization.
 
-If authentication or permissions are unavailable, ask me to
+If authentication or permissions are unavailable, ask the user to
 provide the necessary access through a secure authentication
 mechanism.
 
@@ -1510,10 +1511,10 @@ without explicit authorization.
 
 Use feature branches and pull requests for significant changes.
 
-Keep the repository private unless I explicitly request a
+Keep the repository private unless the user explicitly requests a
 visibility change.
 
-Do not select an open-source license without my approval.
+Do not select an open-source license without the user's approval.
 
 Repository creation, pushing the initial commit, and maintaining
 this project's own remote repository are authorized within the
@@ -1522,7 +1523,7 @@ scope of developing this application.
 This authorization does not extend to any other repository
 discovered or registered by the application.
 
-The project must remain easy for me to maintain manually,
+The project must remain easy for the user to maintain manually,
 independently of the AI agent that originally developed it.
 
 
@@ -1591,7 +1592,7 @@ proceed to update intelligence and the native interface.
 
 ## 23. Long-term product direction
 
-Although the initial goal is to improve my personal computing
+Although the initial goal is to improve the user's personal computing
 environments, design the product so that it could eventually
 be distributed to other users.
 
@@ -1632,7 +1633,7 @@ Every recommendation, diagnostic, and maintenance feature
 should contribute toward making computing environments more
 reliable, efficient, secure, understandable, and easier to manage.
 
-The application should reduce the amount of time I spend
+The application should reduce the amount of time the user spends
 maintaining computers, not become another computer-related
 responsibility that requires constant supervision.
 
