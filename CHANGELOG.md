@@ -8,6 +8,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
 ### Added
 
 - Installers with the window and the command line: a Windows setup and MSI, a Linux `.deb`
