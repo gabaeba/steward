@@ -899,6 +899,11 @@ its archive printed the same, and built on Ubuntu 24.04 both binaries need glibc
 (`steward-gui` needed 2.43 when built on 26.04). The macOS archive holds `steward` and
 `steward.app` with `Info.plist`, `MacOS/steward-gui` and `_CodeSignature/CodeResources`.
 
+The owner then asked for 0.1.0 to become stable before their tests: `git push origin beta:main`
+started run 50205784642, whose plan said promote (notes since 0.0.0), with no build; plan 16 s,
+release 13 s. `v0.1.0` is now the latest release, not a pre-release, and its `SHA256SUMS`
+downloaded again equals the beta's.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

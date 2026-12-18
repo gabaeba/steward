@@ -1,8 +1,8 @@
 # Releasing
 
 How steward versions are released. The owner decided the design on 2026-12-17 (ADR-026), after
-their agent-studio repository. Its first run, on 2026-12-18, published 0.1.0 as a pre-release
-("The first release").
+their agent-studio repository. Its first runs, on 2026-12-18, published 0.1.0 as a pre-release
+and then made it the stable release ("The first release").
 
 ## Branches
 
@@ -202,5 +202,7 @@ Everything but the hosted run can be rehearsed locally:
   builds ran (ADR-027); what GitHub bills for this run is not known yet. The release holds the
   four archives and `SHA256SUMS`, its tag is annotated by `github-actions[bot]` at `ea71191`,
   and a download matched every checksum.
-- `main` stays at the bootstrap commit until the owner, after testing the pre-release, asks for
-  `git push origin beta:main`.
+- The owner asked for 0.1.0 to become stable before their tests. `git push origin beta:main`
+  fast-forwarded `main` to `ea71191` and run 50205784642 (plan 16 s, release 13 s, no build)
+  made `v0.1.0` the stable, latest release on 2026-12-18, with the same archives and
+  `SHA256SUMS` and notes listing every version since 0.0.0.

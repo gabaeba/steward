@@ -347,7 +347,7 @@ notification have not been seen on a native Linux desktop, and the platform matr
 | Linux window after the crate update | opened under WSLg with real data, 2026-12-17 |
 | macOS | built and its tests passed in CI on macOS 26 arm64, 2026-12-18 (v0.1.0); the window not started there |
 | Owner's macOS and Windows runs | at the end |
-| Release candidate | 0.1.0, named by the owner, published as a pre-release on 2026-12-18 |
+| Release candidate | 0.1.0, named by the owner, published as a pre-release on 2026-12-18 and made stable the same day |
 
 ### Not in Phase 2
 
@@ -364,7 +364,7 @@ described in [RELEASING.md](RELEASING.md).
 
 | # | Milestone | Status |
 |---|---|---|
-| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run; making it stable (`beta` to `main`) waits for the owner's tests |
+| R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` at the owner's request, before their tests |
 | R2 | Updater | next after R1, decided by the owner 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build the owner can
