@@ -2112,7 +2112,7 @@ pub fn disclosure_text(plan: &Plan) -> String {
         if d.source == Source::Steward.id() {
             out.push_str(&format!(
                 "  {host}{title}:\n    steward's own latest version: one public file, sends no \
-                 name and no version\n"
+                 name; like every request, its User-Agent names steward's version\n"
             ));
             continue;
         }

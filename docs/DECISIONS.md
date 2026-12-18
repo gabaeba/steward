@@ -844,8 +844,8 @@ the signing key: until it is built in, every file is refused and no release can 
    approval each time. Only a `sign` job gets them, and it signs with Ubuntu's own `minisign`
    package; build jobs never see the key. A backup lives in a password manager, never in the
    repository. Changing the key: one release signed by the old key that trusts both, then the
-   secret switches; a lost key means reinstalling every copy by hand. The public key is built
-   into steward.
+   secret switches; trusting both needs a code change first, since `PUBLIC_KEY` holds one key.
+   A lost key means reinstalling every copy by hand. The public key is built into steward.
 5. Feed: a `latest.json` asset on every release, read from
    `https://github.com/gabaeba/steward/releases/latest/download/latest.json`:
    `{"version", "pub_date", "notes", "signatures": {asset name: minisig text}}`.

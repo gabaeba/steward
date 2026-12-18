@@ -883,7 +883,8 @@ fn a_check_reports_steward_s_own_latest_release_and_stores_nothing_about_it() {
         assert!(
             text.contains(
                 "  github.com and release-assets.githubusercontent.com (steward's own releases):\n    \
-                 steward's own latest version: one public file, sends no name and no version\n"
+                 steward's own latest version: one public file, sends no name; like every \
+                 request, its User-Agent names steward's version\n"
             ),
             "{text}"
         );

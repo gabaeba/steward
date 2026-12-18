@@ -141,7 +141,7 @@ account, and it runs only when you start it.
 | Node.js release index, Go release list, [endoflife.date](https://endoflife.date) | newest releases of the installed runtimes (Node.js, Go, Python, Java, Rust) and how long those, .NET and the operating system are supported; whole public lists, so no name is sent |
 | [OSV.dev](https://osv.dev) | security advisories for npm, crates.io, PyPI and Go packages, for Go itself and for Ubuntu and Debian packages |
 | GitHub releases | release notes of newer versions, from repositories the registries name; at most 30 requests per check |
-| steward's own releases (github.com) | whether a newer steward exists; one public file, so no name and no version is sent |
+| steward's own releases (github.com) | whether a newer steward exists; one public file, so no name is sent (like every request, its User-Agent names steward's version) |
 
 For each package it reports a newer version, the advisories listed for the
 installed version and which of them the newer version fixes. For apt packages
@@ -212,16 +212,20 @@ steward update --json --check
 
 `steward update` asks github.com, which redirects to
 release-assets.githubusercontent.com, for one public file that names steward's
-latest release; it sends no name and no version. It says whether a newer steward
-exists, with its notes, and which release file would replace this copy. When
+latest release. It sends no name; like every request, its User-Agent names
+steward's version. It says whether a newer steward exists, with its notes, and
+which release file would replace this copy. When
 this copy can update itself it asks `Install steward X now? [y/N]`; on yes it
 downloads that file from the same hosts, checks its signature against the key
 built into steward, and only then installs it:
 
 - the Windows setup runs on its own with a progress bar, closes a running
-  window and replaces steward; your data in the install folder stays;
+  window and replaces steward; your data in the install folder stays, and a
+  desktop shortcut you removed stays removed;
 - the MSI runs through Windows Installer, which asks for administrator rights
   (steward itself never does) and does not start steward again;
+- before either of those, `steward update` says that a running steward window
+  will be closed and that other running steward commands must end first;
 - an AppImage, the macOS app and the archives replace their own files in place;
   run steward again afterwards. An archive keeps the old files as `<name>.old`
   until the next update.
@@ -230,9 +234,12 @@ A `.deb` install gets the download address and
 `sudo apt install ./steward_X_amd64.deb` instead, and a copy built from source
 or not installed from a release cannot update itself. Without a terminal, and
 with `--json`, nothing is installed unless you pass `--yes`. The exit code is 0
-when steward is up to date, when there is nothing to do, when you said no and
-when the install started or finished; it is not 0 when the feed could not be
-read or the download, its check or the install failed. Every file must pass the
+when steward is up to date, when there is nothing to do, with `--check` once
+the feed was read, when you said no and when the install started or finished.
+It is not 0 when the feed could not be read, when the download, its check or the
+install failed, and when there is an update this copy could install but steward
+could not ask (no terminal, or `--json`) and `--yes` was not passed. Every file
+must pass the
 signature check first ([docs/SECURITY.md](docs/SECURITY.md), "Updates"); until
 the release key is built in, every file is refused. `steward check` also says
 when a newer steward exists, or that steward's feed could not be read.
@@ -241,7 +248,8 @@ In the window, Settings has an Updates card: the running version and how it was
 installed, and Check for updates, which asks the same feed. When this copy can
 update itself it offers Install steward X, which downloads, checks and installs
 the release while the card shows how long it has been running, then starts the
-new window (or lets the setup start it) and closes. Install waits while a scan,
+new window (or lets the setup start it) and closes. While it installs, the
+window does not close and says to wait for the update. Install waits while a scan,
 an online check or a deletion runs, and those wait for the update. After an
 online check that found a newer steward, the window's status line says so.
 

@@ -460,17 +460,9 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
             fs::remove_file(&asset).map_err(|error| format!("{}: {error}", asset.display()))?;
         }
         if installer.format == "app" {
-            output(
-                &tar(),
-                &[
-                    "-czf",
-                    &asset.to_string_lossy(),
-                    "-C",
-                    &made.to_string_lossy(),
-                    made_name,
-                ],
-                out,
-            )?;
+            let (asset, made) = (asset.to_string_lossy(), made.to_string_lossy());
+            let create = [OWNED_BY_ROOT, &["-czf", &asset, "-C", &made, made_name]].concat();
+            output(&tar(), &create, out)?;
         } else {
             fs::rename(made.join(made_name), &asset)
                 .map_err(|error| format!("{}: {error}", asset.display()))?;
@@ -599,6 +591,15 @@ fn check_unpacked(target: &Target, installer: &Installer, dir: &Path, version: &
     Ok(())
 }
 
+/// What makes `tar` store every entry of a `.tar.gz` as owned by user and group 0, so that
+/// unpacking it as root does not give its files to the build machine's user: bsdtar's spelling
+/// on macOS, GNU tar's on Linux.
+const OWNED_BY_ROOT: &[&str] = if cfg!(target_os = "macos") {
+    &["--uid", "0", "--gid", "0"]
+} else {
+    &["--owner=0", "--group=0", "--numeric-owner"]
+};
+
 /// `tar` that writes the archive format: on Windows the system's bsdtar, which writes zip
 /// files (Git Bash's GNU tar cannot).
 fn tar() -> PathBuf {
@@ -637,12 +638,16 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
     }
     let archive_arg = archive.to_string_lossy();
     let out_arg = out.to_string_lossy();
-    let create: &[&str] = if target.zip {
-        &["-a", "-cf", &archive_arg, "-C", &out_arg, &name]
+    let create = if target.zip {
+        vec!["-a", "-cf", &archive_arg, "-C", &out_arg, &name]
     } else {
-        &["-czf", &archive_arg, "-C", &out_arg, &name]
+        [
+            OWNED_BY_ROOT,
+            &["-czf", &archive_arg, "-C", &out_arg, &name],
+        ]
+        .concat()
     };
-    output(&tar(), create, out)?;
+    output(&tar(), &create, out)?;
 
     // Check the archive itself: unpack it into a fresh folder and look at what came out.
     let check = out.join(format!("{name}-check"));

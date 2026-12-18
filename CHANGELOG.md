@@ -12,7 +12,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 - `steward update` and Check for updates in the window's Settings say whether a newer steward
   exists and, after you say yes, install it once its signature checks out. `steward check` says
-  when one exists.
+  when one exists. The window stays open until its install is done, and `steward update` says
+  first when the Windows setup will close a running window.
 - Every release file comes with a minisign signature (`.minisig`), and each release carries
   `latest.json`, which tells steward about the newest version.
 

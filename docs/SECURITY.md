@@ -140,10 +140,12 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   `check.exclude` in the settings. A scan stored before steward knew the difference (schema v5) is
   refused until the next scan. What a manager does not say, steward cannot
   know: see "Known limitations".
-- github.com gets no name and no version for steward's own feed
-  (`releases/latest/download/latest.json`), the same file for everybody. That a
-  computer asks for it says only that it runs steward. GitHub redirects the
-  request to release-assets.githubusercontent.com, which the dry run names too.
+- github.com gets no name for steward's own feed
+  (`releases/latest/download/latest.json`), the same file for everybody, nor for
+  a release file; like every request, their User-Agent names steward's version.
+  That a computer asks for them says that it runs steward and which version.
+  GitHub redirects the request to release-assets.githubusercontent.com, which
+  the dry run names too.
 - The Go module proxy is asked with `Disable-Module-Fetch: true`. Without it
   the proxy contacts the module's own host when it has not cached the module.
 - A generic `User-Agent: steward/<version>`. No user name, host name,
@@ -273,17 +275,30 @@ with argument lists, never through a shell, with no standard input. steward
 never asks for administrator rights. What each kind replaces:
 
 - NSIS setup: the setup runs detached with `/P` (passive: a progress bar, no
-  questions), plus `/R` (start the window again) only when the window asked;
-  the CLI never passes `/R`. Read in cargo-packager 0.11.8's `installer.nsi`:
-  in passive mode it closes a running `steward-gui.exe` and skips the old
-  uninstaller, so `%LOCALAPPDATA%\steward\data` inside the install folder
-  survives. steward exits at once, so its files are free.
+  questions) and `/NS`, plus `/R` (start the window again) only when the window
+  asked; the CLI never passes `/R`. Read in cargo-packager 0.11.8's
+  `installer.nsi`: in passive mode it closes a running `steward-gui.exe`
+  without asking and skips the old uninstaller, so `%LOCALAPPDATA%\steward\data`
+  inside the install folder survives; without `/NS` a passive install would
+  create the desktop shortcut again even after the user removed it. steward
+  exits at once, so its files are free.
 - MSI: `%SystemRoot%\System32\msiexec.exe /i <msi> /passive /norestart`,
   detached. Windows Installer shows its own administrator prompt; steward does
   not start again.
+- For both setups `steward update` says first, in one line on standard error
+  before the question (or before installing with `--yes`), that other steward
+  commands must end first: for the NSIS setup, that it closes a running steward
+  window; for the MSI, to close every window, since what Windows Installer does
+  with a running one has not been tried.
 - AppImage: the file `APPIMAGE` names, which must be an existing regular file
-  given by its absolute path. The new file is written beside it as a hidden
-  file, gets the old one's permissions and is renamed over it.
+  given by its absolute path. Every program started from an AppImage inherits
+  its `APPIMAGE`, so it counts only when the running program lies under an
+  absolute `APPDIR`, the folder the AppImage's runtime mounted it on; a
+  steward that does not (extracted, or started from another AppImage's
+  terminal) refuses and says to run steward from its own AppImage. The new file
+  is written beside it as a new hidden file (a file or link already at that
+  name is removed first, never followed), gets the old one's permissions and
+  is renamed over it.
 - macOS app: the `.app` bundle the program runs from
   (`<bundle>/Contents/MacOS/<program>`). The `.app.tar.gz` is unpacked with
   `/usr/bin/tar` into a new hidden folder beside the bundle (same volume),
@@ -294,19 +309,27 @@ never asks for administrator rights. What each kind replaces:
   program's folder, or for the window of the macOS archive the folder holding
   `steward.app`). The archive is unpacked with the system's `tar`
   (`%SystemRoot%\System32\tar.exe` on Windows, `/usr/bin/tar` or `/bin/tar` on
-  unix) into a new hidden folder inside it, whose top folder
+  unix) with `--no-same-owner`, so the files belong to whoever runs steward,
+  into a new hidden folder inside it, whose top folder
   `steward-<version>-<target>/` must hold the target's programs and marker.
   Then for each of its entries: a `<name>.old` left by the last update is
   removed, the current `<name>` is renamed to `<name>.old` (Windows allows that
   for a running program) and the new one moved in. Any failure undoes the steps
   done, in reverse. Files of the user's own in that folder are not touched.
+  Windows cannot remove a `<name>.old` while a steward from before the last
+  update still runs from it; steward then says it is in use and to close every
+  steward window and command and try again. The release tool writes every
+  `.tar.gz` with its entries owned by user and group 0.
 - `.deb`: never installed by steward; apt and dpkg own it. steward shows the
   download address and `sudo apt install ./steward_X_amd64.deb`.
 
 After an in-place replacement the window starts the new copy (the AppImage,
 `/usr/bin/open -n <bundle>` on macOS, the new `steward-gui` otherwise) and
-quits; the CLI says to run steward again. There is no lock against two updates
-at once (two windows, or the window and the CLI): the later one wins or fails.
+quits; the CLI says to run steward again. While it installs, the window refuses
+to close and says to wait for the update to finish; ending its process (Task
+Manager, `kill`, logging off) can still stop a replacement midway. There is no
+lock against two updates at once (two windows, or the window and the CLI): the
+later one wins or fails.
 
 The release side (`RELEASING.md`, "The updater's signing key"): only the
 release workflow's `sign` job gets the password-protected secret key and its
@@ -398,6 +421,16 @@ and cannot change a classification or start an action.
   (`-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=`), so nothing is
   installed and no cache is written, even when the distro's default user is
   root. They read the package lists already on disk and never refresh them.
+- An MSI update is saved in `updates/<version>/` in the user's data directory,
+  which the user can write, before Windows Installer asks for administrator
+  rights. Malware already running as the same user could swap the file in
+  between. This is accepted: such malware already controls the user's account,
+  and the NSIS setup, the AppImage, the macOS app and the archives install with
+  the user's own rights anyway.
+- A window started with `--db` or `--config` comes back after an update on the
+  default database and settings: the new window starts without arguments.
+- A settings file with `steward` in `check.disabled_sources` is refused as
+  invalid by steward 0.1.x, which does not know that source.
 
 ## Reporting
 

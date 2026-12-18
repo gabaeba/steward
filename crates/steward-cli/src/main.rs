@@ -116,11 +116,11 @@ enum Command {
     ///
     /// Running it is the request to go online: it asks github.com, which redirects to
     /// release-assets.githubusercontent.com, for one public file, the feed of steward's latest
-    /// release. It sends no name and no version. When a newer release exists and this copy can
-    /// update itself, it asks "Install steward X now?", then downloads the release file for this
-    /// copy from the same hosts, checks its signature against the key built into steward, and
-    /// runs its setup or replaces steward's files. It never asks for administrator rights; the
-    /// MSI's Windows Installer does.
+    /// release. It sends no name; like every request, its User-Agent names steward's version.
+    /// When a newer release exists and this copy can update itself, it asks "Install steward X
+    /// now?", then downloads the release file for this copy from the same hosts, checks its
+    /// signature against the key built into steward, and runs its setup or replaces steward's
+    /// files. It never asks for administrator rights; the MSI's Windows Installer does.
     Update {
         /// Only report; never install.
         #[arg(long, conflicts_with = "yes")]
@@ -460,7 +460,22 @@ fn self_update(check: bool, yes: bool, json: bool) -> Result<()> {
     };
     let version = &feed.version;
     let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    match consent(yes, json, terminal) {
+    let consent = consent(yes, json, terminal);
+    // A setup cannot replace a program that runs. The NSIS setup closes a running window
+    // without asking; what Windows Installer does with one has not been seen yet.
+    if !matches!(consent, Consent::Refused(_)) {
+        match kind {
+            update::Kind::Nsis => eprintln!(
+                "The setup closes a running steward window; end any other running steward \
+                 command first."
+            ),
+            update::Kind::Msi => {
+                eprintln!("Close every steward window and end every other steward command first.")
+            }
+            _ => {}
+        }
+    }
+    match consent {
         Consent::Given => {}
         Consent::Refused(why) => {
             bail!("nothing was installed: {why}; pass --yes to install steward {version}")
@@ -478,11 +493,13 @@ fn self_update(check: bool, yes: bool, json: bool) -> Result<()> {
         }
     }
     let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+    let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
     let downloads = update::downloads().context("no home directory to download into")?;
     let installed = update::Installed {
         kind,
         exe: &exe,
         appimage: appimage.as_deref(),
+        appdir: appdir.as_deref(),
         downloads: &downloads,
     };
     let done = update::install(&https, feed, &installed, false, update::PUBLIC_KEY)

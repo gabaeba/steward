@@ -4,7 +4,7 @@
 //! and installs only after the user said yes, and only a file that passed [`verify`].
 
 use std::ffi::{OsStr, OsString};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -359,10 +359,11 @@ pub struct Done {
 /// A program, by its absolute path, and its arguments. Run without a shell.
 pub type Argv = (PathBuf, Vec<OsString>);
 
-/// The NSIS setup, passive (a progress bar, no questions; it closes a running window), and
-/// with `/R`, which starts the window again, only when the window asked.
+/// The NSIS setup, passive (a progress bar, no questions; it closes a running window), with
+/// `/NS`, so that it does not create a desktop shortcut the user removed, and with `/R`, which
+/// starts the window again, only when the window asked.
 pub fn setup_command(setup: &Path, window: bool) -> Argv {
-    let mut args = vec![OsString::from("/P")];
+    let mut args = vec![OsString::from("/P"), "/NS".into()];
     if window {
         args.push("/R".into());
     }
@@ -380,9 +381,16 @@ pub fn msi_command(system32: &Path, msi: &Path) -> Argv {
     (system32.join("msiexec.exe"), args.into())
 }
 
-/// The system's `tar` unpacking `archive` (a `.zip` or a `.tar.gz`) into `into`.
+/// The system's `tar` unpacking `archive` (a `.zip` or a `.tar.gz`) into `into`, the files
+/// owned by whoever runs it, never by the owner the archive names.
 pub fn tar_command(tar: &Path, archive: &Path, into: &Path) -> Argv {
-    let args = ["-xf".into(), archive.into(), "-C".into(), into.into()];
+    let args = [
+        "--no-same-owner".into(),
+        "-xf".into(),
+        archive.into(),
+        "-C".into(),
+        into.into(),
+    ];
     (tar.to_path_buf(), args.into())
 }
 
@@ -451,11 +459,25 @@ fn require(dir: &Path, files: &[&str]) -> Result<(), String> {
 }
 
 /// The AppImage to replace: `APPIMAGE`, which the AppImage's runtime sets, naming an existing
-/// regular file by its absolute path.
-pub fn appimage_file(appimage: Option<&Path>) -> Result<PathBuf, String> {
+/// regular file by its absolute path. Every program started from an AppImage inherits its
+/// `APPIMAGE`, so it counts only when the running executable `exe` lies under `APPDIR`, the
+/// absolute folder the same runtime mounted the AppImage on.
+pub fn appimage_file(
+    appimage: Option<&Path>,
+    appdir: Option<&Path>,
+    exe: &Path,
+) -> Result<PathBuf, String> {
     let path = appimage
         .filter(|p| p.is_absolute())
         .ok_or("APPIMAGE does not name this AppImage: run steward from its AppImage")?;
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    if !appdir.is_some_and(|d| d.is_absolute() && real(exe).starts_with(real(d))) {
+        return Err(format!(
+            "steward does not run from the mounted AppImage (APPDIR), so {} may belong to \
+             another program and is not replaced: run steward from its own AppImage",
+            path.display()
+        ));
+    }
     match path.symlink_metadata() {
         Ok(m) if m.is_file() => Ok(path.to_path_buf()),
         _ => Err(format!("{} is not an AppImage file", path.display())),
@@ -548,8 +570,13 @@ fn swap_with(
     let mut failed = None;
     for name in names {
         let (current, old) = (root.join(name), root.join(aside(name)));
+        // On Windows a steward from before the last update that still runs keeps it.
         if let Err(e) = remove(&old) {
-            failed = Some(written(&old, &e));
+            failed = Some(format!(
+                "{} is still in use ({e}): close every steward window and command, then try \
+                 again",
+                old.display()
+            ));
             break;
         }
         let present = current.symlink_metadata().is_ok();
@@ -588,8 +615,9 @@ fn swap_with(
     })
 }
 
-/// Replaces the file `target` with `bytes`: written beside it as a hidden file with its
-/// permissions, then renamed over it.
+/// Replaces the file `target` with `bytes`: written beside it as a new hidden file (whatever had
+/// that name is removed first, so a link there is never followed) with its permissions, then
+/// renamed over it.
 pub fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let (Some(dir), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(format!("{} is not a file", target.display()));
@@ -601,8 +629,15 @@ pub fn replace_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     hidden.push(name);
     hidden.push(".update");
     let new = dir.join(hidden);
-    let result = std::fs::write(&new, bytes)
-        .and_then(|()| std::fs::set_permissions(&new, permissions))
+    remove(&new).map_err(|e| written(&new, &e))?;
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&new)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.set_permissions(permissions)
+        })
         .and_then(|()| std::fs::rename(&new, target))
         .map_err(|e| written(&new, &e));
     if result.is_err() {
@@ -696,6 +731,8 @@ pub struct Installed<'a> {
     pub exe: &'a Path,
     /// The `APPIMAGE` variable: the AppImage this copy runs from.
     pub appimage: Option<&'a Path>,
+    /// The `APPDIR` variable: where the AppImage's runtime mounted it.
+    pub appdir: Option<&'a Path>,
     /// Where release files are downloaded: [`downloads`].
     pub downloads: &'a Path,
 }
@@ -724,7 +761,7 @@ pub fn install<T: Transport>(
     };
     let place = match kind {
         Kind::Nsis | Kind::Msi => Place::Setup,
-        Kind::AppImage => Place::AppImage(appimage_file(this.appimage)?),
+        Kind::AppImage => Place::AppImage(appimage_file(this.appimage, this.appdir, this.exe)?),
         Kind::App => Place::Bundle(app_bundle(this.exe)?),
         Kind::Archive => Place::Root(archive_root(this.exe)?),
         Kind::Deb => return Err(format!("there is no {} to install", kind.title())),
@@ -1241,9 +1278,10 @@ mod tests {
         // Only the window asks the setup to start it again.
         let cli = setup_command(&file("steward_0.2.0_x64-setup.exe"), false);
         assert_eq!(cli.0, file("steward_0.2.0_x64-setup.exe"));
-        assert_eq!(args(&cli), ["/P"]);
+        // `/NS`: a passive setup would otherwise put back a desktop shortcut the user removed.
+        assert_eq!(args(&cli), ["/P", "/NS"]);
         let window = setup_command(&file("steward_0.2.0_x64-setup.exe"), true);
-        assert_eq!(args(&window), ["/P", "/R"]);
+        assert_eq!(args(&window), ["/P", "/NS", "/R"]);
 
         let msi = file("steward_0.2.0_x64_en-US.msi");
         if cfg!(windows) {
@@ -1271,10 +1309,12 @@ mod tests {
                 tar_program == Path::new("/usr/bin/tar") || tar_program == Path::new("/bin/tar")
             );
         }
+        // Unpacking as root must not hand the files to the owner the archive names.
         assert_eq!(
             a,
             [
-                OsString::from("-xf"),
+                OsString::from("--no-same-owner"),
+                "-xf".into(),
                 archive.into(),
                 "-C".into(),
                 file("into").into()
@@ -1422,6 +1462,29 @@ mod tests {
         swap(&root, &top, &["steward.exe".into()]).unwrap();
         assert!(contents(&root).contains(&s("steward.exe.old", "new cli")));
 
+        // On Windows a steward from before the last update that still runs keeps its `.old`:
+        // a running program cannot be deleted, as a file opened without sharing cannot.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            fill(&top, &[("steward.exe", "next cli")]);
+            let before = contents(&root);
+            let running = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(root.join("steward.exe.old"))
+                .unwrap();
+            let e = swap(&root, &top, &["steward.exe".into()]).unwrap_err();
+            drop(running);
+            assert!(
+                e.contains("steward.exe.old is still in use")
+                    && e.contains("close every steward window and command, then try again"),
+                "{e}"
+            );
+            assert!(!e.contains("cannot write"), "{e}");
+            assert_eq!(contents(&root), before);
+        }
+
         // Five renames: every one of them failing leaves both folders as they were, but for
         // the stale copy, which is gone once its entry was reached (before rename 4).
         for fail in 1..=5 {
@@ -1453,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn an_appimage_is_replaced_in_place_with_its_permissions() {
+    fn only_its_own_appimage_is_replaced_in_place_with_its_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("steward_0.1.1_amd64.AppImage");
         std::fs::write(&file, "old").unwrap();
@@ -1462,8 +1525,57 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o750)).unwrap();
         }
-        assert_eq!(appimage_file(Some(&file)), Ok(file.clone()));
+        // The runtime mounts the AppImage on APPDIR, and steward runs from inside it.
+        let mnt = tempfile::tempdir().unwrap();
+        let program = |path: &str| {
+            let path = mnt.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+            path
+        };
+        let (mount, exe) = (
+            mnt.path().join(".mount_steward"),
+            program(".mount_steward/usr/bin/steward"),
+        );
+        assert_eq!(
+            appimage_file(Some(&file), Some(&mount), &exe),
+            Ok(file.clone())
+        );
+
+        // Started from a terminal another AppImage opened, an extracted steward inherits that
+        // one's APPIMAGE and APPDIR, or the APPIMAGE alone.
+        let other = dir.path().join("Other.AppImage");
+        std::fs::write(&other, "another program").unwrap();
+        program(".mount_other/AppRun");
+        program(".mount_stew/AppRun");
+        let extracted = program("squashfs-root/usr/bin/steward");
+        for (appdir, exe) in [
+            (Some(mnt.path().join(".mount_other")), &extracted),
+            (None, &extracted),
+            (None, &exe),
+            (Some(PathBuf::from(".mount_steward")), &exe),
+            // A folder whose name only starts the same does not hold it.
+            (Some(mnt.path().join(".mount_stew")), &exe),
+        ] {
+            let e = appimage_file(Some(&other), appdir.as_deref(), exe).unwrap_err();
+            assert!(
+                e.contains("run steward from its own AppImage"),
+                "{appdir:?}: {e}"
+            );
+        }
+        assert_eq!(std::fs::read(&other).unwrap(), b"another program");
+
+        // A file left where the new one is written is replaced; a link there is not followed.
+        let temporary = dir.path().join(".steward_0.1.1_amd64.AppImage.update");
+        std::fs::write(&temporary, "left by an update that failed").unwrap();
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&temporary).unwrap();
+            std::os::unix::fs::symlink(&other, &temporary).unwrap();
+        }
         replace_file(&file, b"new").unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"another program");
+        assert!(file.symlink_metadata().unwrap().is_file());
         assert_eq!(std::fs::read(&file).unwrap(), b"new");
         #[cfg(unix)]
         {
@@ -1472,7 +1584,7 @@ mod tests {
             assert_eq!(mode & 0o777, 0o750);
         }
         let names: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-        assert_eq!(names.len(), 1, "no temporary file is left");
+        assert_eq!(names.len(), 2, "no temporary file is left");
 
         for wrong in [
             None,
@@ -1482,7 +1594,8 @@ mod tests {
             Some(dir.path().to_path_buf()),
             Some(dir.path().join("missing.AppImage")),
         ] {
-            assert!(appimage_file(wrong.as_deref()).is_err(), "{wrong:?}");
+            let found = appimage_file(wrong.as_deref(), Some(&mount), &exe);
+            assert!(found.is_err(), "{wrong:?}");
         }
     }
 
@@ -1532,6 +1645,7 @@ mod tests {
             kind,
             exe: &exe,
             appimage: None,
+            appdir: None,
             downloads: &downloads,
         };
 

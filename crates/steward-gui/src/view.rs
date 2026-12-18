@@ -349,6 +349,23 @@ impl Root {
                     .ok();
             });
         }
+        // Closing the window while it installs would stop the update between its renames.
+        let root = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            root.update(cx, |this, cx| {
+                if !this.updating() {
+                    return true;
+                }
+                this.status = Some(
+                    "Wait for the update to finish: closing steward now could leave it half \
+                     replaced."
+                        .into(),
+                );
+                cx.notify();
+                false
+            })
+            .unwrap_or(true)
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let exe = std::env::current_exe().ok();
@@ -712,6 +729,7 @@ impl Root {
         self.update_error = None;
         self.status = None;
         let appimage = std::env::var_os("APPIMAGE").map(PathBuf::from);
+        let appdir = std::env::var_os("APPDIR").map(PathBuf::from);
         cx.spawn_in(window, async move |this, cx| {
             let result = on_thread("steward-update", move || {
                 let https = Https::new().map_err(anyhow::Error::msg)?;
@@ -721,6 +739,7 @@ impl Root {
                     kind,
                     exe: &exe,
                     appimage: appimage.as_deref(),
+                    appdir: appdir.as_deref(),
                     downloads: &downloads,
                 };
                 update::install(&https, &feed, &installed, true, update::PUBLIC_KEY)
@@ -2904,8 +2923,9 @@ impl Root {
             &model::running_copy(&self.install_kind),
             "Check for updates asks github.com, which redirects to \
              release-assets.githubusercontent.com, for one public file about steward's latest \
-             release; it sends no name and no version. Nothing is installed before you press \
-             Install, and only a file signed with steward's release key.",
+             release. It sends no name; like every request, its User-Agent names steward's \
+             version. Nothing is installed before you press Install, and only a file signed \
+             with steward's release key.",
             self.button(
                 "check-updates",
                 "Check for updates",

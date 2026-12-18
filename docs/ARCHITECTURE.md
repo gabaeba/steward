@@ -143,15 +143,15 @@ user's yes, installs it.
   neither an answer nor a failed attempt.
 - `Report::installable` says when this copy can install the newer release (a file for it,
   nothing making updates unavailable). `install` takes the copy (`Installed`: kind, running
-  executable, `APPIMAGE`, the download folder `downloads()`, which is `updates` in the data
-  directory) and whether the window asked. It finds where the kind installs before
-  downloading (`appimage_file`, `app_bundle`, `archive_root`), gets the bytes from `download`,
-  which returns them only verified, saves them in `updates/<version>/` and runs the kind's
-  step: the NSIS setup (`setup_command`: `/P`, and `/R` only for the window) or msiexec
-  (`msi_command`) started detached, the AppImage replaced by `replace_file`, the macOS bundle
-  or the archive's entries unpacked by the system's `tar` (`tar_command`) beside them and
-  moved in by `swap`, which sets each current entry aside as `<name>.old` and undoes every
-  step on a failure. For the window it then starts the new copy (`relaunch_command`) and says
+  executable, `APPIMAGE` and `APPDIR`, the download folder `downloads()`, which is `updates`
+  in the data directory) and whether the window asked. It finds where the kind installs
+  before downloading (`appimage_file`, `app_bundle`, `archive_root`), gets the bytes from
+  `download`, which returns them only verified, saves them in `updates/<version>/` and runs
+  the kind's step: the NSIS setup (`setup_command`: `/P /NS`, and `/R` only for the window)
+  or msiexec (`msi_command`) started detached, the AppImage replaced by `replace_file`, the
+  macOS bundle or the archive's entries unpacked by the system's `tar` (`tar_command`, with
+  `--no-same-owner`) beside them and moved in by `swap`, which sets each current entry aside
+  as `<name>.old` and undoes every step on a failure. For the window it then starts the new copy (`relaunch_command`) and says
   the window may quit (`Done::exit`). Every program runs by absolute path with argv; `run` and
   `start` refuse anything else.
 

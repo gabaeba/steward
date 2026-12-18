@@ -260,7 +260,9 @@ second line of minisign's `.pub` file.
   repository or a file in it.
 - Changing the key: one release built with both public keys trusted and signed by the old
   key, so every installed copy learns the new one; then the secret switches to the new key and
-  later releases trust only it.
+  later releases trust only it. That needs a code change first: `PUBLIC_KEY` holds one key
+  today, and the updater and the verify job must accept a signature by either of two
+  built-in keys.
 - A lost key or password cannot be recovered: copies that trust only that key never accept
   another release, and each must be reinstalled by hand.
 - Until `PUBLIC_KEY` holds the real key, the verify job's test fails, since it checks with the
