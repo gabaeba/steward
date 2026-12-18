@@ -765,6 +765,13 @@ builds were put before any other work, modeled on the agent-studio repository.
    x86_64 (both binaries), Linux aarch64 (CLI only) and macOS arm64 (`steward` and a minimal,
    ad-hoc signed `steward.app` holding `steward-gui`). Each holds `README.md` and
    `CHANGELOG.md`; one `SHA256SUMS` asset covers every archive. No installers.
+   Changed on 2026-12-18: releases also ship installers made with cargo-packager, each holding
+   the window as the main program and the CLI beside it: a Windows x64 NSIS setup and MSI, a
+   Linux x86_64 `.deb` (both programs in `/usr/bin`, a desktop entry) and AppImage, and a macOS
+   arm64 `.dmg` and `.app.tar.gz`. The CLI archives stay. `SHA256SUMS` is dropped, since
+   GitHub shows each asset's SHA-256. Every package carries the app icon chosen that day, the
+   lowercase s drawn as a bowing butler, which `steward-gui.exe` also embeds. Updater
+   signatures come with the updater (R2).
 3. No signing that costs money: macOS ad-hoc only, Windows unsigned. The paid and free routes
    found are in `RELEASING.md`.
 4. No Intel Mac build. The hosted `x86_64-apple-darwin` check is dropped; the local release
@@ -775,7 +782,8 @@ builds were put before any other work, modeled on the agent-studio repository.
    This replaces the manual tag of ADR-017.
 7. Hosted tests run inside each build job, only when a version is published: clippy and
    `cargo test --release` on each OS, then the release build from most of the same
-   compiled dependencies; on Linux also fmt, `cargo deny` and the aarch64 cross build.
+   compiled dependencies; on Linux also fmt, `cargo deny` and the aarch64 cross build. Since
+   2026-12-18 each job also makes its installers and checks every package before upload.
 8. The release tool is `crates/xtask`, a Rust crate in the workspace run with
    `cargo run -p xtask --locked -- ...`.
 9. `rust-toolchain.toml` pins the toolchain (ADR-018).

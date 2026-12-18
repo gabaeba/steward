@@ -34,17 +34,21 @@ which publishes nothing on another branch. It has three jobs.
   one.
 - **build** (only for publish): one job per OS, each testing before building:
   - Linux (`ubuntu-24.04`, 60 min): fmt, clippy, `cargo test --release`, the release build,
-    the aarch64 cross build without the window, `cargo deny check`, two archives;
+    the aarch64 cross build without the window, `cargo deny check`, two archives, the `.deb`
+    and the AppImage;
   - Windows (`windows-latest`, 60 min): clippy, `cargo test --release`, the release build, the
-    zip;
+    zip, the NSIS setup and the MSI;
   - macOS (`macos-latest`, 45 min): clippy, `cargo test --release`, the release build, the
-    archive with `steward.app`.
-  `cargo test --release` compiles most of the dependencies the release build then reuses. Each job
-  uploads only its archives, kept 7 days.
+    archive with `steward.app`, the `.dmg` and the `.app.tar.gz`.
+  `cargo test --release` compiles most of the dependencies the release build then reuses. The
+  installers come from cargo-packager 0.11.8 (`xtask installers`), installed with
+  `cargo install --locked` and kept by the job's cache. Every archive and installer is
+  unpacked again and checked before upload ("The release tool"). Each job uploads only its
+  archives and installers, kept 7 days.
 - **release** (Linux, 20 min, `contents: write`, one at a time): plans again,
   since another run may have published meanwhile, and stops on a draft of the version. It
-  writes the notes before anything else. To publish it downloads every archive,
-  requires exactly the four (`xtask check-assets`), writes `SHA256SUMS`, creates the annotated
+  writes the notes before anything else. To publish it downloads every archive and installer,
+  requires exactly the release's assets (`xtask check-assets`), creates the annotated
   tag `git tag -a vX.Y.Z -m "steward X.Y.Z"` at the built commit as `github-actions[bot]`,
   pushes it, and creates the latest release with `gh release create --verify-tag --latest`.
 
@@ -90,9 +94,25 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | `notes` | Prints the version's release notes ("Release notes" above). |
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `check-assets --dir <dir>` | Requires exactly the version's four archives in `<dir>`. |
+| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and the `Package` field for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `check-assets --dir <dir>` | Requires exactly the version's assets in `<dir>`: the four CLI archives and the six installers. |
+| `icons --dir <dir>` | Packs the icon PNGs into `steward.ico` and `steward.icns` (`crates/steward-gui/icons/README.md`). |
 
 ## What a release holds
+
+Installers, each holding the window (`steward-gui`, the main program) and the CLI (`steward`)
+beside it, made by cargo-packager:
+
+| Asset | What it is |
+|---|---|
+| `steward_X.Y.Z_x64-setup.exe` | Windows x64 NSIS setup; installs for the current user, without administrator rights |
+| `steward_X.Y.Z_x64_en-US.msi` | Windows x64 MSI |
+| `steward_X.Y.Z_amd64.deb` | Debian and Ubuntu x86_64: both programs in `/usr/bin`, a desktop entry and the icon; needs glibc 2.39, libxcb and libxkbcommon |
+| `steward_X.Y.Z_amd64.AppImage` | Linux x86_64, one file that runs without installing; it carries libxkbcommon and the X libraries it needs |
+| `steward_X.Y.Z_aarch64.dmg` | macOS on Apple silicon: `steward.app` to drag to Applications |
+| `steward_X.Y.Z_aarch64.app.tar.gz` | the same `steward.app`, archived |
+
+The CLI archives, for the command line alone:
 
 | Asset | Contents |
 |---|---|
@@ -100,25 +120,45 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | `steward-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `steward`, `steward-gui` |
 | `steward-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | `steward` (the window would need arm64 builds of GPUI's libraries, ADR-023) |
 | `steward-X.Y.Z-aarch64-apple-darwin.tar.gz` | `steward` and `steward.app`, which holds `steward-gui`; GPUI shows notifications on macOS only from an app bundle (ADR-023) |
-| `SHA256SUMS` | the SHA-256 of each archive |
 
 Each archive has one folder, `steward-X.Y.Z-<target>/`, with the binaries, `README.md` and
-`CHANGELOG.md`. `steward.app` is minimal: `Contents/Info.plist` (identifier `steward.gui`, the
-window's id, macOS 11 or later) and `Contents/MacOS/steward-gui`, signed ad hoc. No installers,
-and no Intel Mac build.
+`CHANGELOG.md`. The archive's `steward.app` is minimal: `Contents/Info.plist` (identifier
+`steward.gui`, the window's id, macOS 11 or later) and `Contents/MacOS/steward-gui`, signed ad
+hoc. The installers' `steward.app` has the same identifier and minimum, both programs, and the
+icon. No Intel Mac build. There is no `SHA256SUMS` since 2026-12-18: GitHub shows the SHA-256
+of every asset on the release page and in its API.
+
+Every package carries the app icon (`crates/steward-gui/icons`): `steward-gui.exe` embeds it, the
+setup and the MSI use it, the `.deb` and the AppImage install it as a hicolor icon, and the app
+holds it as `steward.icns`.
+
+### Tools downloaded during the build
+
+cargo-packager downloads its packaging tools on first use, into the runner's cache folder, as
+Tauri's builds do:
+
+- NSIS 3.09 with its ApplicationID plugin and nsis_tauri_utils 0.2.1, and WiX Toolset 3.11.2,
+  from fixed releases, checked against SHA-1 or SHA-256 sums written in cargo-packager 0.11.8;
+- create-dmg at a fixed commit;
+- linuxdeploy, AppRun and linuxdeploy's AppImage plugin. cargo-packager takes the plugin from
+  a moving `continuous` release and saves AppRun without read and execute permission for
+  others, which the plugin refuses. So the Linux job puts fixed releases there first (the
+  plugin's `1-alpha-20250213-1`), checked against SHA-256 sums in the workflow, with mode
+  755, and cargo-packager uses them.
 
 The Linux archives are built on Ubuntu 24.04, so they need glibc 2.39 or newer. Built on
 Ubuntu 26.04, `steward` needed glibc 2.39 but `steward-gui` needed 2.43.
 
 ## Getting a release
 
-The repository is public (ADR-027): the archives download from its Releases page without a
+The repository is public (ADR-027): the assets download from its Releases page without a
 sign-in, or with `gh`:
 
 ```sh
-gh release download vX.Y.Z --repo gabaeba/steward --pattern '*x86_64-pc-windows-msvc.zip' --pattern SHA256SUMS
-sha256sum --ignore-missing -c SHA256SUMS
+gh release download vX.Y.Z --repo gabaeba/steward --pattern '*_x64-setup.exe'
 ```
+
+The release page shows each asset's SHA-256 to compare with `Get-FileHash` or `sha256sum`.
 
 The binaries are not signed by a publisher. A file downloaded with a browser carries a mark
 that makes Windows SmartScreen or macOS Gatekeeper ask before the first start. `gh release
@@ -177,9 +217,11 @@ Everything but the hosted run can be rehearsed locally:
 - `cargo run -p xtask --locked -- plan --repo gabaeba/steward --branch main`: only reads GitHub
   and the remote's tags.
 - `cargo run -p xtask --locked -- notes` after a bump, in a throwaway clone.
-- Each build job's commands with `--target` and `xtask package --out dist` on Windows and in
-  WSL (also `--target aarch64-unknown-linux-gnu` there); then `xtask check-assets --dir` on a
-  folder with those archives and a stand-in for the macOS one.
+- Each build job's commands with `--target`, `xtask package --out dist` and `xtask installers
+  --out dist` on Windows and in WSL (also `package --target aarch64-unknown-linux-gnu` there,
+  and the "Pin the AppImage tools" step first); then `xtask check-assets --dir` on a folder
+  with those assets and stand-ins for the macOS ones. The macOS packages are checked only on
+  the macOS runner.
 - The tag step in a throwaway clone, never pushed.
 - `actionlint .github/workflows/release.yml`.
 

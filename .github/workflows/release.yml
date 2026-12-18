@@ -88,6 +88,9 @@ jobs:
           # bundled SQLite compiles against the host's x86_64 headers.
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross
           rustup target add aarch64-unknown-linux-gnu
+      - name: Install cargo-packager
+        # Builds the installers. Kept in ~/.cargo/bin by rust-cache, so later runs skip the build.
+        run: cargo install cargo-packager --version 0.11.8 --locked
       - name: Install Apple's Metal toolchain (steward-gui)
         # GPUI compiles its shaders with `metal`, which Xcode 26 ships apart. GitHub's image usually has it.
         if: runner.os == 'macOS'
@@ -113,19 +116,48 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check
+      - name: Pin the AppImage tools
+        if: runner.os == 'Linux'
+        # cargo-packager downloads these when they are missing: the plugin from a moving
+        # "continuous" release, and AppRun without read and execute for others, which the
+        # plugin's appimagetool refuses. Fixed releases instead, checked, with mode 755.
+        run: |
+          mkdir -p ~/.cache/.cargo-packager/AppImage
+          cd ~/.cache/.cargo-packager/AppImage
+          base=https://github.com
+          curl -fsSLo AppRun-x86_64 "$base/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64"
+          curl -fsSLo linuxdeploy-x86_64.AppImage "$base/tauri-apps/binary-releases/releases/download/linuxdeploy/linuxdeploy-x86_64.AppImage"
+          curl -fsSLo linuxdeploy-plugin-appimage.AppImage "$base/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/1-alpha-20250213-1/linuxdeploy-plugin-appimage-x86_64.AppImage"
+          sha256sum -c - <<'SUMS'
+          f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
+          e762bea85c8eb0d4b3508d46e5c1f037f717d0f9303ae3b4aafc8b04991fa1ef  linuxdeploy-x86_64.AppImage
+          992d502a248e14ab185448ddf6f6e7d25558cb84d4623c354c3af350c25fccb3  linuxdeploy-plugin-appimage.AppImage
+          SUMS
+          chmod 755 AppRun-x86_64 linuxdeploy-x86_64.AppImage linuxdeploy-plugin-appimage.AppImage
       - name: Package
+        env:
+          # AppImages run by extracting themselves; hosted runners cannot mount them.
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        # Each archive and installer is unpacked again and checked before upload: its files, the
+        # CLI's --version, and on macOS the app's signature.
         run: |
           cargo run -p xtask --locked -- package --target "$TARGET" --out dist
+          cargo run -p xtask --locked -- installers --target "$TARGET" --out dist
           if [ "$RUNNER_OS" = Linux ]; then
             cargo run -p xtask --locked -- package --target aarch64-unknown-linux-gnu --out dist
           fi
-      - name: Upload the archives
+      - name: Upload the archives and installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: steward-${{ matrix.target }}-${{ github.sha }}
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
+            dist/*.msi
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.dmg
           if-no-files-found: error
           retention-days: 7
           # A rerun of every job uploads under the same name again.
@@ -162,19 +194,17 @@ jobs:
         # The version's CHANGELOG.md section as plain text, before anything is tagged or published
         # (the plan already checked that it exists).
         run: cargo run -p xtask --locked -- notes > notes.md
-      - name: Download the archives
+      - name: Download the archives and installers
         if: steps.plan.outputs.action == 'publish'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: steward-*-${{ github.sha }}
           merge-multiple: true
           path: release
-      - name: Check the archives and write SHA256SUMS
+      - name: Check the assets
         if: steps.plan.outputs.action == 'publish'
-        run: |
-          cargo run -p xtask --locked -- check-assets --dir release
-          (cd release && sha256sum -- * > SHA256SUMS)
-          cat release/SHA256SUMS
+        # Exactly the version's archives and installers. GitHub shows each asset's SHA-256.
+        run: cargo run -p xtask --locked -- check-assets --dir release
       - name: Tag the built commit
         # A retry after a failed release creation finds the tag already at this commit.
         if: steps.plan.outputs.action == 'publish' && steps.plan.outputs.tagged != 'true'

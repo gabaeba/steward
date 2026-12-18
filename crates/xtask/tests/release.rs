@@ -9,9 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
     Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, current_version, icns, ico, info_plist, list_files, next_version,
-    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_notes,
-    release_plan, remote_tag, set_version, stage, target, utc_day,
+    bump_version, check_assets, current_version, icns, ico, info_plist, list_files, missing_files,
+    next_version, packager_config, parse_releases, parse_version, plan_notes, png_size,
+    release_changelog, release_notes, release_plan, remote_tag, set_version, stage, target,
+    utc_day,
 };
 
 /// A fresh directory, removed when dropped.
@@ -478,15 +479,30 @@ fn the_changelog_day_is_the_utc_day() {
 }
 
 #[test]
-fn four_archives_one_per_target() {
-    assert_eq!(
-        asset_names("1.2.3"),
-        [
-            "steward-1.2.3-x86_64-pc-windows-msvc.zip",
-            "steward-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
-            "steward-1.2.3-aarch64-unknown-linux-gnu.tar.gz",
-            "steward-1.2.3-aarch64-apple-darwin.tar.gz",
-        ]
+fn a_release_holds_the_cli_archives_and_the_installers() {
+    let mut names = asset_names("1.2.3");
+    names.sort();
+    let mut expected = [
+        // The CLI archives, one per target.
+        "steward-1.2.3-x86_64-pc-windows-msvc.zip",
+        "steward-1.2.3-x86_64-unknown-linux-gnu.tar.gz",
+        "steward-1.2.3-aarch64-unknown-linux-gnu.tar.gz",
+        "steward-1.2.3-aarch64-apple-darwin.tar.gz",
+        // The installers: Windows x64, Linux x86_64, macOS arm64; none for Linux arm64.
+        "steward_1.2.3_x64-setup.exe",
+        "steward_1.2.3_x64_en-US.msi",
+        "steward_1.2.3_amd64.deb",
+        "steward_1.2.3_amd64.AppImage",
+        "steward_1.2.3_aarch64.dmg",
+        "steward_1.2.3_aarch64.app.tar.gz",
+    ];
+    expected.sort();
+    assert_eq!(names, expected);
+    assert!(
+        target("aarch64-unknown-linux-gnu")
+            .unwrap()
+            .installers
+            .is_empty()
     );
     let message = target("x86_64-apple-darwin").err().unwrap();
     assert!(message.contains("Unknown target"), "{message}");
@@ -498,11 +514,119 @@ fn four_archives_one_per_target() {
     assert!(check_assets(&all, "1.2.3").is_ok());
     let message = check_assets(&all[1..], "1.2.3").unwrap_err();
     assert!(message.contains("x86_64-pc-windows-msvc.zip"), "{message}");
-    let mut extra = all.clone();
-    extra.push("steward-1.2.3-x86_64-apple-darwin.tar.gz".to_string());
-    let message = check_assets(&extra, "1.2.3").unwrap_err();
-    assert!(message.contains("x86_64-apple-darwin"), "{message}");
+    let without_msi: Vec<String> = all
+        .iter()
+        .filter(|n| !n.ends_with(".msi"))
+        .cloned()
+        .collect();
+    let message = check_assets(&without_msi, "1.2.3").unwrap_err();
+    assert!(message.contains("steward_1.2.3_x64_en-US.msi"), "{message}");
+    for stray in ["steward-1.2.3-x86_64-apple-darwin.tar.gz", "SHA256SUMS"] {
+        let mut extra = all.clone();
+        extra.push(stray.to_string());
+        let message = check_assets(&extra, "1.2.3").unwrap_err();
+        assert!(message.contains(stray), "{message}");
+    }
     assert!(check_assets(&asset_names("1.2.4"), "1.2.3").is_err());
+}
+
+#[test]
+fn each_installer_must_hold_the_window_and_the_cli() {
+    let windows = target("x86_64-pc-windows-msvc").unwrap();
+    let linux = target("x86_64-unknown-linux-gnu").unwrap();
+    let mac = target("aarch64-apple-darwin").unwrap();
+    let formats = |t: &xtask::Target| t.installers.iter().map(|i| i.format).collect::<Vec<_>>();
+    assert_eq!(formats(windows), ["nsis", "wix"]);
+    assert_eq!(formats(linux), ["deb", "appimage"]);
+    assert_eq!(formats(mac), ["dmg", "app"]);
+    let files = |list: &[&str]| list.iter().map(|f| f.to_string()).collect::<Vec<_>>();
+    // Unpacked NSIS: both programs at the top, beside NSIS's own files.
+    let nsis = &windows.installers[0];
+    assert!(
+        missing_files(
+            nsis,
+            &files(&["steward-gui.exe", "steward.exe", "uninstall.exe"])
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        missing_files(nsis, &files(&["steward-gui.exe", "my-steward.exe"])),
+        ["/steward.exe"]
+    );
+    // The .deb: both programs in /usr/bin, a desktop entry and the icon.
+    let deb = &linux.installers[0];
+    let unpacked = [
+        "usr/bin/steward",
+        "usr/bin/steward-gui",
+        "usr/share/applications/steward-gui.desktop",
+        "usr/share/icons/hicolor/256x256/apps/steward-gui.png",
+    ];
+    assert!(missing_files(deb, &files(&unpacked)).is_empty());
+    assert_eq!(
+        missing_files(deb, &files(&unpacked[1..])),
+        ["usr/bin/steward"]
+    );
+    assert_eq!(
+        missing_files(deb, &files(&unpacked[..2])),
+        [unpacked[2], unpacked[3]]
+    );
+    // The macOS app: both programs, its Info.plist, its icon and its ad-hoc signature.
+    for installer in mac.installers {
+        let app = installer.required;
+        assert!(app.contains(&"steward.app/Contents/MacOS/steward"));
+        assert!(app.contains(&"steward.app/Contents/MacOS/steward-gui"));
+        assert!(app.contains(&"steward.app/Contents/_CodeSignature/CodeResources"));
+    }
+    // The first required path is the CLI, which the check runs.
+    for t in [windows, linux, mac] {
+        for installer in t.installers {
+            assert!(
+                installer.required[0].ends_with("/steward")
+                    || installer.required[0].ends_with("/steward.exe"),
+                "{installer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
+    let mac = target("aarch64-apple-darwin").unwrap();
+    let config = packager_config(
+        mac,
+        "1.2.3",
+        Path::new("C:\\b\\release"),
+        Path::new("/o\"x"),
+        Path::new("/i"),
+    );
+    for expected in [
+        r#""productName": "steward""#,
+        r#""version": "1.2.3""#,
+        r#""identifier": "steward.gui""#,
+        r#""targetTriple": "aarch64-apple-darwin""#,
+        r#""binariesDir": "C:\\b\\release""#,
+        r#""outDir": "/o\"x""#,
+        r#""formats": ["dmg", "app"]"#,
+        r#"[{ "path": "steward-gui", "main": true }, { "path": "steward" }]"#,
+        r#""packageName": "steward""#,
+        // What steward-gui links to, glibc from the Ubuntu 24.04 build.
+        r#""depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]"#,
+        r#""signingIdentity": "-""#,
+        r#""minimumSystemVersion": "11.0""#,
+    ] {
+        assert!(config.contains(expected), "{expected} in {config}");
+    }
+    let icons = Path::new("/i");
+    for icon in [
+        icons.join("steward.ico"),
+        icons.join("steward.icns"),
+        icons.join("png").join("steward-256.png"),
+    ] {
+        let quoted = format!("\"{}\"", icon.to_string_lossy().replace('\\', "\\\\"));
+        assert!(config.contains(&quoted), "{quoted} in {config}");
+    }
+    // The identifier is the window's, which notifications use.
+    assert!(config.contains(&format!("\"{}\"", steward_app::APP_ID)));
 }
 
 #[test]
@@ -614,6 +738,9 @@ fn png(side: u32, fill: u8) -> Vec<u8> {
 fn the_windows_icon_holds_each_png_smallest_first() {
     assert_eq!(png_size(&png(48, 0)).unwrap(), (48, 48));
     assert!(png_size(b"GIF89a").is_err());
+    let mut jpeg_named_png = png(48, 0);
+    jpeg_named_png[1] = b'J';
+    assert!(png_size(&jpeg_named_png).is_err());
     let (small, large) = (png(16, 1), png(256, 2));
     let file = ico(&[large.clone(), small.clone()]).unwrap();
     // ICONDIR: reserved 0, type 1 (icon), 2 images.

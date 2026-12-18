@@ -8,7 +8,9 @@
 //!                                  Decide what a push publishes (uses gh and git).
 //!   package --target <triple> --out <dir>
 //!                                  Archive the release binaries and check the archive.
-//!   check-assets --dir <dir>       Require exactly the version's four archives in <dir>.
+//!   installers --target <triple> --out <dir>
+//!                                  Make the target's installers with cargo-packager and check each.
+//!   check-assets --dir <dir>       Require exactly the version's assets in <dir>.
 //!   icons --dir <dir>              Pack <dir>/png into steward.ico and <dir>/png/macos into
 //!                                  steward.icns.
 
@@ -18,8 +20,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::{
-    Facts, Plan, Result, archive_files, archive_name, bump_version, check_assets, current_version,
-    icns, ico, list_files, package_name, parse_releases, plan_notes, png_size, release_notes,
+    Facts, Installer, Plan, Result, Target, archive_files, archive_name, bump_version,
+    check_assets, current_version, icns, ico, installer_name, list_files, missing_files,
+    package_name, packager_config, parse_releases, plan_notes, png_size, release_notes,
     release_plan, remote_tag, stage, target, utc_day,
 };
 
@@ -96,12 +99,17 @@ fn output(program: &Path, args: &[&str], dir: &Path) -> Result<String> {
         .output()
         .map_err(|error| format!("Cannot run {}: {error}", program.display()))?;
     if !result.status.success() {
+        // Some tools (cargo-packager among them) report errors on standard output.
+        let said = [&result.stdout, &result.stderr]
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .join("\n");
+        let lines: Vec<&str> = said.trim().lines().collect();
         return Err(format!(
-            "{} {} failed ({}): {}",
+            "{} {} failed ({}):\n{}",
             program.display(),
             args.join(" "),
             result.status,
-            String::from_utf8_lossy(&result.stderr).trim()
+            lines[lines.len().saturating_sub(60)..].join("\n")
         ));
     }
     Ok(String::from_utf8_lossy(&result.stdout).into_owned())
@@ -140,6 +148,13 @@ fn run(args: &[String]) -> Result<()> {
             let out = PathBuf::from(required(out, "out")?);
             package(&root, &required(triple, "target")?, &out)?;
         }
+        "installers" => {
+            let [triple, out] = options(rest, &["target", "out"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            let out = PathBuf::from(required(out, "out")?);
+            installers(&root, &required(triple, "target")?, &out)?;
+        }
         "icons" => {
             let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
             let dir = PathBuf::from(required(dir, "dir")?);
@@ -173,7 +188,7 @@ fn run(args: &[String]) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             check_assets(&names, &version)?;
-            println!("{} holds the four archives of {version}.", dir.display());
+            println!("{} holds every asset of {version}.", dir.display());
         }
         _ => return Err(USAGE.to_string()),
     }
@@ -196,7 +211,7 @@ fn pngs(dir: &Path) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir | icons --dir dir";
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | check-assets --dir dir | icons --dir dir";
 
 fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     let valid = |part: &str| {
@@ -274,6 +289,198 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
                 ""
             }
         ),
+    }
+    Ok(())
+}
+
+/// A fresh, empty folder.
+fn fresh(dir: &Path) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
+    }
+    fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))
+}
+
+/// Makes the installers of `triple` with cargo-packager from the release build, names them as
+/// published in `out`, and checks each one.
+fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
+    let target = target(triple)?;
+    if target.installers.is_empty() {
+        return Err(format!("{triple} has no installers."));
+    }
+    let version = version(root)?;
+    let out = &std::path::absolute(out).map_err(|error| format!("{}: {error}", out.display()))?;
+    let work = out.join(format!("packager-{triple}"));
+    fresh(&work)?;
+    let made = work.join("out");
+    let config = work.join("packager.json");
+    let binaries = root.join("target").join(triple).join("release");
+    let icons = root.join("crates").join("steward-gui").join("icons");
+    fs::write(
+        &config,
+        packager_config(target, &version, &binaries, &made, &icons),
+    )
+    .map_err(|error| format!("{}: {error}", config.display()))?;
+    let formats: Vec<&str> = target.installers.iter().map(|i| i.format).collect();
+    output(
+        Path::new("cargo"),
+        &[
+            "packager",
+            "--config",
+            &config.to_string_lossy(),
+            "--formats",
+            &formats.join(","),
+        ],
+        root,
+    )?;
+    let made_names: Vec<String> = fs::read_dir(&made)
+        .map_err(|error| format!("Cannot list {}: {error}", made.display()))?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    for installer in target.installers {
+        let found: Vec<&String> = made_names
+            .iter()
+            .filter(|name| name.ends_with(installer.output))
+            .collect();
+        let [made_name] = found[..] else {
+            return Err(format!(
+                "cargo-packager made {found:?} for {}, expected one *{}.",
+                installer.format, installer.output
+            ));
+        };
+        let asset = out.join(installer_name(&version, installer));
+        if asset.exists() {
+            fs::remove_file(&asset).map_err(|error| format!("{}: {error}", asset.display()))?;
+        }
+        if installer.format == "app" {
+            output(
+                &tar(),
+                &[
+                    "-czf",
+                    &asset.to_string_lossy(),
+                    "-C",
+                    &made.to_string_lossy(),
+                    made_name,
+                ],
+                out,
+            )?;
+        } else {
+            fs::rename(made.join(made_name), &asset)
+                .map_err(|error| format!("{}: {error}", asset.display()))?;
+        }
+        check_installer(target, installer, &asset, &work, &version)?;
+        println!("{}", asset.display());
+    }
+    fs::remove_dir_all(&work).map_err(|error| format!("{}: {error}", work.display()))
+}
+
+/// Unpacks an installer without installing it, requires its files, runs its CLI when it is
+/// built for this machine, and on macOS verifies the app's signature.
+fn check_installer(
+    target: &Target,
+    installer: &Installer,
+    asset: &Path,
+    work: &Path,
+    version: &str,
+) -> Result<()> {
+    let dir = work.join(format!("check-{}", installer.format));
+    fresh(&dir)?;
+    let (file, into) = (asset.to_string_lossy(), dir.to_string_lossy());
+    let mut mounted = false;
+    match installer.format {
+        "nsis" => {
+            output(
+                Path::new("7z"),
+                &["x", "-y", &format!("-o{into}"), &file],
+                work,
+            )?;
+        }
+        "wix" => {
+            // An administrative installation only unpacks the files, into TARGETDIR.
+            output(
+                Path::new("msiexec"),
+                &["/a", &file, "/qn", &format!("TARGETDIR={into}")],
+                work,
+            )?;
+        }
+        "deb" => {
+            output(Path::new("dpkg-deb"), &["-x", &file, &into], work)?;
+            let package = output(Path::new("dpkg-deb"), &["-f", &file, "Package"], work)?;
+            if package.trim() != "steward" {
+                return Err(format!("{file} is package {package:?}, not steward."));
+            }
+        }
+        "appimage" => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(asset, fs::Permissions::from_mode(0o755))
+                    .map_err(|error| format!("{file}: {error}"))?;
+            }
+            output(asset, &["--appimage-extract"], &dir)?;
+        }
+        "dmg" => {
+            output(
+                Path::new("hdiutil"),
+                &[
+                    "attach",
+                    "-nobrowse",
+                    "-readonly",
+                    "-noautoopen",
+                    "-mountpoint",
+                    &into,
+                    &file,
+                ],
+                work,
+            )?;
+            mounted = true;
+        }
+        "app" => {
+            output(&tar(), &["-xzf", &file, "-C", &into], work)?;
+        }
+        other => return Err(format!("No check for {other}.")),
+    }
+    let checked = check_unpacked(target, installer, &dir, version);
+    if mounted {
+        output(Path::new("hdiutil"), &["detach", &into], work)?;
+    }
+    checked
+}
+
+fn check_unpacked(target: &Target, installer: &Installer, dir: &Path, version: &str) -> Result<()> {
+    let files = list_files(dir)?;
+    let missing = missing_files(installer, &files);
+    if !missing.is_empty() {
+        return Err(format!(
+            "The {} installer lacks {missing:?}; it holds {files:?}.",
+            installer.format
+        ));
+    }
+    let path_of = |end: &str| {
+        files
+            .iter()
+            .find(|file| format!("/{file}").ends_with(end))
+            .map(|file| dir.join(file))
+    };
+    if target.triple == xtask::HOST
+        && let Some(cli) = path_of(installer.required[0])
+    {
+        let printed = output(&cli, &["--version"], dir)?;
+        if !printed.contains(version) {
+            return Err(format!("{} --version printed {printed:?}.", cli.display()));
+        }
+        println!("{}: {}", installer.format, printed.trim());
+    }
+    if target.app
+        && let Some(plist) = path_of("steward.app/Contents/Info.plist")
+        && let Some(app) = plist.parent().and_then(Path::parent)
+    {
+        output(
+            Path::new("codesign"),
+            &["--verify", "--strict", &app.to_string_lossy()],
+            dir,
+        )?;
     }
     Ok(())
 }

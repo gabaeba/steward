@@ -93,17 +93,27 @@ holds only while the finding's items stay the same; a new item (another
 duplicate install, another missing PATH entry, a changed version) shows the
 finding again. `health --unexpect <finding-id>` removes the mark.
 
-### Release archives
+### Install
 
-Releases, once published, carry an archive per platform: Windows x86_64 (`.zip`), Linux
-x86_64 and aarch64 (CLI only) and macOS on Apple silicon (`steward` and `steward.app` for the
-window), each `.tar.gz` for the last three, plus `SHA256SUMS`. Download them from the
-repository's Releases page, or with
-`gh release download vX.Y.Z --repo gabaeba/steward --pattern '*-x86_64-pc-windows-msvc.zip'`.
-The binaries are not signed by a publisher (the macOS app only ad hoc), so Windows SmartScreen
-and macOS Gatekeeper ask before the first start of a file a browser downloaded; see
-[docs/RELEASING.md](docs/RELEASING.md), "Getting a release". The Linux binaries need glibc
-2.39 or newer.
+Download from the repository's Releases page, or with `gh release download vX.Y.Z --repo
+gabaeba/steward --pattern <name>`. Each installer holds the desktop window and the `steward`
+command line beside it:
+
+- Windows x64: `steward_X.Y.Z_x64-setup.exe` (installs for the current user) or
+  `steward_X.Y.Z_x64_en-US.msi`. `steward.exe` sits in the install folder, which is not added
+  to `PATH`.
+- Linux x86_64: `steward_X.Y.Z_amd64.deb` (`sudo apt install ./steward_X.Y.Z_amd64.deb` puts
+  `steward` and `steward-gui` in `/usr/bin` with a menu entry), or
+  `steward_X.Y.Z_amd64.AppImage`, which runs without installing.
+- macOS on Apple silicon: `steward_X.Y.Z_aarch64.dmg` (drag `steward.app` to Applications;
+  the command line is `steward.app/Contents/MacOS/steward`), or the same app as
+  `steward_X.Y.Z_aarch64.app.tar.gz`.
+
+For the command line alone there are archives: Windows x86_64 (`.zip`), Linux x86_64 and arm64
+(`.tar.gz`, arm64 without the window) and macOS on Apple silicon (`.tar.gz`). The Linux
+programs need glibc 2.39 or newer. Nothing is signed by a publisher (the macOS app only ad hoc),
+so Windows SmartScreen and macOS Gatekeeper ask before the first start of a file a browser
+downloaded; see [docs/RELEASING.md](docs/RELEASING.md), "Getting a release".
 
 ## Online check
 

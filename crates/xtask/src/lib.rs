@@ -535,7 +535,33 @@ pub struct Target {
     pub zip: bool,
     /// The window goes in `steward.app`, which `package` signs ad hoc.
     pub app: bool,
+    /// The installers cargo-packager makes for the target, holding the window and the CLI.
+    pub installers: &'static [Installer],
 }
+
+/// An installer cargo-packager makes.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Installer {
+    /// cargo-packager's name for the format.
+    pub format: &'static str,
+    /// How cargo-packager's output name ends; for `app` it is a folder, which `installers`
+    /// archives.
+    pub output: &'static str,
+    /// The asset name, with `{version}` for the version.
+    pub asset: &'static str,
+    /// Paths, relative to where the installer unpacks, that must exist: each found as the end of
+    /// an unpacked file's path. The first is the CLI.
+    pub required: &'static [&'static str],
+}
+
+const WINDOWS_INSTALLED: &[&str] = &["/steward.exe", "/steward-gui.exe"];
+const MAC_APP: &[&str] = &[
+    "steward.app/Contents/MacOS/steward",
+    "steward.app/Contents/MacOS/steward-gui",
+    "steward.app/Contents/Info.plist",
+    "steward.app/Contents/Resources/steward.icns",
+    "steward.app/Contents/_CodeSignature/CodeResources",
+];
 
 pub const TARGETS: [Target; 4] = [
     Target {
@@ -546,12 +572,50 @@ pub const TARGETS: [Target; 4] = [
         ],
         zip: true,
         app: false,
+        installers: &[
+            Installer {
+                format: "nsis",
+                output: "-setup.exe",
+                asset: "steward_{version}_x64-setup.exe",
+                required: WINDOWS_INSTALLED,
+            },
+            Installer {
+                format: "wix",
+                output: ".msi",
+                asset: "steward_{version}_x64_en-US.msi",
+                required: WINDOWS_INSTALLED,
+            },
+        ],
     },
     Target {
         triple: "x86_64-unknown-linux-gnu",
         binaries: &[("steward", "steward"), ("steward-gui", "steward-gui")],
         zip: false,
         app: false,
+        installers: &[
+            Installer {
+                format: "deb",
+                output: ".deb",
+                asset: "steward_{version}_amd64.deb",
+                required: &[
+                    "usr/bin/steward",
+                    "usr/bin/steward-gui",
+                    "usr/share/applications/steward-gui.desktop",
+                    "usr/share/icons/hicolor/256x256/apps/steward-gui.png",
+                ],
+            },
+            Installer {
+                format: "appimage",
+                output: ".AppImage",
+                asset: "steward_{version}_amd64.AppImage",
+                required: &[
+                    "squashfs-root/usr/bin/steward",
+                    "squashfs-root/usr/bin/steward-gui",
+                    "squashfs-root/steward-gui.desktop",
+                    "squashfs-root/AppRun",
+                ],
+            },
+        ],
     },
     // The window would need arm64 builds of GPUI's system libraries (ADR-023).
     Target {
@@ -559,6 +623,7 @@ pub const TARGETS: [Target; 4] = [
         binaries: &[("steward", "steward")],
         zip: false,
         app: false,
+        installers: &[],
     },
     Target {
         triple: "aarch64-apple-darwin",
@@ -568,6 +633,20 @@ pub const TARGETS: [Target; 4] = [
         ],
         zip: false,
         app: true,
+        installers: &[
+            Installer {
+                format: "dmg",
+                output: ".dmg",
+                asset: "steward_{version}_aarch64.dmg",
+                required: MAC_APP,
+            },
+            Installer {
+                format: "app",
+                output: ".app",
+                asset: "steward_{version}_aarch64.app.tar.gz",
+                required: MAC_APP,
+            },
+        ],
     },
 ];
 
@@ -616,15 +695,105 @@ pub fn archive_name(version: &str, target: &Target) -> String {
     format!("{}.{extension}", package_name(version, target))
 }
 
-/// Every archive a release of `version` publishes, besides SHA256SUMS.
+/// Every asset a release of `version` publishes: the CLI archives and the installers.
 pub fn asset_names(version: &str) -> Vec<String> {
     TARGETS
         .iter()
-        .map(|target| archive_name(version, target))
+        .flat_map(|target| {
+            std::iter::once(archive_name(version, target)).chain(
+                target
+                    .installers
+                    .iter()
+                    .map(|installer| installer_name(version, installer)),
+            )
+        })
         .collect()
 }
 
-/// Fails unless `names` are exactly the archives of `version`.
+/// The asset name of an installer of `version`.
+pub fn installer_name(version: &str, installer: &Installer) -> String {
+    installer.asset.replace("{version}", version)
+}
+
+/// The required paths of `installer` that none of `files`, each read with a leading `/`, ends
+/// with.
+pub fn missing_files<'a>(installer: &'a Installer, files: &[String]) -> Vec<&'a str> {
+    installer
+        .required
+        .iter()
+        .filter(|path| !files.iter().any(|file| format!("/{file}").ends_with(*path)))
+        .copied()
+        .collect()
+}
+
+/// A JSON string literal.
+fn json(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if u32::from(c) < 0x20 => out.push_str(&format!("\\u{:04x}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// cargo-packager's configuration for the installers of `target`: the window as the main
+/// binary with the CLI beside it, from `binaries` (the release folder), into `out`, with the
+/// icons in `icons` (`crates/steward-gui/icons`).
+pub fn packager_config(
+    target: &Target,
+    version: &str,
+    binaries: &Path,
+    out: &Path,
+    icons: &Path,
+) -> String {
+    let path = |p: &Path| json(&p.to_string_lossy());
+    let formats: Vec<String> = target.installers.iter().map(|i| json(i.format)).collect();
+    let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
+        .iter()
+        .map(|side| path(&icons.join("png").join(format!("steward-{side}.png"))))
+        .collect();
+    pngs.push(path(&icons.join("steward.ico")));
+    pngs.push(path(&icons.join("steward.icns")));
+    format!(
+        r#"{{
+  "name": "steward",
+  "productName": "steward",
+  "version": {version},
+  "identifier": "steward.gui",
+  "publisher": "steward",
+  "description": "Local, read-only inventory of installed software, its changes and its updates",
+  "category": "DeveloperTool",
+  "targetTriple": {triple},
+  "binariesDir": {binaries},
+  "outDir": {out},
+  "formats": [{formats}],
+  "binaries": [{{ "path": "steward-gui", "main": true }}, {{ "path": "steward" }}],
+  "icons": [{icons}],
+  "deb": {{
+    "packageName": "steward",
+    "section": "utils",
+    "depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
+  }},
+  "nsis": {{ "installerIcon": {ico} }},
+  "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-" }}
+}}
+"#,
+        version = json(version),
+        triple = json(target.triple),
+        binaries = path(binaries),
+        out = path(out),
+        formats = formats.join(", "),
+        icons = pngs.join(", "),
+        ico = path(&icons.join("steward.ico")),
+    )
+}
+
+/// Fails unless `names` are exactly the assets of `version`.
 pub fn check_assets(names: &[String], version: &str) -> Result<()> {
     let expected = asset_names(version);
     let missing: Vec<&String> = expected
@@ -687,7 +856,8 @@ pub fn archive_files(version: &str, target: &Target) -> Vec<String> {
     files
 }
 
-/// Every file under `dir`, relative to it, sorted, with `/` separators.
+/// Every file under `dir`, relative to it, sorted, with `/` separators. A link to a folder (the
+/// `Applications` link in a disk image) counts as a file and is not followed.
 pub fn list_files(dir: &Path) -> Result<Vec<String>> {
     fn walk(dir: &Path, prefix: &str, files: &mut Vec<String>) -> Result<()> {
         let entries =
@@ -695,7 +865,8 @@ pub fn list_files(dir: &Path) -> Result<Vec<String>> {
         for entry in entries {
             let entry = entry.map_err(|error| format!("Cannot list {}: {error}", dir.display()))?;
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            if entry.path().is_dir() {
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if folder {
                 walk(&entry.path(), &format!("{name}/"), files)?;
             } else {
                 files.push(name);
