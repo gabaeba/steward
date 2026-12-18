@@ -926,7 +926,8 @@ fn action(
     let running = scan
         .and_then(|s| s.state.as_deref())
         .is_some_and(|s| s.eq_ignore_ascii_case("running"));
-    if distro.is_some() && !running {
+    // A distro steward runs inside is running by then.
+    if distro.is_some() && !running && !here.is_local(environment) {
         preconditions
             .push("the distro must be running; steward never starts it for an action".into());
     }
@@ -938,14 +939,14 @@ fn action(
         Manager::Pipx => impact.push(format!(
             "pipx 1.8 reuses the application's environment and reinstalls with pip's --force-reinstall, \
              so injected packages stay installed, though their shared dependencies can change; it \
-             records {package}=={target} as what was asked for, which `pipx upgrade` drops and \
-             `pipx reinstall` keeps (from pipx 1.8's source, not yet confirmed by a real run)"
+             records {package}=={target} as what was asked for (both seen in a real run with pipx \
+             1.8.0), which `pipx upgrade` drops and `pipx reinstall` keeps (from pipx 1.8's source)"
         )),
         Manager::Uv => impact.push(format!(
             "uv records {package}=={target} as the tool's requirement, so `uv tool upgrade {package}` \
              keeps it at {target} until `uv tool install {package}` runs again (uv 0.13's help); \
-             the tool is replaced, and packages added with --with when it was installed may not \
-             be kept (not yet confirmed by a real run)"
+             the tool is replaced, and packages added with --with when it was installed are \
+             removed (both seen in a real run with uv 0.13.17)"
         )),
         _ => {}
     }
@@ -1502,6 +1503,15 @@ mod tests {
                 "the distro must be running; steward never starts it for an action"
             ]
         );
+        // A steward inside that distro runs there: no state to wait for.
+        let inside = Here {
+            selector: WSL.into(),
+            windows: false,
+        };
+        let a = actions(std::slice::from_ref(&pipx), &stopped, &p, &inside)
+            .actions
+            .remove(0);
+        assert_eq!(a.preconditions, ["black is still at 1.0.0"]);
         assert_eq!(one(pipx, &p).preconditions, ["black is still at 1.0.0"]);
 
         // Rights: what needs administrator or root rights is never executable.

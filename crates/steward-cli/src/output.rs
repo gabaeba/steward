@@ -1318,7 +1318,9 @@ pub fn print_action(a: &Action, json: bool) {
 }
 
 fn where_line(environment: &str, machine: &str) -> String {
-    let user = if environment.starts_with("wsl:") {
+    // Inside a distro steward runs as whoever started it, like on a host.
+    let inside = steward_app::actions::Here::current().is_local(environment);
+    let user = if environment.starts_with("wsl:") && !inside {
         "the distro's default user"
     } else {
         "the user steward runs as"

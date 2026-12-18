@@ -1171,6 +1171,41 @@ in Ubuntu-26.04 is uutils coreutils 0.10.0: with `--kill-after=2s 2s` around
 `sh -c 'sleep 40 & sleep 40'` it exited 124 and left no `sleep` running, so it stops the whole
 process group.
 
+### Real runs (2026-12-18)
+
+Throwaway packages only, each setup install, action and cleanup approved as that exact command.
+A database and settings outside the repository, with `policies.json` giving Level 2 to exactly
+these four packages; everything else stayed Level 1. Set up: `semver` 7.6.3 globally on the
+host's npm (Program Files, prefix `%APPDATA%\npm`) and under nvm node 22.23.4 in Ubuntu-26.04;
+`pycowsay` 0.0.0.1 through pipx 1.8.0 with `six` 1.17.0 injected; `cowsay` 6.0 through uv
+0.13.17 with `--with six==1.17.0`. A scan and an online check (222 s) from Windows, and a scan and
+a check (52 s) with a Linux build of steward inside the distro, then `steward plan` prepared
+exactly the four actions.
+
+| Action | Runner | Result | Command time |
+|---|---|---|---|
+| host npm `semver` 7.6.3 → 7.8.6 (Security update recommended) | Windows host | verified | 1.3 s |
+| Ubuntu-26.04 nvm npm `semver` 7.6.3 → 7.8.6 | `wsl.exe`, `/usr/bin/timeout` | verified | 0.5 s |
+| Ubuntu-26.04 pipx `pycowsay` 0.0.0.1 → 0.0.0.2 (Update with caution) | `wsl.exe`, `/usr/bin/timeout` | verified | 1.2 s |
+| Ubuntu-26.04 uv `cowsay` 6.0 → 6.1, by the Linux steward | local Linux, `/usr/bin/timeout` | verified | 0.4 s |
+| host npm reinstall of `semver` 7.6.3 (its own id) | Windows host | verified | 1.3 s |
+
+Each wrote approved, started and verified rows, and the scan after it showed only the expected
+version change (the host's first one also found `git`, which the first scan had missed). Each
+verified update named its reinstall's own id. The open facts, settled:
+
+- pipx 1.8.0 kept the injected `six` (still importable) and recorded `pycowsay==0.0.0.2` as the
+  application's spec, with `--force-reinstall` as its pip arguments.
+- uv 0.13.17 recorded `cowsay==6.1` as the tool's requirement and removed the `six` added with
+  `--with`; the disclosure now says so.
+- This PC's host npm, although in Program Files, installs globals into `%APPDATA%\npm` with user
+  rights.
+
+Ubuntu-26.04's `/usr/bin/timeout` is uutils coreutils 0.10.0, and it stops the whole process
+group. Afterwards the four installs were removed, which left the host's npm globals, nvm's
+globals, pipx's applications and uv's tools as they were before. Not run: a timeout, a refusal or
+a cancel on a real install, Ctrl+C during a real command, macOS.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

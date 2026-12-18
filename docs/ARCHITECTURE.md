@@ -312,7 +312,7 @@ discovery runs it; Command Prompt quoting on Windows; only a scan without an OS 
 the environment's name and the program's path),
 where to type it, the label and its first reason, the risk ("higher" for Update with caution),
 rights, preconditions, the registry contact, that package code runs, what else changes
-(pipx's injected packages, uv's recorded requirement), the manager's offline listing that
+(pipx's injected packages, which stay; uv's recorded requirement, and its `--with` packages, which it removes), the manager's offline listing that
 verifies it, the rollback (a reinstall of the installed version when `installed_offered`, none
 for rustup), and the timeout steward uses (10 minutes for npm, pnpm, pipx, uv and pip, 30
 for rustup, apt and Chocolatey, 60 for cargo).
