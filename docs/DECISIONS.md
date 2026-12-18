@@ -910,11 +910,15 @@ the user's system; the updater (ADR-028) is the precedent for its rules.
    Unlike the settings (ADR-024), it is parsed strictly: an unknown field, rule or value makes
    steward refuse to plan or execute and name the file, because an ignored restriction fails
    open; scans, checks and labels keep working. `steward data delete` does not remove it.
-4. Policy levels: global, environment (the host or one WSL distro), manager and package. The
-   most specific rule that matches decides (package, then manager, then environment, then
-   global); among rules equally specific a block beats a level and the lower level beats the
-   higher, so the order of the file never matters. Machine and operating-system levels come with
-   multi-machine sync (Phase 6), registered repositories with Phase 4.
+4. Policy levels: global, environment (the host or one WSL distro), manager and package (a
+   package rule names its manager). A rule overrides another only when it refines it: it names
+   everything the other names, with the same values, and more. Of the rules that match an
+   action, those no other matching rule refines decide, and among them a block beats a level and
+   the lower level beats the higher, so the order of the file never matters. So a block for one
+   environment is not lifted by an allow for a manager everywhere, only by a rule naming that
+   environment too (decided on 2026-12-18, when the first wording, package before manager before
+   environment, would have let it). Machine and operating-system levels come with multi-machine
+   sync (Phase 6), registered repositories with Phase 4.
 5. Mandatory restrictions are code, and no policy can lift them:
    - never start a stopped WSL distro without that action's own yes; never touch
      `docker-desktop*` distros; never shut WSL down (ADR-007);
