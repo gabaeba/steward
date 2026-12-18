@@ -224,7 +224,9 @@ jobs:
     permissions:
       contents: read
     # The only job that sees the signing key, and only in the steps that need it. Build jobs never
-    # do. See RELEASING.md, "The updater's signing key".
+    # do. The secrets belong to this environment, which only main may use, so a workflow edited on
+    # another branch cannot read them. See RELEASING.md, "The updater's signing key".
+    environment: release
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -253,7 +255,7 @@ jobs:
           STEWARD_SIGNING_KEY_PASSWORD: ${{ secrets.STEWARD_SIGNING_KEY_PASSWORD }}
         run: |
           if [ -z "$STEWARD_SIGNING_KEY" ] || [ -z "$STEWARD_SIGNING_KEY_PASSWORD" ]; then
-            echo "::error::The repository secrets STEWARD_SIGNING_KEY and STEWARD_SIGNING_KEY_PASSWORD must both be set (docs/RELEASING.md, \"The updater's signing key\")."
+            echo "::error::The secrets STEWARD_SIGNING_KEY and STEWARD_SIGNING_KEY_PASSWORD of the environment release must both be set (docs/RELEASING.md, \"The updater's signing key\")."
             exit 1
           fi
           umask 077

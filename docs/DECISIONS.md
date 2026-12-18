@@ -873,3 +873,16 @@ Trust rules, each with a unit test:
 
 A signature proves that a file came from the release pipeline. It does not protect against
 anyone who can push to `main` or start the release workflow: they can get anything signed.
+
+Decided on 2026-12-18, before the key was made:
+
+- The two secrets live in a GitHub environment, `release`, whose deployment branches are `main`
+  only, and only the sign job names it. Plain repository secrets would be readable by a workflow
+  edited on any branch, which could copy the key out unnoticed. No required reviewer: a push to
+  `main` still gets its build signed, as before.
+- `steward update` without `--yes` and without a terminal installs nothing and exits non-zero,
+  like `steward check` and `steward data delete`; `steward update --check` is the form that only
+  reports.
+- The MSI's wait in the user's data folder before Windows Installer elevates stays an accepted
+  risk (`SECURITY.md`, "Known limitations").
+

@@ -266,7 +266,8 @@ uses it:
 
 Installing (`steward_app::update::install`) needs the user's yes: the answer
 to "Install steward X now? [y/N]" on a terminal, `steward update --yes` (which
-`--json` and a run without a terminal need), or the window's Install steward X.
+`--json` and a run without a terminal need; without it they install nothing and exit
+non-zero, as `steward check` does, decided on 2026-12-18), or the window's Install steward X.
 Nothing is written, unpacked or run before the download passed the checks
 above on its complete bytes. Downloads go to `updates/<version>/` in steward's
 data directory (mode 0700 on unix), never beside a `--db` file; the version
@@ -333,7 +334,8 @@ later one wins or fails.
 
 The release side (`RELEASING.md`, "The updater's signing key"): only the
 release workflow's `sign` job gets the password-protected secret key and its
-password, as repository secrets, each only in the step that uses it; it signs
+password, as secrets of the GitHub environment `release`, which only `main` may use, each only
+in the step that uses it; it signs
 every file with Ubuntu's `minisign` and deletes the key in a step that always
 runs. The build jobs, which compile and run third-party code, never see the
 key. A `verify` job without secrets and with read-only permission then runs
@@ -424,9 +426,9 @@ and cannot change a classification or start an action.
 - An MSI update is saved in `updates/<version>/` in the user's data directory,
   which the user can write, before Windows Installer asks for administrator
   rights. Malware already running as the same user could swap the file in
-  between. This is accepted: such malware already controls the user's account,
-  and the NSIS setup, the AppImage, the macOS app and the archives install with
-  the user's own rights anyway.
+  between. This is accepted (confirmed on 2026-12-18): such malware already
+  controls the user's account, and the NSIS setup, the AppImage, the macOS app
+  and the archives install with the user's own rights anyway.
 - A window started with `--db` or `--config` comes back after an update on the
   default database and settings: the new window starts without arguments.
 - A settings file with `steward` in `check.disabled_sources` is refused as
