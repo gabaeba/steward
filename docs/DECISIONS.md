@@ -207,6 +207,10 @@ runs on pushes to `main` and `beta` and tests only when it publishes; nothing ru
 `development`. A promotion to `beta` bumps the version; `beta` to `main` does not, since it
 releases the same version.
 
+Changed on 2026-12-18 by the owner (ADR-026): no `beta`. `development` is pushed to `main`
+(a fast-forward), which publishes the version as the latest release; the workflow runs on pushes
+to `main` only, and every push that publishes bumps the version.
+
 ## ADR-016: No release until the owner accepts a first version
 
 Decided by the owner on 2026-12-16, when asked whether to promote `development`
@@ -747,14 +751,17 @@ Status: accepted by the owner on 2026-12-17, before M8.
 
 ## ADR-026: Release pipeline
 
-Status: accepted by the owner on 2026-12-17. The owner asked that promotion and release builds
+Status: accepted by the owner on 2026-12-17; decision 1 changed by the owner on 2026-12-18. The owner asked that promotion and release builds
 come before any other work, modeled on their agent-studio repository. `RELEASING.md` describes
 the pipeline as built; this records what the owner decided.
 
-1. Branches `development`, `beta` and `main`. A plain push of `development` to `beta`
-   publishes `vX.Y.Z` as a GitHub pre-release; a plain push of `beta` to `main`, as it is,
-   makes that same release the stable one without building again. Versions are plain x.y.z
-   and never replaced: a fixed candidate gets a new patch number.
+1. Changed on 2026-12-18 by the owner: branches `development` and `main` only, no `beta` and
+   no pre-releases. A plain fast-forward push of `development` to `main` publishes `vX.Y.Z` as
+   the latest release. Versions are plain x.y.z and never replaced: a fix gets a new patch
+   number. The reason: upstream agent-studio has only `development` and `main` on GitHub, and
+   only 1 of its last 40 releases was a pre-release. Decided first, on 2026-12-17: `development`
+   to `beta`, published as a pre-release, then `beta` to `main` as it is, made stable without
+   building again. 0.1.0 went that way (`RELEASING.md`, "The first release").
 2. Assets: a `.zip` for Windows x86_64 (`steward.exe`, `steward-gui.exe`), `.tar.gz` for Linux
    x86_64 (both binaries), Linux aarch64 (CLI only) and macOS arm64 (`steward` and a minimal,
    ad-hoc signed `steward.app` holding `steward-gui`). Each holds `README.md` and
@@ -768,8 +775,8 @@ the pipeline as built; this records what the owner decided.
 6. The release job creates the annotated tag `vX.Y.Z` at the built commit, then the release.
    This replaces the manual tag of ADR-017.
 7. Hosted tests run inside each build job, only when a version is published: clippy and
-   `cargo test --release` on each OS, then the release build from the same compiled
-   dependencies; on Linux also fmt, `cargo deny` and the aarch64 cross build.
+   `cargo test --release` on each OS, then the release build from most of the same
+   compiled dependencies; on Linux also fmt, `cargo deny` and the aarch64 cross build.
 8. The release tool is `crates/xtask`, a Rust crate in the workspace run with
    `cargo run -p xtask --locked -- ...`.
 9. `rust-toolchain.toml` pins the toolchain (ADR-018).

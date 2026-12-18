@@ -262,45 +262,57 @@ fn a_release_renames_unreleased_under_a_new_empty_one() {
     assert!(message.contains("Nothing is listed"), "{message}");
 }
 
+/// A section with a summary and wrapped items in two groups.
+const WRAPPED: &str = "## [Unreleased]
+
+## [0.3.0] - 2026-12-18
+
+A summary that
+wraps.
+
+### Added
+
+- A first change that
+  wraps onto two lines.
+- A second change.
+
+### Fixed
+
+- A fix that wraps
+  over three
+  lines.
+
+## [0.2.0] - 2026-12-01
+
+### Added
+
+- Older.
+";
+
 #[test]
-fn notes_are_the_versions_section_or_every_section_since_a_stable_release() {
+fn notes_are_the_versions_section_as_plain_text() {
+    // Summary, then each group's bare title and its items, one line each; no version heading.
+    let expected = "A summary that wraps.\n\nAdded\n- A first change that wraps onto two lines.\n- A second change.\n\nFixed\n- A fix that wraps over three lines.";
+    assert_eq!(release_notes(WRAPPED, "0.3.0").unwrap(), expected);
     assert_eq!(
-        release_notes(CHANGELOG, "0.2.1", None).unwrap(),
-        "### Fixed\n\n- A fix."
+        release_notes(&WRAPPED.replace('\n', "\r\n"), "0.3.0").unwrap(),
+        expected
     );
-    assert_eq!(
-        release_notes(CHANGELOG, "0.2.1", Some("0.1.0")).unwrap(),
-        "## [0.2.1] - 2026-12-10\n\n### Fixed\n\n- A fix.\n\n## [0.2.0] - 2026-12-01\n\n### Added\n\n- Feature two."
-    );
-    // The first stable release lists every section.
-    let all = release_notes(CHANGELOG, "0.2.1", Some("0.0.0")).unwrap();
-    assert!(all.starts_with("## [0.2.1]"), "{all}");
-    assert!(
-        all.ends_with("## [0.1.0] - 2026-11-20\n\n### Added\n\n- First."),
-        "{all}"
-    );
-    assert!(!all.contains("A new thing"), "{all}");
-    // Nothing since the version itself or a later one: empty notes are refused.
-    for since in ["0.2.1", "0.3.0"] {
-        let message = release_notes(CHANGELOG, "0.2.1", Some(since)).unwrap_err();
-        assert!(message.contains("must be older"), "{message}");
-    }
-    // Sections newer than the version are not its notes.
-    assert_eq!(
-        release_notes(CHANGELOG, "0.2.0", Some("0.0.0")).unwrap(),
-        "## [0.2.0] - 2026-12-01\n\n### Added\n\n- Feature two.\n\n## [0.1.0] - 2026-11-20\n\n### Added\n\n- First."
-    );
-    let message = release_notes(CHANGELOG, "0.3.0", None).unwrap_err();
-    assert!(message.contains("no section for 0.3.0"), "{message}");
-    let empty = CHANGELOG.replace("### Fixed\n\n- A fix.\n", "");
-    let message = release_notes(&empty, "0.2.1", Some("0.1.0")).unwrap_err();
-    assert!(message.contains("empty"), "{message}");
+    assert_eq!(release_notes(WRAPPED, "0.2.0").unwrap(), "Added\n- Older.");
+    let message = release_notes(WRAPPED, "0.4.0").unwrap_err();
+    assert!(message.contains("no section for 0.4.0"), "{message}");
+    // Group headings alone are not changes.
+    let empty = WRAPPED.replace("- Older.\n", "");
+    let message = release_notes(&empty, "0.2.0").unwrap_err();
+    assert!(message.contains("lists no changes"), "{message}");
+    let stray = WRAPPED.replace("- A second change.", "A second change.");
+    let message = release_notes(&stray, "0.3.0").unwrap_err();
+    assert!(message.contains("`- ` items"), "{message}");
 }
 
-fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
+fn release(tag: &str, draft: bool) -> Release {
     Release {
         tag: tag.to_string(),
-        prerelease,
         draft,
     }
 }
@@ -324,44 +336,30 @@ fn is_none(plan: &Plan, words: &str) -> bool {
     matches!(plan, Plan::None(reason) if reason.contains(words))
 }
 
-fn beta(tagged: bool) -> Plan {
-    Plan::Publish {
-        channel: "beta",
-        since: String::new(),
-        tagged,
-    }
-}
-
-fn stable(since: &str, tagged: bool) -> Plan {
-    Plan::Publish {
-        channel: "stable",
-        since: since.to_string(),
-        tagged,
-    }
+fn publish(tagged: bool) -> Plan {
+    Plan::Publish { tagged }
 }
 
 #[test]
-fn only_main_and_beta_publish_plain_versions_and_drafts_stop_both() {
-    for branch in ["development", "feature", "Main"] {
+fn only_main_publishes_plain_versions_and_a_draft_stops_it() {
+    for branch in ["development", "beta", "feature", "Main"] {
         let p = plan(branch, "0.2.0", &[], None);
-        assert!(is_none(&p, "Only main and beta"), "{branch}: {p:?}");
+        assert!(is_none(&p, "Only main"), "{branch}: {p:?}");
     }
-    for branch in ["beta", "main"] {
-        for version in ["0.2.0-rc.1", "0.2", "v0.2.0", "02.0.0"] {
-            let p = plan(branch, version, &[], None);
-            assert!(is_none(&p, "not plain x.y.z"), "{branch} {version}: {p:?}");
-        }
+    for version in ["0.2.0-rc.1", "0.2", "v0.2.0", "02.0.0"] {
+        let p = plan("main", version, &[], None);
+        assert!(is_none(&p, "not plain x.y.z"), "{version}: {p:?}");
     }
     // A stopped `gh release create` leaves a draft: the reason says what to do.
-    let draft = [release("v0.2.0", true, true)];
-    for branch in ["beta", "main"] {
-        let p = plan(branch, "0.2.0", &draft, Some(HEAD));
+    let draft = [release("v0.2.0", true)];
+    for tag_at in [None, Some(HEAD)] {
+        let p = plan("main", "0.2.0", &draft, tag_at);
         assert!(
             is_none(
                 &p,
                 "delete the draft on GitHub, then run the workflow again"
             ),
-            "{branch}: {p:?}"
+            "{p:?}"
         );
     }
 }
@@ -369,27 +367,15 @@ fn only_main_and_beta_publish_plain_versions_and_drafts_stop_both() {
 #[test]
 fn a_tag_without_a_release_is_finished_at_this_commit_or_refused_elsewhere() {
     // A run stopped between pushing the tag and creating the release: the retry publishes.
-    assert_eq!(plan("beta", "0.2.0", &[], Some(HEAD)), beta(true));
-    assert_eq!(
-        plan("main", "0.2.0", &[], Some(HEAD)),
-        stable("0.0.0", true)
-    );
-    for branch in ["beta", "main"] {
-        let p = plan(branch, "0.2.0", &[], Some(OTHER));
-        assert!(
-            is_none(&p, "already tags another commit"),
-            "{branch}: {p:?}"
-        );
-    }
+    assert_eq!(plan("main", "0.2.0", &[], Some(HEAD)), publish(true));
+    let older = [release("v0.1.0", false)];
+    assert_eq!(plan("main", "0.2.0", &older, Some(HEAD)), publish(true));
+    let p = plan("main", "0.2.0", &older, Some(OTHER));
+    assert!(is_none(&p, "already tags another commit"), "{p:?}");
     // The workflow only makes annotated tags; a lightweight one is never published on.
-    let lightweight = [
-        (vec![], "beta"),
-        (vec![], "main"),
-        (vec![release("v0.2.0", true, false)], "main"),
-    ];
-    for (releases, branch) in lightweight {
+    for releases in [vec![], older.to_vec()] {
         let p = release_plan(&Facts {
-            branch,
+            branch: "main",
             version: "0.2.0",
             releases: &releases,
             remote_tag: Some(&RemoteTag::Lightweight),
@@ -397,97 +383,39 @@ fn a_tag_without_a_release_is_finished_at_this_commit_or_refused_elsewhere() {
         });
         assert!(
             is_none(&p, "v0.2.0 is a lightweight tag; delete it on GitHub"),
-            "{branch}: {p:?}"
+            "{p:?}"
         );
     }
 }
 
 #[test]
-fn beta_publishes_only_a_version_newer_than_every_release() {
-    assert_eq!(plan("beta", "0.1.0", &[], None), beta(false));
+fn main_publishes_only_a_version_newer_than_every_release() {
+    assert_eq!(plan("main", "0.1.0", &[], None), publish(false));
     let releases = [
-        release("v0.1.0", false, false),
-        release("v0.2.0", true, false),
-        release("v0.9.0", true, true),
-        release("nightly", true, false),
+        release("v0.1.0", false),
+        release("v0.2.0", false),
+        release("v0.9.0", true),
+        release("nightly", false),
     ];
-    assert_eq!(plan("beta", "0.2.1", &releases, None), beta(false));
-    // A newer beta is a release too; a draft is not.
-    let p = plan("beta", "0.1.5", &releases, None);
-    assert!(is_none(&p, "not newer than 0.2.0"), "{p:?}");
-    let p = plan("beta", "0.2.0", &releases, Some(HEAD));
-    assert!(is_none(&p, "already published"), "{p:?}");
-    let stable_only = [release("v0.3.0", false, false)];
-    let p = plan("beta", "0.3.0", &stable_only, Some(HEAD));
-    assert!(is_none(&p, "already published"), "{p:?}");
-    let p = plan("beta", "0.2.9", &stable_only, None);
-    assert!(is_none(&p, "not newer than 0.3.0"), "{p:?}");
-}
-
-#[test]
-fn main_promotes_the_beta_of_this_commit() {
-    // steward's first release: a beta and no stable release yet.
-    let first = [release("v0.1.0", true, false)];
-    assert_eq!(
-        plan("main", "0.1.0", &first, Some(HEAD)),
-        Plan::Promote {
-            since: "0.0.0".to_string()
-        }
-    );
-    let releases = [
-        release("v0.1.0", false, false),
-        release("v0.2.0", false, false),
-        release("v0.2.1", true, false),
-        release("v0.3.0", true, false),
-        release("v0.4.0", false, true),
-    ];
-    assert_eq!(
-        plan("main", "0.3.0", &releases, Some(HEAD)),
-        Plan::Promote {
-            since: "0.2.0".to_string()
-        }
-    );
-    let p = plan("main", "0.3.0", &releases, Some(OTHER));
-    assert!(is_none(&p, "Push beta to main as it is"), "{p:?}");
-    let p = plan("main", "0.3.0", &releases, None);
-    assert!(is_none(&p, "Push beta to main as it is"), "{p:?}");
-    // A beta older than the stable release is never made stable.
-    let behind = [
-        release("v0.2.0", true, false),
-        release("v0.3.0", false, false),
-    ];
-    let p = plan("main", "0.2.0", &behind, Some(HEAD));
-    assert!(is_none(&p, "not newer than the stable 0.3.0"), "{p:?}");
-}
-
-#[test]
-fn main_publishes_only_a_version_newer_than_every_stable_release() {
-    assert_eq!(plan("main", "0.1.0", &[], None), stable("0.0.0", false));
-    let releases = [
-        release("v0.1.0", false, false),
-        release("v0.2.0", false, false),
-        release("v0.5.0", true, false),
-        release("v0.9.0", false, true),
-    ];
-    // Betas and drafts do not count: since is the newest stable release.
-    assert_eq!(
-        plan("main", "0.3.0", &releases, None),
-        stable("0.2.0", false)
-    );
-    let p = plan("main", "0.2.0", &releases, Some(HEAD));
-    assert!(is_none(&p, "already released"), "{p:?}");
+    // A draft does not count as released.
+    assert_eq!(plan("main", "0.2.1", &releases, None), publish(false));
+    assert_eq!(plan("main", "0.3.0", &releases, None), publish(false));
+    for tag_at in [None, Some(HEAD), Some(OTHER)] {
+        let p = plan("main", "0.2.0", &releases, tag_at);
+        assert!(is_none(&p, "v0.2.0 is already released"), "{p:?}");
+    }
     let p = plan("main", "0.1.5", &releases, None);
-    assert!(is_none(&p, "not newer than the stable 0.2.0"), "{p:?}");
+    assert!(is_none(&p, "not newer than 0.2.0"), "{p:?}");
 }
 
 #[test]
 fn github_and_git_answers_are_read_exactly() {
     assert_eq!(
-        parse_releases("v0.2.0\ttrue\tfalse\nv0.1.0\tfalse\tfalse\r\n\nv0.3.0\tfalse\ttrue\n"),
+        parse_releases("v0.2.0\tfalse\nv0.1.0\tfalse\r\n\nv0.3.0\ttrue\n"),
         [
-            release("v0.2.0", true, false),
-            release("v0.1.0", false, false),
-            release("v0.3.0", false, true),
+            release("v0.2.0", false),
+            release("v0.1.0", false),
+            release("v0.3.0", true),
         ]
     );
     assert_eq!(parse_releases(""), []);
@@ -510,34 +438,19 @@ fn github_and_git_answers_are_read_exactly() {
 
 #[test]
 fn a_release_carries_notes_or_the_plan_fails() {
-    // Every section since the stable 0.1.0 for a stable release, the beta's own for a beta.
-    let promote = Plan::Promote {
-        since: "0.1.0".to_string(),
-    };
-    let notes = plan_notes(CHANGELOG, "0.2.1", &promote).unwrap().unwrap();
-    assert!(
-        notes.starts_with("## [0.2.1]") && notes.contains("## [0.2.0]"),
-        "{notes}"
+    assert_eq!(
+        plan_notes(WRAPPED, "0.3.0", &publish(false)).unwrap(),
+        Some(release_notes(WRAPPED, "0.3.0").unwrap())
     );
     assert_eq!(
-        plan_notes(CHANGELOG, "0.2.1", &stable("0.1.0", false)).unwrap(),
-        Some(notes)
-    );
-    assert_eq!(
-        plan_notes(CHANGELOG, "0.2.1", &beta(false))
-            .unwrap()
-            .as_deref(),
-        Some("### Fixed\n\n- A fix.")
-    );
-    assert_eq!(
-        plan_notes(CHANGELOG, "0.2.1", &Plan::None("x".to_string())).unwrap(),
+        plan_notes(WRAPPED, "0.4.0", &Plan::None("x".to_string())).unwrap(),
         None
     );
     // The version was not bumped, or its section is empty: no build, no tag.
-    for plan in [beta(false), stable("0.0.0", false), promote] {
-        assert!(plan_notes(CHANGELOG, "0.3.0", &plan).is_err(), "{plan:?}");
-        let empty = CHANGELOG.replace("### Fixed\n\n- A fix.\n", "");
-        assert!(plan_notes(&empty, "0.2.1", &plan).is_err(), "{plan:?}");
+    for tagged in [false, true] {
+        assert!(plan_notes(WRAPPED, "0.4.0", &publish(tagged)).is_err());
+        let empty = WRAPPED.replace("- Older.\n", "");
+        assert!(plan_notes(&empty, "0.2.0", &publish(tagged)).is_err());
     }
 }
 

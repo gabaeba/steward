@@ -3,8 +3,7 @@
 //!   version                        Print the version; fail if Cargo.toml and Cargo.lock differ.
 //!   version <x.y.z|patch|minor|major>
 //!                                  Set the version and rename Unreleased in CHANGELOG.md.
-//!   notes [--since <x.y.z>]        Print the version's CHANGELOG.md section, or every section
-//!                                  newer than <x.y.z>.
+//!   notes                          Print the version's CHANGELOG.md section as release notes.
 //!   plan --repo <owner/name> --branch <branch>
 //!                                  Decide what a push publishes (uses gh and git).
 //!   package --target <triple> --out <dir>
@@ -18,8 +17,8 @@ use std::process::{Command, ExitCode};
 
 use xtask::{
     Facts, Plan, Result, archive_files, archive_name, bump_version, check_assets, current_version,
-    list_files, package_name, parse_releases, parse_version, plan_notes, release_notes,
-    release_plan, remote_tag, stage, target, utc_day,
+    list_files, package_name, parse_releases, plan_notes, release_notes, release_plan, remote_tag,
+    stage, target, utc_day,
 };
 
 fn main() -> ExitCode {
@@ -116,17 +115,11 @@ fn run(args: &[String]) -> Result<()> {
             _ => return Err(USAGE.to_string()),
         },
         "notes" => {
-            let [since] = options(rest, &["since"])?.try_into().map_err(|_| USAGE)?;
-            if let Some(since) = &since
-                && parse_version(since).is_none()
-            {
-                return Err(format!("{since} is not x.y.z."));
+            if !rest.is_empty() {
+                return Err(USAGE.to_string());
             }
             let changelog = read(&root.join("CHANGELOG.md"))?;
-            println!(
-                "{}",
-                release_notes(&changelog, &version(&root)?, since.as_deref())?
-            );
+            println!("{}", release_notes(&changelog, &version(&root)?)?);
         }
         "plan" => {
             let [repo, branch] = options(rest, &["repo", "branch"])?
@@ -165,7 +158,7 @@ fn run(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes [--since x.y.z] | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir";
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | check-assets --dir dir";
 
 fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     let valid = |part: &str| {
@@ -189,7 +182,7 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
             "--paginate",
             &format!("repos/{repo}/releases?per_page=100"),
             "--jq",
-            ".[] | [.tag_name, .prerelease, .draft] | @tsv",
+            ".[] | [.tag_name, .draft] | @tsv",
         ],
         root,
     )?);
@@ -217,14 +210,9 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     // Missing or empty notes stop the run here, before anything is built or tagged.
     plan_notes(&read(&root.join("CHANGELOG.md"))?, &version, &plan)
         .map_err(|error| format!("{error} The release would have no notes."))?;
-    let (action, channel, since, tagged) = match &plan {
-        Plan::Publish {
-            channel,
-            since,
-            tagged,
-        } => ("publish", *channel, since.as_str(), *tagged),
-        Plan::Promote { since } => ("promote", "stable", since.as_str(), true),
-        Plan::None(_) => ("none", "", "", false),
+    let (action, tagged) = match &plan {
+        Plan::Publish { tagged } => ("publish", *tagged),
+        Plan::None(_) => ("none", false),
     };
     if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {
         let mut file = fs::OpenOptions::new()
@@ -234,17 +222,14 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
             .map_err(|error| format!("Cannot open GITHUB_OUTPUT: {error}"))?;
         write!(
             file,
-            "action={action}\nversion={version}\nchannel={channel}\nsince={since}\ntagged={tagged}\n"
+            "action={action}\nversion={version}\ntagged={tagged}\n"
         )
         .map_err(|error| format!("Cannot write GITHUB_OUTPUT: {error}"))?;
     }
     match plan {
         Plan::None(reason) => println!("::warning::{reason}"),
-        Plan::Promote { since } => {
-            println!("Make the {version} beta the stable release (notes since {since}).")
-        }
-        Plan::Publish { channel, .. } => println!(
-            "Publish {version} as a {channel} release{}.",
+        Plan::Publish { .. } => println!(
+            "Publish {version} as the latest release{}.",
             if tagged {
                 "; its tag exists already"
             } else {

@@ -2,39 +2,36 @@
 
 How steward versions are released. The owner decided the design on 2026-12-17 (ADR-026), after
 their agent-studio repository. Its first runs, on 2026-12-18, published 0.1.0 as a pre-release
-and then made it the stable release ("The first release").
+and then made it the stable release ("The first release"). The same day the owner dropped the
+`beta` branch and pre-releases: releases go from `development` to `main` only.
 
 ## Branches
 
 - `development`: all work. Pushes to it start nothing on GitHub.
-- `beta`: release candidates. `git push origin development:beta` publishes the version in
-  `Cargo.toml` as a GitHub pre-release, `vX.Y.Z`.
-- `main`: stable releases. `git push origin beta:main`, with `beta` as it is, makes that same
-  pre-release the stable release without building again.
+- `main`: releases. `git push origin development:main`, a fast-forward, publishes the version
+  in `Cargo.toml` as the latest GitHub release, `vX.Y.Z`.
 
 Every move is a plain push, never a force push. Versions are plain x.y.z and only go up. A
-published release is never replaced: a fixed candidate gets a new patch number.
+published release is never replaced: a fix gets a new patch number.
 
 ## The workflow
 
-`.github/workflows/release.yml` runs on pushes to `main` and `beta`, and by hand
-(`workflow_dispatch`), which publishes nothing on another branch. It has three jobs.
+`.github/workflows/release.yml` runs on pushes to `main`, and by hand (`workflow_dispatch`),
+which publishes nothing on another branch. It has three jobs.
 
 - **plan** (Linux, 10 min): `cargo run -p xtask --locked -- plan` reads the version, the
   repository's releases (`gh api`) and the tag `vX.Y.Z` (`git ls-remote`), and decides:
-  - **publish**: a new version, from `beta` as a pre-release, from `main` as the stable release;
-  - **promote**: `main` is at the very commit a published beta was tagged at, so that beta
-    becomes the stable release;
-  - **none**: with the reason as a warning, for example a version that is already published,
-    a version not newer than the published ones, a version that is not plain x.y.z, a tag at
-    another commit, or a lightweight tag (the workflow makes only annotated ones).
-  A tag without a release at this commit is a run that stopped after tagging: the plan
-  publishes and skips the tag step. The plan fails, before anything is built, when the release
-  would have no notes: no `CHANGELOG.md` section for the version, or an empty one. Versions
-  only go up within a channel: a beta must be newer than every release, a stable release newer
-  than every stable one. So `main` may publish a stable version below a published beta, a
-  hotfix of the current stable line, as agent-studio does. This job's token cannot see draft
-  releases; the release job's second plan stops on one.
+  - **publish**: the version is newer than every release that is not a draft, and nothing
+    else below stops it;
+  - **none**, with the reason as a warning: a branch other than `main`; a version that is not
+    plain x.y.z; a draft release of the version; a release of the version that already exists;
+    a lightweight tag `vX.Y.Z` (the workflow makes only annotated ones); an annotated tag at
+    another commit; a version not newer than the newest release.
+  An annotated tag at this commit without a release is a run that stopped after tagging: the
+  plan publishes and skips the tag step. The plan fails, before anything is built, when the
+  release would have no notes: no `CHANGELOG.md` section for the version, or one that lists no
+  change. This job's token cannot see draft releases; the release job's second plan stops on
+  one.
 - **build** (only for publish): one job per OS, each testing before building:
   - Linux (`ubuntu-24.04`, 60 min): fmt, clippy, `cargo test --release`, the release build,
     the aarch64 cross build without the window, `cargo deny check`, two archives;
@@ -44,19 +41,25 @@ published release is never replaced: a fixed candidate gets a new patch number.
     archive with `steward.app`.
   `cargo test --release` compiles most of the dependencies the release build then reuses. Each job
   uploads only its archives, kept 7 days.
-- **release** (Linux, 20 min, `contents: write`, one at a time across branches): plans again,
+- **release** (Linux, 20 min, `contents: write`, one at a time): plans again,
   since another run may have published meanwhile, and stops on a draft of the version. It
   writes the notes before anything else. To publish it downloads every archive,
   requires exactly the four (`xtask check-assets`), writes `SHA256SUMS`, creates the annotated
   tag `git tag -a vX.Y.Z -m "steward X.Y.Z"` at the built commit as `github-actions[bot]`,
-  pushes it, and creates the release with `gh release create --verify-tag`. A beta's notes are
-  its `CHANGELOG.md` section; a stable release's notes list every version since the stable
-  release before it (all of them for the first one). To promote it only edits the release:
-  stable, latest, with those notes.
+  pushes it, and creates the latest release with `gh release create --verify-tag --latest`.
 
-The release job runs only when the plan succeeded and, for publish, when every build did. A
-failed build publishes and tags nothing: fix it on `development` and push to `beta` again,
-with the same version, since none was published.
+The release job runs only when the plan said publish and every build succeeded. A failed build
+publishes and tags nothing: fix it on `development` and push to `main` again, with the same
+version, since none was published.
+
+## Release notes
+
+A release's notes are its version's `CHANGELOG.md` section as plain text, rendered as
+agent-studio renders them: the summary paragraph if the section has one (text between the
+version heading and the first group), then each group as its bare title line (`Added`,
+`Changed`, ...) followed by its items as `- item`, each item on one line with its wrapped
+lines joined by single spaces. A blank line separates the parts; there is no version heading.
+Each release carries only its own section.
 
 A release creation stopped during its uploads (a cancelled or timed-out run) leaves a draft
 release, and every later run stops on it with "delete the draft on GitHub, then run the
@@ -79,8 +82,8 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 |---|---|
 | `version` | Prints the version; fails when `Cargo.toml` and the workspace crates in `Cargo.lock` differ. |
 | `version <x.y.z\|patch\|minor\|major>` | Sets the version in `Cargo.toml` and `Cargo.lock`, and renames `Unreleased` in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD` (UTC) under a new empty `Unreleased`. The new version must be greater, and `Unreleased` must list a change. Every file is prepared before any is written; a write failing halfway shows as `Cargo.toml` and `Cargo.lock` disagreeing, and `git restore` undoes it. |
-| `notes [--since <x.y.z>]` | Prints the version's `CHANGELOG.md` section, or every section newer than `<x.y.z>`, newest first. |
-| `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version`, `channel`, `since` and `tagged` to `$GITHUB_OUTPUT` when set. |
+| `notes` | Prints the version's release notes ("Release notes" above). |
+| `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `check-assets --dir <dir>` | Requires exactly the version's four archives in `<dir>`. |
 
@@ -144,8 +147,7 @@ nothing for a public repository. The first run started while it was still privat
 become private again, GitHub bills per minute (ADR-014): Linux $0.006, Windows $0.010, macOS
 $0.062, with $12 included a month, rounding each job up to whole minutes. Estimates per
 published version at those prices: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
-($1.24), plan and release $0.01, so about $1.73. A promotion runs only plan and release, about
-$0.01. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
+($1.24), plan and release $0.01, so about $1.73. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
 WSL on the owner's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in
 `PROGRESS.md`.
 
@@ -159,18 +161,17 @@ On `development`, when the owner asks for a release and names its version (ADR-0
 3. Run the five gates, the Linux gates with the aarch64 cross build, and the macOS type-check
    for `aarch64-apple-darwin` and `x86_64-apple-darwin` (`TESTING.md`). The toolchain is the
    pinned one, so no separate MSRV check is needed.
-4. `git push origin development`, then `git push origin development:beta`. The workflow
-   publishes the pre-release. The owner installs and tests it.
-5. A fix goes to `development` with the next patch number, and back to step 3.
-6. `git push origin beta:main`. The workflow makes the pre-release the stable release.
+4. `git push origin development`, then `git push origin development:main` (a fast-forward).
+   The workflow publishes the release.
+5. A fix goes to `development` with the next patch number, and back to step 2.
 
 ## Local dry run
 
 Everything but the hosted run can be rehearsed locally:
 
-- `cargo run -p xtask --locked -- plan --repo gabaeba/steward --branch beta` (and `main`): only
-  reads GitHub and the remote's tags.
-- `cargo run -p xtask --locked -- notes --since 0.0.0` after a bump, in a throwaway clone.
+- `cargo run -p xtask --locked -- plan --repo gabaeba/steward --branch main`: only reads GitHub
+  and the remote's tags.
+- `cargo run -p xtask --locked -- notes` after a bump, in a throwaway clone.
 - Each build job's commands with `--target` and `xtask package --out dist` on Windows and in
   WSL (also `--target aarch64-unknown-linux-gnu` there); then `xtask check-assets --dir` on a
   folder with those archives and a stand-in for the macOS one.
@@ -206,3 +207,7 @@ Everything but the hosted run can be rehearsed locally:
   fast-forwarded `main` to `ea71191` and run 50205784642 (plan 16 s, release 13 s, no build)
   made `v0.1.0` the stable, latest release on 2026-12-18, with the same archives and
   `SHA256SUMS` and notes listing every version since 0.0.0.
+- On 2026-12-18, after these runs, the owner dropped `beta` and pre-releases: agent-studio
+  itself has only `development` and `main` on GitHub, and its beta support goes unused. The
+  remote `beta` branch was deleted, and the workflow now runs on `main` only (ADR-026). The
+  tag probe above still covers it: the release job tags the commit just pushed to `main`.

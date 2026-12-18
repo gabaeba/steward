@@ -249,67 +249,64 @@ pub fn bump_version(root: &Path, request: &str, day: &str) -> Result<String> {
     Ok(next)
 }
 
-/// The release notes of `version` from CHANGELOG.md: its section's text or, with `since`, every
-/// section newer than `since` up to `version`, newest first, each under its heading.
-pub fn release_notes(text: &str, version: &str, since: Option<&str>) -> Result<String> {
-    // (version, heading, body) of each released section.
-    let mut sections: Vec<(&str, &str, String)> = Vec::new();
-    for line in text.lines() {
-        if line.starts_with("## ") {
-            let named = line
-                .strip_prefix("## [")
-                .and_then(|rest| rest.split_once(']'))
-                .map(|(name, _)| name)
-                .filter(|name| parse_version(name).is_some());
-            if let Some(name) = named {
-                sections.push((name, line, String::new()));
+/// The release notes of `version`: its CHANGELOG.md section as plain text, the way
+/// agent-studio renders them. A summary paragraph if the section has one, then each group as
+/// its title line (`Added`, no `###`) followed by its items as `- item`, each on one line;
+/// a blank line between them, and no version heading.
+pub fn release_notes(text: &str, version: &str) -> Result<String> {
+    let heading = format!("## [{version}]");
+    let mut lines = text.lines();
+    if !lines.any(|line| line.starts_with(&heading)) {
+        return Err(format!("CHANGELOG.md has no section for {version}."));
+    }
+    let mut summary: Vec<&str> = Vec::new();
+    // (title, items) of each group.
+    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    for line in lines.take_while(|line| !line.starts_with("## ")) {
+        if let Some(title) = line.strip_prefix("### ") {
+            groups.push((title.trim(), Vec::new()));
+        } else if line.trim().is_empty() {
+            continue;
+        } else if let Some((_, items)) = groups.last_mut() {
+            if let Some(item) = line.strip_prefix("- ") {
+                items.push(item.trim().to_string());
+            } else if let Some(item) = items.last_mut().filter(|_| line.starts_with(' ')) {
+                // A wrapped item continues on an indented line.
+                item.push(' ');
+                item.push_str(line.trim());
             } else {
-                sections.push(("", line, String::new()));
+                return Err(format!(
+                    "CHANGELOG.md, {version}: write changes as `- ` items, not {line:?}."
+                ));
             }
-        } else if let Some((_, _, body)) = sections.last_mut() {
-            body.push_str(line);
-            body.push('\n');
+        } else {
+            summary.push(line.trim());
         }
     }
-    let body = |(_, _, body): &(&str, &str, String)| body.trim().to_string();
-    let current = sections
-        .iter()
-        .find(|(name, _, _)| *name == version)
-        .ok_or_else(|| format!("CHANGELOG.md has no section for {version}."))?;
-    if body(current).is_empty() {
-        return Err(format!("The {version} section of CHANGELOG.md is empty."));
+    let mut parts: Vec<String> = Vec::new();
+    if !summary.is_empty() {
+        parts.push(summary.join(" "));
     }
-    let Some(since) = since else {
-        return Ok(body(current));
-    };
-    if compare_versions(since, version) != Ordering::Less {
-        return Err(format!("--since {since} must be older than {version}."));
+    for (title, items) in groups.iter().filter(|(_, items)| !items.is_empty()) {
+        let items: Vec<String> = items.iter().map(|item| format!("- {item}")).collect();
+        parts.push(format!("{title}\n{}", items.join("\n")));
     }
-    let mut included: Vec<&(&str, &str, String)> = sections
-        .iter()
-        .filter(|(name, _, _)| {
-            !name.is_empty()
-                && compare_versions(name, since) == Ordering::Greater
-                && compare_versions(name, version) != Ordering::Greater
-        })
-        .collect();
-    included.sort_by(|a, b| compare_versions(b.0, a.0));
-    Ok(included
-        .iter()
-        .map(|section| format!("{}\n\n{}", section.1, body(section)))
-        .collect::<Vec<_>>()
-        .join("\n\n"))
+    if groups.iter().all(|(_, items)| items.is_empty()) {
+        return Err(format!(
+            "The {version} section of CHANGELOG.md lists no changes."
+        ));
+    }
+    Ok(parts.join("\n\n"))
 }
 
 /// A GitHub release, as `gh api repos/{repo}/releases` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Release {
     pub tag: String,
-    pub prerelease: bool,
     pub draft: bool,
 }
 
-/// Releases from lines of `tag<TAB>prerelease<TAB>draft`.
+/// Releases from lines of `tag<TAB>draft`.
 pub fn parse_releases(tsv: &str) -> Vec<Release> {
     tsv.lines()
         .filter_map(|line| {
@@ -317,7 +314,6 @@ pub fn parse_releases(tsv: &str) -> Vec<Release> {
             let tag = fields.next().filter(|tag| !tag.is_empty())?;
             Some(Release {
                 tag: tag.to_string(),
-                prerelease: fields.next() == Some("true"),
                 draft: fields.next() == Some("true"),
             })
         })
@@ -358,36 +354,19 @@ pub struct Facts<'a> {
     pub head: &'a str,
 }
 
-/// What a push to a release branch does.
+/// What a push to `main` does.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Plan {
-    /// Build and publish a new release. `channel` is `beta` (a pre-release) or `stable`;
-    /// `since` is empty for a beta; `tagged` says the tag already exists at this commit.
+    /// Build and publish the version as the latest release; `tagged` says its tag already
+    /// exists at this commit.
     Publish {
-        channel: &'static str,
-        since: String,
         tagged: bool,
-    },
-    /// Make the published beta of this version the stable release, without building.
-    Promote {
-        since: String,
     },
     None(String),
 }
 
-fn newest(releases: &[Release], keep: impl Fn(&Release) -> bool) -> Option<&str> {
-    releases
-        .iter()
-        .filter(|release| keep(release))
-        .filter_map(|release| release.tag.strip_prefix('v'))
-        .filter(|version| parse_version(version).is_some())
-        .max_by(|a, b| compare_versions(a, b))
-}
-
-/// What a push to `branch` at `version` does. `beta` publishes a new version as a pre-release;
-/// `main` publishes a new stable release or makes the beta of this very commit stable. Versions
-/// only go up: a beta must be newer than every release, a stable release newer than every
-/// stable one. `since` is the newest stable release older than `version`, or 0.0.0.
+/// What a push to `branch` at `version` does: `main` publishes a version newer than every
+/// release; everything else publishes nothing.
 pub fn release_plan(facts: &Facts) -> Plan {
     let Facts {
         branch,
@@ -397,8 +376,8 @@ pub fn release_plan(facts: &Facts) -> Plan {
         head,
     } = *facts;
     let tag = format!("v{version}");
-    if branch != "main" && branch != "beta" {
-        return Plan::None("Only main and beta publish releases.".to_string());
+    if branch != "main" {
+        return Plan::None("Only main publishes releases.".to_string());
     }
     if parse_version(version).is_none() {
         return Plan::None(format!(
@@ -412,6 +391,9 @@ pub fn release_plan(facts: &Facts) -> Plan {
             "{tag} is a draft on GitHub, as a release creation stopped during its uploads leaves behind: delete the draft on GitHub, then run the workflow again."
         ));
     }
+    if existing.is_some() {
+        return Plan::None(format!("{tag} is already released. {BUMP}"));
+    }
     let tag_commit = match remote_tag {
         Some(RemoteTag::Lightweight) => {
             return Plan::None(format!(
@@ -421,69 +403,34 @@ pub fn release_plan(facts: &Facts) -> Plan {
         Some(RemoteTag::Annotated(commit)) => Some(commit.as_str()),
         None => None,
     };
+    // A tag without a release at this commit: a run stopped between tagging and releasing.
     let tagged = tag_commit == Some(head);
-    if existing.is_none() && tag_commit.is_some() && !tagged {
+    if tag_commit.is_some() && !tagged {
         return Plan::None(format!(
             "{tag} already tags another commit; delete it on GitHub or bump the version."
         ));
     }
-    let stable = newest(releases, |release| !release.draft && !release.prerelease);
-    // Main publishes or promotes only a version newer than `stable`, so `stable` is older.
-    let since = stable.unwrap_or("0.0.0").to_string();
-    let not_newer_than_stable = stable
-        .filter(|stable| compare_versions(version, stable) != Ordering::Greater)
-        .map(|stable| format!("{version} is not newer than the stable {stable}. {BUMP}"));
-    if branch == "beta" {
-        if existing.is_some() {
-            return Plan::None(format!("{tag} is already published. {BUMP}"));
-        }
-        if let Some(newest) = newest(releases, |release| !release.draft)
-            && compare_versions(version, newest) != Ordering::Greater
-        {
-            return Plan::None(format!("{version} is not newer than {newest}. {BUMP}"));
-        }
-        return Plan::Publish {
-            channel: "beta",
-            since: String::new(),
-            tagged,
-        };
+    let newest = releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| release.tag.strip_prefix('v'))
+        .filter(|version| parse_version(version).is_some())
+        .max_by(|a, b| compare_versions(a, b));
+    if let Some(newest) = newest
+        && compare_versions(version, newest) != Ordering::Greater
+    {
+        return Plan::None(format!("{version} is not newer than {newest}. {BUMP}"));
     }
-    match existing {
-        Some(release) if release.prerelease => {
-            if let Some(reason) = not_newer_than_stable {
-                return Plan::None(reason);
-            }
-            if !tagged {
-                return Plan::None(format!(
-                    "The {version} beta was built from another commit. Push beta to main as it is, or bump the version."
-                ));
-            }
-            Plan::Promote { since }
-        }
-        Some(_) => Plan::None(format!("{tag} is already released. {BUMP}")),
-        None => match not_newer_than_stable {
-            Some(reason) => Plan::None(reason),
-            None => Plan::Publish {
-                channel: "stable",
-                since,
-                tagged,
-            },
-        },
-    }
+    Plan::Publish { tagged }
 }
 
-/// The notes the release of `plan` will carry: a beta's own section, a stable release's every
-/// section since `since`. `None` when nothing is released; an error when the notes would be
-/// missing or empty, so the plan fails before anything is built or tagged.
+/// The notes the release of `plan` will carry, `None` when nothing is released; an error when
+/// they would be missing or empty, so the plan fails before anything is built or tagged.
 pub fn plan_notes(changelog: &str, version: &str, plan: &Plan) -> Result<Option<String>> {
-    let since = match plan {
-        Plan::None(_) => return Ok(None),
-        Plan::Publish {
-            channel: "beta", ..
-        } => None,
-        Plan::Publish { since, .. } | Plan::Promote { since } => Some(since.as_str()),
-    };
-    release_notes(changelog, version, since).map(Some)
+    match plan {
+        Plan::None(_) => Ok(None),
+        Plan::Publish { .. } => release_notes(changelog, version).map(Some),
+    }
 }
 
 /// A platform steward publishes an archive for.

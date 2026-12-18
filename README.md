@@ -373,12 +373,11 @@ Machine identity is stored only as a salted hash.
 
 ## Repository notes
 
-`main` is the default branch and holds stable releases; all development
+`main` is the default branch and holds released versions; all development
 happens on `development` and targets it (branch from it, open pull requests
-against it). Release candidates go from `development` to `beta`, which
-publishes a GitHub pre-release, and stable releases from `beta` to `main`.
-The release workflow tags `vX.Y.Z` itself and runs only on pushes to `beta`
-and `main`, where it tests and builds only a version it will publish. Details in
+against it). A release is a fast-forward push of `development` to `main`. The
+release workflow tags `vX.Y.Z` itself and runs only on pushes to `main`, where
+it tests and builds only a version it will publish. Details in
 [docs/RELEASING.md](docs/RELEASING.md).
 
 The repository is public since 2026-12-17 (ADR-027). Branch protection is

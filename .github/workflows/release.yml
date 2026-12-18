@@ -1,13 +1,12 @@
 name: Release
 
-# A push to beta publishes its version as a GitHub pre-release; a push to main publishes a
-# stable release or, when its commit is already a published beta, makes that beta stable without
-# building again. Tests run inside the build jobs, only when something is published. Nothing
-# runs on development, feature branches or pull requests (Actions minutes are limited). See
+# A push to main publishes its version as the latest release when it is newer than every
+# release. Tests run inside the build jobs, only when something is published. Nothing runs on
+# development, feature branches or pull requests (Actions minutes are limited). See
 # docs/RELEASING.md.
 on:
   push:
-    branches: [main, beta]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -29,14 +28,13 @@ jobs:
   plan:
     name: Plan
     # A manual run on any other branch publishes nothing.
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta'
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       action: ${{ steps.plan.outputs.action }}
       version: ${{ steps.plan.outputs.version }}
-      channel: ${{ steps.plan.outputs.channel }}
-      since: ${{ steps.plan.outputs.since }}
+      tagged: ${{ steps.plan.outputs.tagged }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install the pinned toolchain (rust-toolchain.toml)
@@ -51,7 +49,6 @@ jobs:
   build:
     name: Build ${{ matrix.name }}
     needs: [plan]
-    # A beta made stable keeps the archives it was published with.
     if: needs.plan.outputs.action == 'publish'
     strategy:
       fail-fast: false
@@ -138,16 +135,13 @@ jobs:
   release:
     name: Release
     needs: [plan, build]
-    # A promotion runs without builds; a publication only after every build succeeded.
-    if: >-
-      ${{ !cancelled() && needs.plan.result == 'success' &&
-      (needs.plan.outputs.action == 'promote' ||
-      (needs.plan.outputs.action == 'publish' && needs.build.result == 'success')) }}
+    # Only after every build succeeded.
+    if: needs.plan.outputs.action == 'publish' && needs.build.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: write
-    # Releases change one run at a time, for main and beta alike. The release tool has no
+    # Releases change one run at a time. The release tool has no
     # third-party dependencies (crates/xtask is std-only), so nothing but its own code, git and gh
     # runs next to this job's write token. Keep it that way.
     concurrency:
@@ -164,13 +158,10 @@ jobs:
         # Another run may have published this version meanwhile. A release is never replaced.
         run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
       - name: Write the release notes
-        if: steps.plan.outputs.action == 'publish' || steps.plan.outputs.action == 'promote'
-        env:
-          SINCE: ${{ steps.plan.outputs.since }}
-        # Before anything is tagged or published (the plan already checked that they exist). A
-        # beta's notes are its own section; a stable release's list every version since the
-        # stable release before it.
-        run: cargo run -p xtask --locked -- notes ${SINCE:+--since "$SINCE"} > notes.md
+        if: steps.plan.outputs.action == 'publish'
+        # The version's CHANGELOG.md section as plain text, before anything is tagged or published
+        # (the plan already checked that it exists).
+        run: cargo run -p xtask --locked -- notes > notes.md
       - name: Download the archives
         if: steps.plan.outputs.action == 'publish'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -199,17 +190,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
-          CHANNEL: ${{ steps.plan.outputs.channel }}
         # With assets, gh publishes only after every upload finished. Stopped during the uploads,
         # it leaves a draft, which stops every retry until it is deleted (RELEASING.md).
-        run: |
-          if [ "$CHANNEL" = beta ]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
-          gh release create "v$VERSION" release/* --verify-tag --title "steward $VERSION" --notes-file notes.md "${kind[@]}"
-      - name: Make the beta the stable release
-        if: steps.plan.outputs.action == 'promote'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.plan.outputs.version }}
-        # The beta's archives stay as they are; its notes now list every version since the
-        # stable release before it.
-        run: gh release edit "v$VERSION" --prerelease=false --latest --notes-file notes.md
+        run: gh release create "v$VERSION" release/* --verify-tag --title "steward $VERSION" --notes-file notes.md --latest

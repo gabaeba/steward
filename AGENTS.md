@@ -26,8 +26,8 @@ STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-cli --release --test 
 ```
 
 All five gates must pass locally before a commit; run them without pipes
-that hide the exit status. CI runs them only when a push to `beta` or `main`
-publishes a release (see "Branches, CI and releases"): clippy and the tests in
+that hide the exit status. CI runs them only when a push to `main` publishes
+a release (see "Branches, CI and releases"): clippy and the tests in
 release mode on Linux, Windows and macOS, plus fmt, `cargo deny` and a cross
 build for `aarch64-unknown-linux-gnu` on Linux.
 If you move the checkout, run `cargo clean` once: test binaries keep the old
@@ -121,24 +121,21 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   `development` (`gh pr create --base development`, since GitHub proposes
   `main`). Clones check out `main` by default: switch to `development` before
   working.
-- Releases go `development` -> `beta` -> `main`, by plain pushes
-  (`git push origin development:beta`, then `git push origin beta:main`).
-  `beta` holds release candidates, published as GitHub pre-releases; `main`
-  holds stable releases only. Promote only when the owner asks for a release
-  and names its version (ADR-016). Follow the checklist in
+- Releases go `development` -> `main` by a plain fast-forward push,
+  `git push origin development:main`; `main` holds released versions only.
+  Push only when the owner asks for a release and names its version
+  (ADR-016). Follow the checklist in
   [docs/RELEASING.md](docs/RELEASING.md): bump with
   `cargo run -p xtask --locked -- version <x.y.z>` on `development`, run the
   gates, the Linux gates with the cross build and the macOS type-check, then
   push.
-- The workflow (`.github/workflows/release.yml`) runs only on pushes to `beta`
-  and `main`, because GitHub Actions minutes are limited, and builds and tests
+- The workflow (`.github/workflows/release.yml`) runs only on pushes to `main`,
+  because GitHub Actions minutes are limited, and builds and tests
   only when it publishes. It does not run on `development`, feature branches or
-  pull requests. It creates the tag and the release itself; never tag or
+  pull requests. It tags the commit and publishes it as the latest release itself; never tag or
   publish by hand, and never build a release from `development`.
-- A published version is never replaced: a fixed candidate gets the next patch
-  number.
-- Never commit directly to `beta` or `main`, never force-push `main`, `beta`
-  or `development`.
+- A published version is never replaced: a fix gets the next patch number.
+- Never commit directly to `main`, never force-push `main` or `development`.
 
 ## Git
 
