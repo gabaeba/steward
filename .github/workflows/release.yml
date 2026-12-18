@@ -43,6 +43,7 @@ jobs:
         run: rustup toolchain install --no-self-update
       - name: Plan the release
         id: plan
+        # This token cannot see draft releases; the release job's second plan stops on one.
         env:
           GH_TOKEN: ${{ github.token }}
         run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
@@ -130,6 +131,8 @@ jobs:
             dist/*.tar.gz
           if-no-files-found: error
           retention-days: 7
+          # A rerun of every job uploads under the same name again.
+          overwrite: true
           compression-level: 0
 
   release:
@@ -144,7 +147,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: write
-    # Releases change one run at a time, for main and beta alike.
+    # Releases change one run at a time, for main and beta alike. The release tool has no
+    # third-party dependencies (crates/xtask is std-only), so nothing but its own code, git and gh
+    # runs next to this job's write token. Keep it that way.
     concurrency:
       group: release
       cancel-in-progress: false
@@ -158,6 +163,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # Another run may have published this version meanwhile. A release is never replaced.
         run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
+      - name: Write the release notes
+        if: steps.plan.outputs.action == 'publish' || steps.plan.outputs.action == 'promote'
+        env:
+          SINCE: ${{ steps.plan.outputs.since }}
+        # Before anything is tagged or published (the plan already checked that they exist). A
+        # beta's notes are its own section; a stable release's list every version since the
+        # stable release before it.
+        run: cargo run -p xtask --locked -- notes ${SINCE:+--since "$SINCE"} > notes.md
       - name: Download the archives
         if: steps.plan.outputs.action == 'publish'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -187,11 +200,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
           CHANNEL: ${{ steps.plan.outputs.channel }}
-          SINCE: ${{ steps.plan.outputs.since }}
-        # A beta's notes are its own section; a stable release's list every version since the
-        # stable release before it. With assets, gh publishes only after every upload finished.
+        # With assets, gh publishes only after every upload finished. Stopped during the uploads,
+        # it leaves a draft, which stops every retry until it is deleted (RELEASING.md).
         run: |
-          cargo run -p xtask --locked -- notes ${SINCE:+--since "$SINCE"} > notes.md
           if [ "$CHANNEL" = beta ]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
           gh release create "v$VERSION" release/* --verify-tag --title "steward $VERSION" --notes-file notes.md "${kind[@]}"
       - name: Make the beta the stable release
@@ -199,9 +210,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.plan.outputs.version }}
-          SINCE: ${{ steps.plan.outputs.since }}
         # The beta's archives stay as they are; its notes now list every version since the
         # stable release before it.
-        run: |
-          cargo run -p xtask --locked -- notes --since "$SINCE" > notes.md
-          gh release edit "v$VERSION" --prerelease=false --latest --notes-file notes.md
+        run: gh release edit "v$VERSION" --prerelease=false --latest --notes-file notes.md

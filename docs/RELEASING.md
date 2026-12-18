@@ -26,9 +26,15 @@ published release is never replaced: a fixed candidate gets a new patch number.
   - **promote**: `main` is at the very commit a published beta was tagged at, so that beta
     becomes the stable release;
   - **none**: with the reason as a warning, for example a version that is already published,
-    a version not newer than the published ones, a draft release, or a tag at another commit.
+    a version not newer than the published ones, a version that is not plain x.y.z, a tag at
+    another commit, or a lightweight tag (the workflow makes only annotated ones).
   A tag without a release at this commit is a run that stopped after tagging: the plan
-  publishes and skips the tag step.
+  publishes and skips the tag step. The plan fails, before anything is built, when the release
+  would have no notes: no `CHANGELOG.md` section for the version, or an empty one. Versions
+  only go up within a channel: a beta must be newer than every release, a stable release newer
+  than every stable one. So `main` may publish a stable version below a published beta, a
+  hotfix of the current stable line, as agent-studio does. This job's token cannot see draft
+  releases; the release job's second plan stops on one.
 - **build** (only for publish): one job per OS, each testing before building:
   - Linux (`ubuntu-24.04`, 60 min): fmt, clippy, `cargo test --release`, the release build,
     the aarch64 cross build without the window, `cargo deny check`, two archives;
@@ -36,10 +42,11 @@ published release is never replaced: a fixed candidate gets a new patch number.
     zip;
   - macOS (`macos-latest`, 45 min): clippy, `cargo test --release`, the release build, the
     archive with `steward.app`.
-  `cargo test --release` compiles the dependencies the release build then reuses. Each job
+  `cargo test --release` compiles most of the dependencies the release build then reuses. Each job
   uploads only its archives, kept 7 days.
 - **release** (Linux, 20 min, `contents: write`, one at a time across branches): plans again,
-  since another run may have published meanwhile. To publish it downloads every archive,
+  since another run may have published meanwhile, and stops on a draft of the version. It
+  writes the notes before anything else. To publish it downloads every archive,
   requires exactly the four (`xtask check-assets`), writes `SHA256SUMS`, creates the annotated
   tag `git tag -a vX.Y.Z -m "steward X.Y.Z"` at the built commit as `github-actions[bot]`,
   pushes it, and creates the release with `gh release create --verify-tag`. A beta's notes are
@@ -51,7 +58,16 @@ The release job runs only when the plan succeeded and, for publish, when every b
 failed build publishes and tags nothing: fix it on `development` and push to `beta` again,
 with the same version, since none was published.
 
+A release creation stopped during its uploads (a cancelled or timed-out run) leaves a draft
+release, and every later run stops on it with "delete the draft on GitHub, then run the
+workflow again". Do that: the tag at the built commit stays, and the retry publishes without
+tagging again. Nothing deletes a draft by itself.
+
 Actions are pinned by commit SHA with the tag in a comment. Only the release job may write.
+The release tool has no third-party dependencies (`cargo tree -p xtask -e normal` lists only
+itself), so nothing but its own code, git and gh runs next to the release job's write token.
+Keep it that way: its tests may use other crates, as dev-dependencies, which `cargo run` does
+not compile.
 The toolchain is the one `rust-toolchain.toml` pins, installed with
 `rustup toolchain install --no-self-update`.
 
@@ -62,9 +78,9 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | Command | Does |
 |---|---|
 | `version` | Prints the version; fails when `Cargo.toml` and the workspace crates in `Cargo.lock` differ. |
-| `version <x.y.z\|patch\|minor\|major>` | Sets the version in `Cargo.toml` and `Cargo.lock`, and renames `Unreleased` in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD` (UTC) under a new empty `Unreleased`. The new version must be greater, and `Unreleased` must list a change. Every file is prepared before any is written. |
+| `version <x.y.z\|patch\|minor\|major>` | Sets the version in `Cargo.toml` and `Cargo.lock`, and renames `Unreleased` in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD` (UTC) under a new empty `Unreleased`. The new version must be greater, and `Unreleased` must list a change. Every file is prepared before any is written; a write failing halfway shows as `Cargo.toml` and `Cargo.lock` disagreeing, and `git restore` undoes it. |
 | `notes [--since <x.y.z>]` | Prints the version's `CHANGELOG.md` section, or every section newer than `<x.y.z>`, newest first. |
-| `plan --repo <owner/name> --branch <name>` | The plan above; writes `action`, `version`, `channel`, `since` and `tagged` to `$GITHUB_OUTPUT` when set. |
+| `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version`, `channel`, `since` and `tagged` to `$GITHUB_OUTPUT` when set. |
 | `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
 | `check-assets --dir <dir>` | Requires exactly the version's four archives in `<dir>`. |
 
