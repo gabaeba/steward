@@ -841,6 +841,22 @@ dev-dependencies.
   printed nothing and succeeded; it now fails.
 - The 15 xtask tests were checked by breaking each of 43 rules once in a throwaway clone
   (`mutate-release.js`, outside the repository): every break made a test fail.
+
+A review of the range then found six gaps, fixed the same day: notes built only after the tag
+was pushed, a version like `0.2.0-rc.1` accepted, third-party build code compiled in the job
+that holds the write token, a lightweight tag taken as the release's tag, a draft left by a
+stopped upload blocking every retry without saying so, and a rerun of all jobs failing on
+artifact names. After the fixes:
+
+- `cargo tree -p xtask -e normal` lists only `xtask`, and building it into an empty target
+  folder compiles only `xtask`.
+- `xtask plan` on the unbumped 0.1.0 fails for `beta` and `main` ("CHANGELOG.md has no
+  section for 0.1.0. The release would have no notes.") and still says none for
+  `development`.
+- In the throwaway clone, a lightweight `v0.1.2` at HEAD after a bump gave none for `beta` and
+  `main` ("v0.1.2 is a lightweight tag; ..."); the annotated cases behaved as before.
+- 17 xtask tests; 51 rules each broken once, every break caught. The changelog day matches
+  `steward-core`'s for 9 timestamps, leap days, a year end and 1969 among them.
 - `actionlint` 1.7.12: no errors. shellcheck is not installed, so the `run:` scripts were not
   checked by it.
 - The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
