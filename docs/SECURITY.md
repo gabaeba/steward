@@ -283,4 +283,5 @@ and cannot change a classification or start an action.
 
 ## Reporting
 
-This is a private personal project. Report issues to the repository owner.
+This is a personal project, public since 2026-12-17 (ADR-027). Report security issues to the
+repository owner, `gabaeba` on GitHub, rather than in a public issue.

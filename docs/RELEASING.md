@@ -104,7 +104,8 @@ Ubuntu 26.04, `steward` needed glibc 2.39 but `steward-gui` needed 2.43.
 
 ## Getting a release
 
-The repository is private, so downloads need a GitHub sign-in. On the owner's machines:
+The repository is public (ADR-027): the archives download from its Releases page without a
+sign-in, or with `gh`:
 
 ```sh
 gh release download vX.Y.Z --repo gabaeba/steward --pattern '*x86_64-pc-windows-msvc.zip' --pattern SHA256SUMS
@@ -125,18 +126,23 @@ unsigned. What was found:
 - Windows: Microsoft Artifact Signing costs $9.99 a month and is open to individuals only in
   the USA and Canada; certificates from a CA cost more.
 - SignPath Foundation signs Windows binaries for free, but only for a public repository with an
-  OSI license, and shows "SignPath Foundation" as the publisher. macOS stays paid either way.
-- GitHub artifact attestations need GitHub Enterprise Cloud for a private repository. Sigstore's
-  keyless signing writes the repository's identity to a public log.
+  OSI license, and shows "SignPath Foundation" as the publisher. The repository is public since
+  2026-12-17 (ADR-027) but has no license (ADR-013), so this waits for the owner's choice of
+  one. macOS stays paid either way.
+- GitHub artifact attestations and Sigstore's keyless signing are free for a public repository.
+  They prove which workflow built a file, not who published it, and the OS prompts stay; not set
+  up.
 - agent-studio pays nothing either: it is not Authenticode-signed and is ad hoc on macOS. Its
   updater downloads carry no Mark of the Web, so only the first manual install asks (its
   `docs/UPDATES.md`, "Security").
 
 ## Cost
 
-GitHub bills this private repository per minute (ADR-014): Linux $0.006, Windows $0.010, macOS
-$0.062, with $12 included a month, and rounds each job up to whole minutes. Estimates per
-published version: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
+Since 2026-12-17 the repository is public (ADR-027), and GitHub's standard hosted runners cost
+nothing for a public repository. The first run started while it was still private. Should it
+become private again, GitHub bills per minute (ADR-014): Linux $0.006, Windows $0.010, macOS
+$0.062, with $12 included a month, rounding each job up to whole minutes. Estimates per
+published version at those prices: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
 ($1.24), plan and release $0.01, so about $1.73. A promotion runs only plan and release, about
 $0.01. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
 WSL on the owner's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in

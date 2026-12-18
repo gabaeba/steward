@@ -365,7 +365,7 @@ described in [RELEASING.md](RELEASING.md).
 | # | Milestone | Status |
 |---|---|---|
 | R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | built and run locally 2026-12-17 (PROGRESS.md); the hosted run, the `beta` branch and the first promotion wait for the owner to name the first version |
-| R2 | Updater | next after R1, decided by the owner 2026-12-17; its own decisions come first (access to the private repository, a signing key of its own, when it checks) |
+| R2 | Updater | next after R1, decided by the owner 2026-12-17; its own decisions come first (a signing key of its own, when it checks; since ADR-027 the releases are public, so no token is needed to read them) |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build the owner can
 install for their tests at the end.

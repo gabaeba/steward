@@ -97,8 +97,8 @@ finding again. `health --unexpect <finding-id>` removes the mark.
 
 Releases, once published, carry an archive per platform: Windows x86_64 (`.zip`), Linux
 x86_64 and aarch64 (CLI only) and macOS on Apple silicon (`steward` and `steward.app` for the
-window), each `.tar.gz` for the last three, plus `SHA256SUMS`. The repository is private, so a
-download needs a GitHub sign-in, for example
+window), each `.tar.gz` for the last three, plus `SHA256SUMS`. Download them from the
+repository's Releases page, or with
 `gh release download vX.Y.Z --repo gabaeba/steward --pattern '*-x86_64-pc-windows-msvc.zip'`.
 The binaries are not signed by a publisher (the macOS app only ad hoc), so Windows SmartScreen
 and macOS Gatekeeper ask before the first start of a file a browser downloaded; see
@@ -378,11 +378,11 @@ happens on `development` and targets it (branch from it, open pull requests
 against it). Release candidates go from `development` to `beta`, which
 publishes a GitHub pre-release, and stable releases from `beta` to `main`.
 The release workflow tags `vX.Y.Z` itself and runs only on pushes to `beta`
-and `main`, because a private repository pays for CI minutes beyond a monthly
-allowance, macOS ones about ten times the price of Linux. Details in
+and `main`, where it tests and builds only a version it will publish. Details in
 [docs/RELEASING.md](docs/RELEASING.md).
 
-The repository is private on a GitHub Free account, so branch protection is
-not available (the API returns HTTP 403).
+The repository is public since 2026-12-17 (ADR-027). Branch protection is
+available but not set up.
 
-No license has been chosen yet.
+No license has been chosen yet: the code is visible, but no right to reuse it
+is granted.

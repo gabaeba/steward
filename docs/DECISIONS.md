@@ -157,7 +157,9 @@ GPUI fails on macOS or Linux.
 
 ## ADR-013: No license yet
 
-The owner has not chosen a license. No `LICENSE` file until they do.
+The owner has not chosen a license. No `LICENSE` file until they do. Since 2026-12-17 the
+repository is public (ADR-027); without a license, its code is visible but no right to reuse
+it is granted.
 
 ## ADR-014: CI budget
 
@@ -174,6 +176,10 @@ each OS's tests run inside its build job. Estimated per published version: Linux
 Windows $0.30, macOS $1.24, plan and release $0.01, about $1.73 in all; a promotion about
 $0.01. The `x86_64-apple-darwin` check moved to the local release checklist, and `cargo deny`
 into the Linux build job (`RELEASING.md`, "Cost").
+
+Changed on 2026-12-17 by ADR-027: the repository is public. GitHub's standard hosted runners
+cost nothing for a public repository, so these prices no longer apply, and branch protection
+is available (not set up).
 
 ## ADR-015: development and main, CI on main only
 
@@ -769,3 +775,26 @@ the pipeline as built; this records what the owner decided.
 9. `rust-toolchain.toml` pins the toolchain (ADR-018).
 
 An updater comes next (R2), with its own decisions.
+
+## ADR-027: Public repository
+
+Decided by the owner on 2026-12-17, while the first release candidate was building: "I think
+it's ok to make this repo public, I probably wouldn't be able to monetize it anyway." Brief
+section 21.1 keeps the repository private unless the owner asks for a visibility change; this
+is that request.
+
+Before the change, every version of every file on every branch was searched for keys and
+tokens, the employer, the owner's work identity, the computer's name and user paths, and
+the list of every path ever committed for databases, logs, keys and environment files:
+nothing was found. All commits carry the owner's personal address. On GitHub there was one
+closed pull request, no issue, no secret and no release.
+
+- Anyone can read the code, its history, the docs, the recorded fixtures (scrubbed as
+  `AGENTS.md` requires), the Actions logs and the releases, and download releases without a
+  sign-in.
+- Still no license (ADR-013): the code is visible, but no right to reuse it is granted. An
+  OSI license would make SignPath Foundation's free Windows signing possible (`RELEASING.md`,
+  "Signing"); choosing one stays the owner's decision.
+- GitHub's standard hosted runners cost nothing for a public repository (ADR-014), and branch
+  protection and artifact attestations become available; none is set up.
+- The updater (R2) can read the public releases without a token, as agent-studio's does.
