@@ -170,13 +170,20 @@ Everything but the hosted run can be rehearsed locally:
 - The tag step in a throwaway clone, never pushed.
 - `actionlint .github/workflows/release.yml`.
 
-## Before the first release
+## The first release
 
-- `beta` does not exist on GitHub yet; the first `git push origin development:beta` creates it
-  and starts the first run. `main` still holds the bootstrap commit and the old `ci.yml`.
-- Open: GitHub may refuse a push by the workflow's token, the tag included, when the pushed
-  commit's workflow files differ from those of the default branch ("refusing to allow a GitHub
-  App to create or update workflow ... without `workflows` permission"; reported by users, not
-  documented). At the first beta run `main` has `ci.yml` and no `release.yml`, so the tag push
-  could fail after every build. The owner settles this before the first promotion.
-- No release has been made; ADR-016 still holds: the owner names the first version, a 0.x.
+- The owner named the first version on 2026-12-17: 0.1.0, the version `Cargo.toml` already
+  had. The tool only moves the version up, so that once `Unreleased` was renamed by hand.
+  `cargo update` then proposed only read-fonts 0.47 and skrifa 0.50, which M8 kept back
+  because they add a second version of each; nothing was updated.
+- `main` held only the bootstrap commit, with no workflow at all, and `beta` did not exist; the
+  first `git push origin development:beta` created it and started the first run.
+- Users report that GitHub refuses a push by the workflow's token ("refusing to allow a GitHub
+  App to create or update workflow ... without `workflows` permission") when tags land on a
+  commit whose workflow files differ from the default branch's; GitHub does not document it. A
+  probe settled it for this flow on 2026-12-18 (run 50200085412, approved by the owner): on a
+  throwaway branch whose commit added workflow files `main` lacked, the job's token pushed and
+  deleted an annotated tag, and created and deleted a tag through the API. The branch was
+  deleted afterwards; it cost one Linux minute. The reports concern tags on older commits after
+  the default branch changed its workflows, which this flow never does: the release job tags
+  the commit just pushed to `beta` or `main`, and `main` only ever moves to `beta`'s commit.

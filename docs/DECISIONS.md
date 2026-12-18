@@ -213,6 +213,9 @@ promotion. The owner names the first release's version when the time comes
 manual CI runs the owner approves one at a time. The aarch64 cross build was
 confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
 
+On 2026-12-17, with the release pipeline built (ADR-026), the owner named the first version,
+0.1.0 ("you can put 0.1"), and approved its push to `beta` as a release candidate.
+
 ## ADR-017: Versioning, changelog and tags
 
 - Semantic Versioning 2.0.0. steward's public interface is its CLI (commands,

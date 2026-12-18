@@ -864,6 +864,15 @@ artifact names. After the fixes:
   workflow, `cargo-deny-action`, and the steps on GitHub's runners. `cargo deny check` passed
   as the fifth gate on Windows; cargo-deny is not installed in WSL.
 
+The tag probe, approved by the owner, on 2026-12-18 (run 50200085412, `ubuntu-24.04`): a
+throwaway branch whose commit added workflow files that `main` lacked ran a job with
+`contents: write`. Its token pushed an annotated tag on that commit and deleted it, then created
+and deleted a tag through the API. The job took 8 s, billed as one Linux minute; the branch was
+deleted and no tag is left (`RELEASING.md`, "The first release").
+
+The owner named the first version, 0.1.0, and approved its push to `beta`. `cargo update`
+proposed only read-fonts 0.47 and skrifa 0.50, kept back in M8; nothing was updated.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

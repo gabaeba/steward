@@ -8,6 +8,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-18
+
 ### Added
 
 - `steward` CLI with `scan`, `environments`, `inventory`, `changes`,
