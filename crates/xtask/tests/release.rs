@@ -666,6 +666,30 @@ fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
     }
     // The identifier is the window's, which notifications use.
     assert!(config.contains(&format!("\"{}\"", steward_app::APP_ID)));
+
+    // Both Windows installers append the install folder to the current user's PATH, without
+    // administrator rights, and take it out again on uninstall (decided on 2026-12-18). The NSIS
+    // code and the WiX fragment are JSON strings, so their quotes read \".
+    let windows = target("x86_64-pc-windows-msvc").unwrap();
+    let config = packager_config(windows, "1.2.3", Path::new("b"), Path::new("o"), icons);
+    for expected in [
+        // NSIS, before the install section: the user's Path, the folder appended after a ";".
+        r#""preinstallSection": "#,
+        r#"ReadRegStr $0 HKCU \"Environment\" \"Path\""#,
+        r#"StrCpy $0 \"$0;$INSTDIR\""#,
+        r#"WriteRegExpandStr HKCU \"Environment\" \"Path\" $0"#,
+        // Only after a successful uninstall: the folder taken out, the rest written back.
+        "Function un.onUninstSuccess",
+        r#"WriteRegExpandStr HKCU \"Environment\" \"Path\" $1"#,
+        // WiX: the user's PATH, appended, removed on uninstall, in the installed features.
+        r#"Name=\"PATH\" Value=\"[INSTALLDIR]\" Part=\"last\" Action=\"set\" Permanent=\"no\" System=\"no\""#,
+        r#"Root=\"HKCU\""#,
+        r#""componentRefs": ["UserPath"]"#,
+        r#"<Component Id=\"UserPath\""#,
+    ] {
+        assert!(config.contains(expected), "{expected} in {config}");
+    }
+    assert!(!config.contains("HKLM"), "{config}");
 }
 
 #[test]

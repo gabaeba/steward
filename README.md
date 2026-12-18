@@ -99,9 +99,10 @@ Download from the repository's Releases page, or with `gh release download vX.Y.
 gabaeba/steward --pattern <name>`. Each installer holds the desktop window and the `steward`
 command line beside it:
 
-- Windows x64: `steward_X.Y.Z_x64-setup.exe` (installs for the current user) or
-  `steward_X.Y.Z_x64_en-US.msi`. `steward.exe` sits in the install folder, which is not added
-  to `PATH`.
+- Windows x64: `steward_X.Y.Z_x64-setup.exe` (installs for the current user, without
+  administrator rights) or `steward_X.Y.Z_x64_en-US.msi` (installs in Program Files). Both add
+  the install folder to your user `PATH`, so `steward` runs from a new terminal, and
+  uninstalling takes it out again.
 - Linux x86_64: `steward_X.Y.Z_amd64.deb` (`sudo apt install ./steward_X.Y.Z_amd64.deb` puts
   `steward` and `steward-gui` in `/usr/bin` with a menu entry), or
   `steward_X.Y.Z_amd64.AppImage`, which runs without installing.

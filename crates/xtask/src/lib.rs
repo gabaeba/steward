@@ -760,9 +760,112 @@ fn json(text: &str) -> String {
     out
 }
 
+/// NSIS code cargo-packager puts before the setup's install section (`preinstallSection`): it
+/// appends the install folder to the current user's `Path` (HKCU, no administrator rights
+/// needed) unless it is there, and the uninstaller removes it after a successful uninstall.
+/// NSIS strings hold at most 1023 characters, so a longer `Path` is never rewritten.
+const NSIS_USER_PATH: &str = r#"!include WinMessages.nsh
+
+Section -AddToUserPath
+  ClearErrors
+  ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors 0 path_read
+  ; No Path value, or one too long to read: only a missing one is created.
+  StrCpy $1 0
+  path_find:
+    EnumRegValue $2 HKCU "Environment" $1
+    StrCmp $2 "" path_none
+    StrCmp $2 "Path" path_skip
+    IntOp $1 $1 + 1
+    Goto path_find
+  path_none:
+    WriteRegExpandStr HKCU "Environment" "Path" "$INSTDIR"
+    Goto path_changed
+  path_read:
+    StrCpy $1 ";$0;"
+    StrLen $2 ";$INSTDIR;"
+    StrCpy $3 0
+  path_scan:
+    StrCpy $4 $1 $2 $3
+    StrCmp $4 "" path_add
+    StrCmp $4 ";$INSTDIR;" path_done
+    IntOp $3 $3 + 1
+    Goto path_scan
+  path_add:
+    StrLen $3 $0
+    StrLen $4 $INSTDIR
+    IntOp $3 $3 + $4
+    IntOp $3 $3 + 1
+    IntCmp $3 ${NSIS_MAX_STRLEN} path_skip 0 path_skip
+    StrCpy $4 $0 1 -1
+    StrCmp $4 ";" 0 +2
+    StrCpy $0 $0 -1
+    StrCmp $0 "" 0 +3
+    StrCpy $0 "$INSTDIR"
+    Goto +2
+    StrCpy $0 "$0;$INSTDIR"
+    WriteRegExpandStr HKCU "Environment" "Path" $0
+  path_changed:
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+    Goto path_done
+  path_skip:
+    DetailPrint "Path is too long to change; add $INSTDIR to it yourself."
+  path_done:
+SectionEnd
+
+Function un.onUninstSuccess
+  ClearErrors
+  ReadRegStr $0 HKCU "Environment" "Path"
+  IfErrors path_done
+  StrLen $1 $0
+  IntCmp $1 1021 0 0 path_done
+  StrCpy $1 ";$0;"
+  StrLen $2 ";$INSTDIR;"
+  StrCpy $3 0
+  path_scan:
+    StrCpy $4 $1 $2 $3
+    StrCmp $4 "" path_scanned
+    StrCmp $4 ";$INSTDIR;" 0 path_next
+    StrCpy $4 $1 $3
+    IntOp $5 $3 + $2
+    StrCpy $5 $1 "" $5
+    StrCpy $1 "$4;$5"
+    Goto path_scan
+  path_next:
+    IntOp $3 $3 + 1
+    Goto path_scan
+  path_scanned:
+    StrCpy $1 $1 "" 1
+    StrCpy $1 $1 -1
+    StrCmp $1 $0 path_done
+    StrCmp $1 "" 0 +3
+    DeleteRegValue HKCU "Environment" "Path"
+    Goto +2
+    WriteRegExpandStr HKCU "Environment" "Path" $1
+    SendMessage ${HWND_BROADCAST} ${WM_SETTINGCHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  path_done:
+FunctionEnd
+"#;
+
+/// A WiX fragment for the MSI: the install folder appended to the current user's `PATH`
+/// (`System="no"`), removed again on uninstall (`Permanent="no"`).
+const WIX_USER_PATH: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="UserPath" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\steward\steward" Name="User Path" Type="integer" Value="1" KeyPath="yes" />
+        <Environment Id="UserPath" Name="PATH" Value="[INSTALLDIR]" Part="last" Action="set" Permanent="no" System="no" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
+"#;
+
 /// cargo-packager's configuration for the installers of `target`: the window as the main
 /// binary with the CLI beside it, from `binaries` (the release folder), into `out`, with the
-/// icons in `icons` (`crates/steward-gui/icons`).
+/// icons in `icons` (`crates/steward-gui/icons`). The Windows installers add the install
+/// folder to the current user's `PATH` (decided on 2026-12-18).
 pub fn packager_config(
     target: &Target,
     version: &str,
@@ -798,10 +901,13 @@ pub fn packager_config(
     "section": "utils",
     "depends": ["libc6 (>= 2.39)", "libgcc-s1", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0"]
   }},
-  "nsis": {{ "installerIcon": {ico} }},
+  "nsis": {{ "installerIcon": {ico}, "preinstallSection": {nsis_path} }},
+  "wix": {{ "fragments": [{wix_path}], "componentRefs": ["UserPath"] }},
   "macos": {{ "minimumSystemVersion": "11.0", "signingIdentity": "-" }}
 }}
 "#,
+        nsis_path = json(NSIS_USER_PATH),
+        wix_path = json(WIX_USER_PATH),
         version = json(version),
         triple = json(target.triple),
         binaries = path(binaries),
