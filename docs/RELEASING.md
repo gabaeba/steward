@@ -61,6 +61,11 @@ version heading and the first group), then each group as its bare title line (`A
 lines joined by single spaces. A blank line separates the parts; there is no version heading.
 Each release carries only its own section.
 
+Notes are brief (decided 2026-12-18): one or two sentences per change, about what the user
+sees, without internal names, ADR numbers or file paths. When a version is bumped, its renamed
+`Unreleased` section is shortened to that before the release commit. The 0.1.0 section was
+rewritten this way after its release: a summary paragraph and six items under Added.
+
 A release creation stopped during its uploads (a cancelled or timed-out run) leaves a draft
 release, and every later run stops on it with "delete the draft on GitHub, then run the
 workflow again". Do that: the tag at the built commit stays, and the retry publishes without
@@ -156,8 +161,8 @@ WSL on the development PC's i7-12700K took 6 min 09 s. Measured times of the loc
 On `development`, on an explicit release request that names the version (ADR-016):
 
 1. `cargo update` as its own commit, after reading what changed (ADR-018).
-2. `cargo run -p xtask --locked -- version <x.y.z>`; read the renamed section of
-   `CHANGELOG.md`, update `docs/PROGRESS.md`, and commit.
+2. `cargo run -p xtask --locked -- version <x.y.z>`; shorten the renamed section of
+   `CHANGELOG.md` to brief notes ("Release notes"), update `docs/PROGRESS.md`, and commit.
 3. Run the five gates, the Linux gates with the aarch64 cross build, and the macOS type-check
    for `aarch64-apple-darwin` and `x86_64-apple-darwin` (`TESTING.md`). The toolchain is the
    pinned one, so no separate MSRV check is needed.
