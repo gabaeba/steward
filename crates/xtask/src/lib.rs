@@ -383,13 +383,8 @@ pub fn release_plan(facts: &Facts) -> Plan {
         ));
     }
     let stable = newest(releases, |release| !release.draft && !release.prerelease);
-    let since = newest(releases, |release| {
-        !release.draft
-            && !release.prerelease
-            && compare_versions(release.tag.trim_start_matches('v'), version) == Ordering::Less
-    })
-    .unwrap_or("0.0.0")
-    .to_string();
+    // Main publishes or promotes only a version newer than `stable`, so `stable` is older.
+    let since = stable.unwrap_or("0.0.0").to_string();
     let not_newer_than_stable = stable
         .filter(|stable| compare_versions(version, stable) != Ordering::Greater)
         .map(|stable| format!("{version} is not newer than the stable {stable}. {BUMP}"));

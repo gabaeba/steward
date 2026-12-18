@@ -227,7 +227,8 @@ fn versions_are_read_from_the_workspace_and_the_lock_members_only() {
     // A registry crate that happens to share the version keeps it.
     assert!(lock.contains("name = \"zzz\"\nversion = \"0.4.0\""));
     assert!(lock.starts_with("version = 4\n"));
-    assert!(current_version("[package]\nversion = \"1.0.0\"\n", &lock).is_err());
+    // Only the version in [workspace.package] counts.
+    assert!(current_version("[package]\nversion = \"0.5.0\"\n", &lock).is_err());
     assert!(current_version(&toml, "version = 4\n").is_err());
 }
 
