@@ -208,6 +208,22 @@ pub fn release_changelog(text: &str, version: &str, day: &str) -> Result<String>
     Ok(updated)
 }
 
+/// The UTC day of `seconds` since 1970, `2026-12-17`.
+pub fn utc_day(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    // Civil date from days (Howard Hinnant), proleptic Gregorian calendar.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 /// Sets the version in Cargo.toml, Cargo.lock and CHANGELOG.md under `root`, and returns it.
 /// Every file is prepared before any is written, so a failure changes nothing.
 pub fn bump_version(root: &Path, request: &str, day: &str) -> Result<String> {
@@ -308,9 +324,17 @@ pub fn parse_releases(tsv: &str) -> Vec<Release> {
         .collect()
 }
 
-/// The commit `tag` points to, from `git ls-remote` output: the peeled `^{}` line of an
-/// annotated tag, else the tag's own line. `None` when the tag does not exist.
-pub fn tag_commit(ls_remote: &str, tag: &str) -> Option<String> {
+/// Tag `v{version}` on the remote, as `git ls-remote` lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoteTag {
+    /// An annotated tag, with the commit it tags (its `^{}` line).
+    Annotated(String),
+    /// A tag without a `^{}` line, which the workflow never makes.
+    Lightweight,
+}
+
+/// Tag `tag` from `git ls-remote` output; `None` when it does not exist.
+pub fn remote_tag(ls_remote: &str, tag: &str) -> Option<RemoteTag> {
     let name = format!("refs/tags/{tag}");
     let find = |wanted: &str| {
         ls_remote.lines().find_map(|line| {
@@ -318,7 +342,10 @@ pub fn tag_commit(ls_remote: &str, tag: &str) -> Option<String> {
             (reference.trim() == wanted).then(|| commit.trim().to_string())
         })
     };
-    find(&format!("{name}^{{}}")).or_else(|| find(&name))
+    match find(&format!("{name}^{{}}")) {
+        Some(commit) => Some(RemoteTag::Annotated(commit)),
+        None => find(&name).map(|_| RemoteTag::Lightweight),
+    }
 }
 
 /// What the plan reads from GitHub and git.
@@ -326,8 +353,8 @@ pub struct Facts<'a> {
     pub branch: &'a str,
     pub version: &'a str,
     pub releases: &'a [Release],
-    /// The commit tag `v{version}` points to, if it exists.
-    pub tag_commit: Option<&'a str>,
+    /// Tag `v{version}` on the remote, if it exists.
+    pub remote_tag: Option<&'a RemoteTag>,
     pub head: &'a str,
 }
 
@@ -366,19 +393,34 @@ pub fn release_plan(facts: &Facts) -> Plan {
         branch,
         version,
         releases,
-        tag_commit,
+        remote_tag,
         head,
     } = *facts;
     let tag = format!("v{version}");
     if branch != "main" && branch != "beta" {
         return Plan::None("Only main and beta publish releases.".to_string());
     }
-    let existing = releases.iter().find(|release| release.tag == tag);
-    if existing.is_some_and(|release| release.draft) {
+    if parse_version(version).is_none() {
         return Plan::None(format!(
-            "{tag} is a draft on GitHub. Publish or delete it first."
+            "The version {version} is not plain x.y.z, the only kind steward publishes."
         ));
     }
+    let existing = releases.iter().find(|release| release.tag == tag);
+    // Only a token that can write sees drafts: the release job's second plan.
+    if existing.is_some_and(|release| release.draft) {
+        return Plan::None(format!(
+            "{tag} is a draft on GitHub, as a release creation stopped during its uploads leaves behind: delete the draft on GitHub, then run the workflow again."
+        ));
+    }
+    let tag_commit = match remote_tag {
+        Some(RemoteTag::Lightweight) => {
+            return Plan::None(format!(
+                "{tag} is a lightweight tag; delete it on GitHub, the workflow creates an annotated one."
+            ));
+        }
+        Some(RemoteTag::Annotated(commit)) => Some(commit.as_str()),
+        None => None,
+    };
     let tagged = tag_commit == Some(head);
     if existing.is_none() && tag_commit.is_some() && !tagged {
         return Plan::None(format!(
@@ -428,6 +470,20 @@ pub fn release_plan(facts: &Facts) -> Plan {
             },
         },
     }
+}
+
+/// The notes the release of `plan` will carry: a beta's own section, a stable release's every
+/// section since `since`. `None` when nothing is released; an error when the notes would be
+/// missing or empty, so the plan fails before anything is built or tagged.
+pub fn plan_notes(changelog: &str, version: &str, plan: &Plan) -> Result<Option<String>> {
+    let since = match plan {
+        Plan::None(_) => return Ok(None),
+        Plan::Publish {
+            channel: "beta", ..
+        } => None,
+        Plan::Publish { since, .. } | Plan::Promote { since } => Some(since.as_str()),
+    };
+    release_notes(changelog, version, since).map(Some)
 }
 
 /// A platform steward publishes an archive for.

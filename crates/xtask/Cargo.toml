@@ -8,8 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-steward-core = { path = "../steward-core" }
+# No [dependencies]: the release job runs this tool next to a token that can write, so it
+# compiles nothing but its own code (docs/RELEASING.md). Keep it that way.
 
 [dev-dependencies]
 steward-app = { path = "../steward-app" }
+steward-core = { path = "../steward-core" }

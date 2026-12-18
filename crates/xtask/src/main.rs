@@ -16,11 +16,10 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-use steward_core::text::{format_day, now_ms};
 use xtask::{
     Facts, Plan, Result, archive_files, archive_name, bump_version, check_assets, current_version,
-    list_files, package_name, parse_releases, parse_version, release_notes, release_plan, stage,
-    tag_commit, target,
+    list_files, package_name, parse_releases, parse_version, plan_notes, release_notes,
+    release_plan, remote_tag, stage, target, utc_day,
 };
 
 fn main() -> ExitCode {
@@ -42,6 +41,16 @@ fn root() -> PathBuf {
         .nth(2)
         .unwrap_or(manifest)
         .to_path_buf()
+}
+
+/// Today's UTC day, `2026-12-17`.
+fn today() -> Result<String> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("The clock is before 1970: {error}"))?;
+    Ok(utc_day(
+        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
+    ))
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -103,7 +112,7 @@ fn run(args: &[String]) -> Result<()> {
     match command.as_str() {
         "version" => match rest {
             [] => println!("{}", version(&root)?),
-            [request] => println!("{}", bump_version(&root, request, &format_day(now_ms()))?),
+            [request] => println!("{}", bump_version(&root, request, &today()?)?),
             _ => return Err(USAGE.to_string()),
         },
         "notes" => {
@@ -197,14 +206,17 @@ fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
         root,
     )?;
     let head = output(git, &["rev-parse", "HEAD"], root)?;
-    let tag_commit = tag_commit(&remote, &tag);
+    let remote_tag = remote_tag(&remote, &tag);
     let plan = release_plan(&Facts {
         branch,
         version: &version,
         releases: &releases,
-        tag_commit: tag_commit.as_deref(),
+        remote_tag: remote_tag.as_ref(),
         head: head.trim(),
     });
+    // Notes are written after the tag is pushed: missing ones must stop the run before that.
+    plan_notes(&read(&root.join("CHANGELOG.md"))?, &version, &plan)
+        .map_err(|error| format!("{error} The release would have no notes."))?;
     let (action, channel, since, tagged) = match &plan {
         Plan::Publish {
             channel,

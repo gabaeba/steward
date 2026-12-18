@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use xtask::{
-    Facts, Plan, Release, TARGETS, archive_files, archive_name, asset_names, bump_version,
-    check_assets, current_version, info_plist, list_files, next_version, parse_releases,
-    parse_version, release_changelog, release_notes, release_plan, set_version, stage, tag_commit,
-    target,
+    Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
+    bump_version, check_assets, current_version, info_plist, list_files, next_version,
+    parse_releases, parse_version, plan_notes, release_changelog, release_notes, release_plan,
+    remote_tag, set_version, stage, target, utc_day,
 };
 
 /// A fresh directory, removed when dropped.
@@ -308,12 +308,14 @@ fn release(tag: &str, prerelease: bool, draft: bool) -> Release {
 const HEAD: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
 
+/// The plan with an annotated tag `v{version}` at `tag_at`, if given.
 fn plan(branch: &str, version: &str, releases: &[Release], tag_at: Option<&str>) -> Plan {
+    let tag = tag_at.map(|commit| RemoteTag::Annotated(commit.to_string()));
     release_plan(&Facts {
         branch,
         version,
         releases,
-        tag_commit: tag_at,
+        remote_tag: tag.as_ref(),
         head: HEAD,
     })
 }
@@ -339,15 +341,28 @@ fn stable(since: &str, tagged: bool) -> Plan {
 }
 
 #[test]
-fn only_main_and_beta_publish_and_drafts_stop_both() {
+fn only_main_and_beta_publish_plain_versions_and_drafts_stop_both() {
     for branch in ["development", "feature", "Main"] {
         let p = plan(branch, "0.2.0", &[], None);
         assert!(is_none(&p, "Only main and beta"), "{branch}: {p:?}");
     }
+    for branch in ["beta", "main"] {
+        for version in ["0.2.0-rc.1", "0.2", "v0.2.0", "02.0.0"] {
+            let p = plan(branch, version, &[], None);
+            assert!(is_none(&p, "not plain x.y.z"), "{branch} {version}: {p:?}");
+        }
+    }
+    // A stopped `gh release create` leaves a draft: the reason says what to do.
     let draft = [release("v0.2.0", true, true)];
     for branch in ["beta", "main"] {
         let p = plan(branch, "0.2.0", &draft, Some(HEAD));
-        assert!(is_none(&p, "draft"), "{branch}: {p:?}");
+        assert!(
+            is_none(
+                &p,
+                "delete the draft on GitHub, then run the workflow again"
+            ),
+            "{branch}: {p:?}"
+        );
     }
 }
 
@@ -363,6 +378,25 @@ fn a_tag_without_a_release_is_finished_at_this_commit_or_refused_elsewhere() {
         let p = plan(branch, "0.2.0", &[], Some(OTHER));
         assert!(
             is_none(&p, "already tags another commit"),
+            "{branch}: {p:?}"
+        );
+    }
+    // The workflow only makes annotated tags; a lightweight one is never published on.
+    let lightweight = [
+        (vec![], "beta"),
+        (vec![], "main"),
+        (vec![release("v0.2.0", true, false)], "main"),
+    ];
+    for (releases, branch) in lightweight {
+        let p = release_plan(&Facts {
+            branch,
+            version: "0.2.0",
+            releases: &releases,
+            remote_tag: Some(&RemoteTag::Lightweight),
+            head: HEAD,
+        });
+        assert!(
+            is_none(&p, "v0.2.0 is a lightweight tag; delete it on GitHub"),
             "{branch}: {p:?}"
         );
     }
@@ -458,12 +492,76 @@ fn github_and_git_answers_are_read_exactly() {
     );
     assert_eq!(parse_releases(""), []);
     let annotated = format!("{OTHER}\trefs/tags/v0.2.0\n{HEAD}\trefs/tags/v0.2.0^{{}}\n");
-    assert_eq!(tag_commit(&annotated, "v0.2.0").as_deref(), Some(HEAD));
+    assert_eq!(
+        remote_tag(&annotated, "v0.2.0"),
+        Some(RemoteTag::Annotated(HEAD.to_string()))
+    );
     let lightweight = format!("{HEAD}\trefs/tags/v0.2.0\n");
-    assert_eq!(tag_commit(&lightweight, "v0.2.0").as_deref(), Some(HEAD));
-    let others = format!("{HEAD}\trefs/tags/v0.2.0.1\n{HEAD}\trefs/tags/x/v0.2.0\n");
-    assert_eq!(tag_commit(&others, "v0.2.0"), None);
-    assert_eq!(tag_commit("", "v0.2.0"), None);
+    assert_eq!(
+        remote_tag(&lightweight, "v0.2.0"),
+        Some(RemoteTag::Lightweight)
+    );
+    let others = format!(
+        "{HEAD}\trefs/tags/v0.2.0.1\n{HEAD}\trefs/tags/x/v0.2.0\n{HEAD}\trefs/tags/v0.2.0.1^{{}}\n"
+    );
+    assert_eq!(remote_tag(&others, "v0.2.0"), None);
+    assert_eq!(remote_tag("", "v0.2.0"), None);
+}
+
+#[test]
+fn a_release_carries_notes_or_the_plan_fails() {
+    // Every section since the stable 0.1.0 for a stable release, the beta's own for a beta.
+    let promote = Plan::Promote {
+        since: "0.1.0".to_string(),
+    };
+    let notes = plan_notes(CHANGELOG, "0.2.1", &promote).unwrap().unwrap();
+    assert!(
+        notes.starts_with("## [0.2.1]") && notes.contains("## [0.2.0]"),
+        "{notes}"
+    );
+    assert_eq!(
+        plan_notes(CHANGELOG, "0.2.1", &stable("0.1.0", false)).unwrap(),
+        Some(notes)
+    );
+    assert_eq!(
+        plan_notes(CHANGELOG, "0.2.1", &beta(false))
+            .unwrap()
+            .as_deref(),
+        Some("### Fixed\n\n- A fix.")
+    );
+    assert_eq!(
+        plan_notes(CHANGELOG, "0.2.1", &Plan::None("x".to_string())).unwrap(),
+        None
+    );
+    // The version was not bumped, or its section is empty: no build, no tag.
+    for plan in [beta(false), stable("0.0.0", false), promote] {
+        assert!(plan_notes(CHANGELOG, "0.3.0", &plan).is_err(), "{plan:?}");
+        let empty = CHANGELOG.replace("### Fixed\n\n- A fix.\n", "");
+        assert!(plan_notes(&empty, "0.2.1", &plan).is_err(), "{plan:?}");
+    }
+}
+
+#[test]
+fn the_changelog_day_is_the_utc_day() {
+    // The day steward-core writes everywhere else, from midnight to the last second.
+    for (seconds, day) in [
+        (0, "1970-01-01"),
+        (-1, "1969-12-31"),
+        (951_782_400, "2000-02-29"),
+        (951_868_799, "2000-02-29"),
+        (951_868_800, "2000-03-01"),
+        (1_709_164_800, "2024-02-29"),
+        (1_798_761_599, "2026-12-31"),
+        (1_798_761_600, "2027-01-01"),
+        (4_107_542_400, "2100-03-01"),
+    ] {
+        assert_eq!(utc_day(seconds), day, "{seconds}");
+        assert_eq!(
+            steward_core::text::format_day(seconds * 1000),
+            day,
+            "{seconds}"
+        );
+    }
 }
 
 #[test]
