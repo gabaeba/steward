@@ -904,6 +904,11 @@ started run 50205784642, whose plan said promote (notes since 0.0.0), with no bu
 release 13 s. `v0.1.0` is now the latest release, not a pre-release, and its `SHA256SUMS`
 downloaded again equals the beta's.
 
+On 2026-12-18 the owner dropped `beta` and pre-releases (ADR-026): the workflow runs on `main`
+only and notes are the version's section as plain text; 15 xtask tests, 49 rules each broken
+once and every break caught, and `plan --branch main` on 0.1.0 says "v0.1.0 is already
+released".
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
