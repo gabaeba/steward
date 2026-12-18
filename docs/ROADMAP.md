@@ -364,7 +364,7 @@ described in [RELEASING.md](RELEASING.md).
 | # | Milestone | Status |
 |---|---|---|
 | R1 | Release workflow (plan, test and build per OS, release), release tool (`crates/xtask`), toolchain pin | done 2026-12-18: 0.1.0 published as a pre-release by the first run, then made the stable release on `main` on request, before the manual tests |
-| R2 | Updater | built, not released: decided on 2026-12-18 (ADR-028); pass 1 (feed, release file, signature check, `steward update` reporting, the feed in the online check), pass 2 (install kind markers in every package, the release workflow's `sign` and `verify` jobs, `latest.json`) and pass 3 (the install step of every kind, `steward update` installing after a yes, the window's Updates card) built; no install step has run on a real install yet; the signing key was made and built in on 2026-12-18 (key id DE0E3064ACF26819), `STEWARD_SIGNING_KEY` and `STEWARD_SIGNING_KEY_PASSWORD` are secrets of the `release` environment; the sign and verify jobs first run with the next release |
+| R2 | Updater | released in 0.1.2 on 2026-12-18, the first release signed and verified by its own run; decided on 2026-12-18 (ADR-028); pass 1 (feed, release file, signature check, `steward update` reporting, the feed in the online check), pass 2 (install kind markers in every package, the release workflow's `sign` and `verify` jobs, `latest.json`) and pass 3 (the install step of every kind, `steward update` installing after a yes, the window's Updates card) built; no install step has run on a real install yet; the signing key was made and built in on 2026-12-18 (key id DE0E3064ACF26819), `STEWARD_SIGNING_KEY` and `STEWARD_SIGNING_KEY_PASSWORD` are secrets of the `release` environment; the sign and verify jobs first run with the next release |
 
 The first release also gives M8 what it waits for: CI on macOS, and a build to install
 for the manual tests at the end.
@@ -377,7 +377,7 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 
 | # | Pass | Status |
 |---|---|---|
-| 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | built (2026-12-18), not released |
+| 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | released in 0.1.2 (2026-12-18) |
 | 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx and uv tool updates as the user (rustup stays plan-only, ADR-029 item 1), with verification, locking and recovery | planned |
 | 3 | The window's Actions and Policies pages | planned |
 | 4 | Level 3 standing authorizations | later, after real runs of pass 2 |

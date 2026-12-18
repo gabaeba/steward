@@ -1079,6 +1079,24 @@ kept read-fonts 0.47 and skrifa 0.50 back, as in M8; the version was bumped with
 and its notes shortened. It is the first release with the updater, signatures and `latest.json`,
 and the first run of the sign and verify jobs.
 
+Release 0.1.2, 2026-12-18: run 50349663439 on commit `38b2f54`, started by
+`git push origin development:main`, published `v0.1.2` as the latest release with 21 files 12 min 37 s
+after the push. Every job passed: plan 17 s, builds Linux 6:57, Windows 9:21, macOS 4:43 (warm
+caches), sign 1:11, verify 1:08, release 30 s. The tag `v0.1.2` is annotated by
+`github-actions[bot]` at `38b2f54`.
+
+Checked afterwards on this PC:
+- `latest.json`, read from `releases/latest/download/latest.json`: version 0.1.2, ten signatures,
+  4,537 bytes.
+- The NSIS setup, the MSI, the macOS CLI archive and the `.app.tar.gz` verified with Ubuntu's
+  `minisign -V` and the public key, each with trusted comment `file:<its name>`.
+- The macOS CLI archive carries two `archive` markers (top folder and `steward.app`), the
+  `.app.tar.gz` one `app` marker; every entry of both is owned by user and group 0 (`root/wheel`).
+- A 0.1.2 development build ran `steward update --check --json` against the real feed: up to
+  date, and "not installed from a release", since it has no marker.
+
+No install step has run on a real install yet; the first can update 0.1.2 to the next release.
+
 ## Phase 3, pass 1: policies and the planner (2026-12-18)
 
 `steward plan`, `steward policy path` and `steward policy show`, with `policies.json` beside the
