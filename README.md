@@ -105,7 +105,8 @@ command line beside it:
   uninstalling takes it out again.
 - Linux x86_64: `steward_X.Y.Z_amd64.deb` (`sudo apt install ./steward_X.Y.Z_amd64.deb` puts
   `steward` and `steward-gui` in `/usr/bin` with a menu entry), or
-  `steward_X.Y.Z_amd64.AppImage`, which runs without installing.
+  `steward_X.Y.Z_amd64.AppImage`, which runs without installing (the window needs the system's
+  Vulkan loader, `libvulkan1`, which desktop distributions have).
 - macOS on Apple silicon: `steward_X.Y.Z_aarch64.dmg` (drag `steward.app` to Applications;
   the command line is `steward.app/Contents/MacOS/steward`), or the same app as
   `steward_X.Y.Z_aarch64.app.tar.gz`.

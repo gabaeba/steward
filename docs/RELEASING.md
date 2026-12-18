@@ -116,7 +116,7 @@ removing it in the uninstaller's `un.onUninstSuccess`; it leaves a `Path` longer
 (`System="no"`, `Part="last"`, `Permanent="no"`). The macOS and Linux packages put nothing on
 `PATH`: the `.deb` installs into `/usr/bin` already.
 | `steward_X.Y.Z_amd64.deb` | Debian and Ubuntu x86_64: both programs in `/usr/bin`, a desktop entry and the icon; needs glibc 2.39, libxcb, libxkbcommon and the Vulkan loader (`libvulkan1`), through which the window draws, and recommends Mesa's Vulkan drivers (`mesa-vulkan-drivers`) for a GPU without its own |
-| `steward_X.Y.Z_amd64.AppImage` | Linux x86_64, one file that runs without installing; it carries libxkbcommon and the X libraries it needs |
+| `steward_X.Y.Z_amd64.AppImage` | Linux x86_64, one file that runs without installing; it carries libxkbcommon and the X libraries it needs, but not the Vulkan loader the window draws with, so the system needs `libvulkan1` |
 | `steward_X.Y.Z_aarch64.dmg` | macOS on Apple silicon: `steward.app` to drag to Applications |
 | `steward_X.Y.Z_aarch64.app.tar.gz` | the same `steward.app`, archived |
 
