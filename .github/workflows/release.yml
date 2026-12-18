@@ -1,9 +1,10 @@
 name: Release
 
 # A push to main publishes its version as the latest release when it is newer than every
-# release. Tests run inside the build jobs, only when something is published. Nothing runs on
-# development, feature branches or pull requests (Actions minutes are limited). See
-# docs/RELEASING.md.
+# release. Tests run inside the build jobs, only when something is published; the sign job
+# signs every file for steward's updater and the verify job checks them with the updater's
+# code. Nothing runs on development, feature branches or pull requests (Actions minutes are
+# limited). See docs/RELEASING.md.
 on:
   push:
     branches: [main]
@@ -213,11 +214,113 @@ jobs:
           overwrite: true
           compression-level: 0
 
-  release:
-    name: Release
+  sign:
+    name: Sign
     needs: [plan, build]
     # Only after every build succeeded.
     if: needs.plan.outputs.action == 'publish' && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    # The only job that sees the signing key, and only in the steps that need it. Build jobs never
+    # do. See RELEASING.md, "The updater's signing key".
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Build the release tool
+        # Before the key exists; the steps below only run it.
+        run: cargo build -p xtask --locked
+      - name: Install minisign
+        # Ubuntu's own package.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          minisign -v
+      - name: Download the archives and installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          # The build jobs' artifacts only, never this job's own from an earlier attempt.
+          pattern: steward-*-${{ github.sha }}
+          merge-multiple: true
+          path: release
+      - name: Write the signing key
+        env:
+          STEWARD_SIGNING_KEY: ${{ secrets.STEWARD_SIGNING_KEY }}
+          STEWARD_SIGNING_KEY_PASSWORD: ${{ secrets.STEWARD_SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$STEWARD_SIGNING_KEY" ] || [ -z "$STEWARD_SIGNING_KEY_PASSWORD" ]; then
+            echo "::error::The repository secrets STEWARD_SIGNING_KEY and STEWARD_SIGNING_KEY_PASSWORD must both be set (docs/RELEASING.md, \"The updater's signing key\")."
+            exit 1
+          fi
+          umask 077
+          printf '%s\n' "$STEWARD_SIGNING_KEY" > "$RUNNER_TEMP/steward.key"
+      - name: Sign every asset
+        env:
+          STEWARD_SIGNING_KEY_PASSWORD: ${{ secrets.STEWARD_SIGNING_KEY_PASSWORD }}
+        run: cargo run -p xtask --locked -- sign --dir release --key "$RUNNER_TEMP/steward.key"
+      - name: Delete the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/steward.key"
+      - name: Write the feed
+        run: cargo run -p xtask --locked -- feed --dir release
+      - name: Upload the signatures and the feed
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          # Not steward-*: the download patterns keep packages and signatures apart.
+          name: signatures-${{ github.sha }}
+          path: |
+            release/*.minisig
+            release/latest.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
+
+  verify:
+    name: Verify
+    needs: [plan, sign]
+    if: needs.plan.outputs.action == 'publish' && needs.sign.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # No secrets: steward's own verification code with the public key built into it checks every
+    # file and latest.json, as an installed steward would.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: verify
+      - name: Download the archives and installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: steward-*-${{ github.sha }}
+          merge-multiple: true
+          path: release
+      - name: Download the signatures and the feed
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signatures-${{ github.sha }}
+          path: release
+      - name: Check every file with the updater's code
+        env:
+          STEWARD_RELEASE_DIR: ${{ github.workspace }}/release
+        run: cargo test -p steward-app --locked --test release_assets -- --ignored --nocapture
+
+  release:
+    name: Release
+    needs: [plan, build, sign, verify]
+    # Only after every build succeeded and every file was signed and verified.
+    if: >-
+      needs.plan.outputs.action == 'publish' && needs.build.result == 'success' &&
+      needs.sign.result == 'success' && needs.verify.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -250,9 +353,16 @@ jobs:
           pattern: steward-*-${{ github.sha }}
           merge-multiple: true
           path: release
+      - name: Download the signatures and the feed
+        if: steps.plan.outputs.action == 'publish'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signatures-${{ github.sha }}
+          path: release
       - name: Check the assets
         if: steps.plan.outputs.action == 'publish'
-        # Exactly the version's archives and installers. GitHub shows each asset's SHA-256.
+        # Exactly the version's archives and installers, a .minisig for each and latest.json.
+        # GitHub shows each asset's SHA-256.
         run: cargo run -p xtask --locked -- check-assets --dir release
       - name: Tag the built commit
         # A retry after a failed release creation finds the tag already at this commit.

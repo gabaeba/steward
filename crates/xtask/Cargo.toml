@@ -14,3 +14,4 @@ workspace = true
 [dev-dependencies]
 steward-app = { path = "../steward-app" }
 steward-core = { path = "../steward-core" }
+steward-online = { path = "../steward-online" }

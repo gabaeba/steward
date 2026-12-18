@@ -72,7 +72,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 6] = [
+    pub const ALL: [Self; 6] = [
         Self::Nsis,
         Self::Msi,
         Self::Deb,

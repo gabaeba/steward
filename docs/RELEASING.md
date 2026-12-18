@@ -17,7 +17,7 @@ published release is never replaced: a fix gets a new patch number.
 ## The workflow
 
 `.github/workflows/release.yml` runs on pushes to `main`, and by hand (`workflow_dispatch`),
-which publishes nothing on another branch. It has three jobs.
+which publishes nothing on another branch. It has five jobs.
 
 - **plan** (Linux, 10 min): `cargo run -p xtask --locked -- plan` reads the version, the
   repository's releases (`gh api`) and the tag `vX.Y.Z` (`git ls-remote`), and decides:
@@ -44,17 +44,32 @@ which publishes nothing on another branch. It has three jobs.
   installers come from cargo-packager 0.11.8 (`xtask installers`), installed with
   `cargo install --locked` and kept by the job's cache. Every archive and installer is
   unpacked again and checked before upload ("The release tool"). Each job uploads only its
-  archives and installers, kept 7 days.
+  archives and installers, kept 7 days, as the artifact `steward-<target>-<commit>`.
+- **sign** (Linux, 15 min, `contents: read`), only when every build succeeded: the only job
+  that gets the signing key ("The updater's signing key"). It builds the release tool before
+  the key exists, installs Ubuntu's `minisign` package and prints its version, and downloads
+  the build jobs' artifacts (`steward-*-<commit>`, never its own). It fails, naming both
+  secrets and this file, when `STEWARD_SIGNING_KEY` or `STEWARD_SIGNING_KEY_PASSWORD` is empty.
+  It writes the key to `$RUNNER_TEMP` with `umask 077`, signs every asset (`xtask sign`, the
+  password only in that step), deletes the key in a step that always runs, writes
+  `latest.json` (`xtask feed`), and uploads the ten `.minisig` files and `latest.json` as
+  `signatures-<commit>`.
+- **verify** (Linux, 30 min, `contents: read`, no secrets): downloads the packages and the
+  signatures and runs steward's own update checks on them, the opt-in test
+  `cargo test -p steward-app --locked --test release_assets -- --ignored` with
+  `STEWARD_RELEASE_DIR` set ("The updater's signing key" says what it proves).
 - **release** (Linux, 20 min, `contents: write`, one at a time): plans again,
   since another run may have published meanwhile, and stops on a draft of the version. It
   writes the notes before anything else. To publish it downloads every archive and installer,
-  requires exactly the release's assets (`xtask check-assets`), creates the annotated
+  their signatures and `latest.json`, requires exactly the release's 21 files
+  (`xtask check-assets`), creates the annotated
   tag `git tag -a vX.Y.Z -m "steward X.Y.Z"` at the built commit as `github-actions[bot]`,
   pushes it, and creates the latest release with `gh release create --verify-tag --latest`.
 
-The release job runs only when the plan said publish and every build succeeded. A failed build
-publishes and tags nothing: fix it on `development` and push to `main` again, with the same
-version, since none was published.
+The release job runs only when the plan said publish and every build, the signing and the
+verification succeeded; its condition names each of them. A failed job publishes and tags
+nothing: fix it on `development` and push to `main` again, with the same version, since none
+was published.
 
 ## Release notes
 
@@ -93,9 +108,11 @@ The toolchain is the one `rust-toolchain.toml` pins, installed with
 | `version <x.y.z\|patch\|minor\|major>` | Sets the version in `Cargo.toml` and `Cargo.lock`, and renames `Unreleased` in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD` (UTC) under a new empty `Unreleased`. The new version must be greater, and `Unreleased` must list a change. Every file is prepared before any is written; a write failing halfway shows as `Cargo.toml` and `Cargo.lock` disagreeing, and `git restore` undoes it. |
 | `notes` | Prints the version's release notes ("Release notes" above). |
 | `plan --repo <owner/name> --branch <name>` | The plan above, which also requires the release's notes; writes `action`, `version` and `tagged` to `$GITHUB_OUTPUT` when set. |
-| `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, failing if it downloads a tool ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and its `Package`, `Depends` and `Recommends` fields for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
-| `check-assets --dir <dir>` | Requires exactly the version's assets in `<dir>`: the four CLI archives and the six installers. |
+| `package --target <triple> --out <dir>` | Stages and archives one target with its `install-kind` markers, then unpacks the archive into a fresh folder and checks its file list and that each marker holds `archive`, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `installers --target <triple> --out <dir>` | Makes the target's installers with cargo-packager from the release build, one run per format, each with its own `install-kind` marker as a resource ("Install kind markers"), failing if it downloads a tool ("Tools downloaded during the build"), names them as published, and checks each without installing it: unpacks it (`7z` for the NSIS setup, an administrative `msiexec /a` for the MSI, `dpkg-deb -x` and its `Package`, `Depends` and `Recommends` fields for the `.deb`, `--appimage-extract` for the AppImage, `hdiutil attach` read-only for the `.dmg`, `tar` for the `.app.tar.gz`), requires its files, requires the marker with the format's word where the unpacked CLI looks for it, runs its `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `sign --dir <dir> --key <file>` | Signs each of the version's ten assets in `<dir>` with minisign and the secret key `<file>`: `minisign -S -s <file> -m <dir>/<asset> -t file:<asset> -x <dir>/<asset>.minisig`, run without a shell, with `STEWARD_SIGNING_KEY_PASSWORD` and a newline on its standard input. Fails before signing anything when the variable is unset or empty, an asset or the key is missing, and fails when minisign is missing or refuses. |
+| `feed --dir <dir>` | Writes `<dir>/latest.json`: the version, `pub_date` (now, UTC, to the second), the version's release notes as `notes` prints them, and each asset's `.minisig` text under its name. |
+| `check-assets --dir <dir>` | Requires exactly the version's 21 files in `<dir>`: the four CLI archives, the six installers, a `.minisig` for each of the ten, and `latest.json`. |
 | `icons --dir <dir>` | Packs the icon PNGs into `steward.ico` and `steward.icns` (`crates/steward-gui/icons/README.md`). |
 
 ## What a release holds
@@ -139,6 +156,44 @@ of every asset on the release page and in its API.
 Every package carries the app icon (`crates/steward-gui/icons`): `steward-gui.exe` embeds it, the
 setup and the MSI use it, the `.deb` and the AppImage install it as a hicolor icon, and the app
 holds it as `steward.icns`.
+
+For steward's updater (ADR-028) every asset has its minisign signature beside it,
+`<asset>.minisig`, and the release carries `latest.json`, the feed an installed steward reads
+from `releases/latest/download/latest.json`:
+
+```json
+{
+  "version": "X.Y.Z",
+  "pub_date": "2026-12-20T10:00:00Z",
+  "notes": "the release notes as plain text",
+  "signatures": { "<asset>": "<the text of <asset>.minisig>", ...one per asset }
+}
+```
+
+Each signature's trusted comment is `file:<asset>`, so it vouches for that one file name.
+Releases before the updater (0.1.0 and 0.1.1) have neither.
+
+### Install kind markers
+
+Each package carries a one-line file `install-kind` that tells the updater how the copy was
+installed, and so which asset replaces it. The Windows and Linux places were confirmed by
+unpacking local builds on 2026-12-18 (`PROGRESS.md`); the macOS ones are checked only on the
+macOS runner, which has not built them yet:
+
+| Package | Word | Where, relative to the unpacked package |
+|---|---|---|
+| NSIS setup | `nsis` | beside `steward.exe` in the install folder |
+| MSI | `msi` | beside `steward.exe` in the install folder |
+| `.deb` | `deb` | `usr/lib/steward-gui/install-kind` |
+| AppImage | `appimage` | `usr/lib/steward-gui/install-kind` inside the image |
+| `.dmg` and `.app.tar.gz` | `app` | `steward.app/Contents/Resources/install-kind` |
+| CLI archives | `archive` | in the top folder, and in the macOS archive also in `steward.app/Contents/Resources` |
+
+cargo-packager puts resources beside the executable for NSIS and WiX, in
+`usr/lib/<main binary>` for the `.deb` and the AppImage, and in `Contents/Resources` of the
+app before it signs the bundle; `stage` writes the archive's markers before `package` signs the
+archive's app, so `codesign --verify --strict` passes. A copy without a marker, a development
+build for one, never updates itself.
 
 ### Tools downloaded during the build
 
@@ -188,6 +243,39 @@ download` does not set it on Windows (checked 2026-12-18; on the Mac still to co
 clear it once:
 `Unblock-File` on Windows, `xattr -dr com.apple.quarantine steward.app steward` on macOS.
 
+## The updater's signing key
+
+The sign job signs with a minisign (Ed25519) key whose secret half is protected by a password
+(ADR-028). Its public half is built into steward as `steward_app::update::PUBLIC_KEY`, the
+second line of minisign's `.pub` file.
+
+- Made once, by hand, in WSL with Ubuntu's `minisign`, the tool the sign job uses:
+  `minisign -G -p steward.pub -s steward.key`, typing the password when it asks. Never
+  generated by a script or by cargo-packager's signer.
+- Two repository secrets, each added only with explicit approval: `STEWARD_SIGNING_KEY`, the
+  whole text of the secret key file `steward.key`, and `STEWARD_SIGNING_KEY_PASSWORD`, its
+  password. Only the sign job reads them, each only in the step that needs it; the build jobs,
+  the verify job and the release job never see them.
+- A backup of `steward.key` and its password lives in a password manager, never in the
+  repository or a file in it.
+- Changing the key: one release built with both public keys trusted and signed by the old
+  key, so every installed copy learns the new one; then the secret switches to the new key and
+  later releases trust only it.
+- A lost key or password cannot be recovered: copies that trust only that key never accept
+  another release, and each must be reinstalled by hand.
+- Until `PUBLIC_KEY` holds the real key, the verify job's test fails, since it checks with the
+  key built into steward and never with one from the environment. So no release can publish
+  before the real key is built in; the release that first carries the key is also the first
+  with signatures.
+
+What the verify job proves: with the code an installed steward runs (`steward_online::steward::
+feed` and `steward_app::update::verify`) and the built-in key, `latest.json` parses and names
+the workspace version; it signs exactly the release's files, each entry equal to that file's
+`.minisig`; every file verifies over its complete bytes with trusted comment `file:<name>`;
+and every file the updater would choose for an install kind and target is in the release. It
+cannot tell whether the code in a file is good: anyone who can push to `main` or start the
+workflow gets anything signed (`SECURITY.md`, "Updates").
+
 ## Signing
 
 Nothing that costs money (decided 2026-12-17): macOS ad hoc only, Windows
@@ -214,7 +302,8 @@ nothing for a public repository. The first run started while it was still privat
 become private again, GitHub bills per minute (ADR-014): Linux $0.006, Windows $0.010, macOS
 $0.062, with $12 included a month, rounding each job up to whole minutes. Estimates per
 published version at those prices: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
-($1.24), plan and release $0.01, so about $1.73. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
+($1.24), plan and release $0.01, so about $1.73. The sign and verify jobs (R2) add a few
+Linux minutes, not measured yet. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
 WSL on the development PC's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in
 `PROGRESS.md`.
 
@@ -222,7 +311,9 @@ WSL on the development PC's i7-12700K took 6 min 09 s. Measured times of the loc
 
 On `development`, on an explicit release request that names the version (ADR-016):
 
-1. `cargo update` as its own commit, after reading what changed (ADR-018).
+1. `cargo update` as its own commit, after reading what changed (ADR-018). The first release
+   with the updater needs the real public key in `steward_app::update::PUBLIC_KEY` and both
+   secrets ("The updater's signing key"); without them the sign or verify job stops it.
 2. `cargo run -p xtask --locked -- version <x.y.z>`; shorten the renamed section of
    `CHANGELOG.md` to brief notes ("Release notes"), update `docs/PROGRESS.md`, and commit.
 3. Run the five gates, the Linux gates with the aarch64 cross build, and the macOS type-check
@@ -243,9 +334,15 @@ Everything but the hosted run can be rehearsed locally:
   --out dist` on Windows and in WSL (also `package --target aarch64-unknown-linux-gnu` there).
   Run the job's pin step first, "Pin NSIS and WiX" with `RUNNER_TEMP` set or "Pin the AppImage
   tools" with `GITHUB_ENV` set, then export the `LDAI_RUNTIME_FILE` it wrote: `xtask
-  installers` refuses a build that downloads a tool. Then `xtask check-assets --dir` on a folder
-  with those assets and stand-ins for the macOS ones. The macOS packages are checked only on
+  installers` refuses a build that downloads a tool. The macOS packages are checked only on
   the macOS runner.
+- Signing and the feed in WSL, where Ubuntu's `minisign` is installed, never with the real
+  key: stand-ins named as the ten assets (or the packages above), a throwaway key made with
+  `printf 'pw\npw\n' | minisign -G -f -p k.pub -s k.key -c test`, then
+  `STEWARD_SIGNING_KEY_PASSWORD=pw xtask sign --dir <dir> --key k.key`, `xtask feed --dir
+  <dir>` and `xtask check-assets --dir <dir>` on the 21 files. To run the verify job's test on
+  them, put the throwaway public key into `PUBLIC_KEY` in a throwaway clone only, and run it
+  there with `STEWARD_RELEASE_DIR=<dir>`; never commit that key or a secret key.
 - The tag step in a throwaway clone, never pushed.
 - `actionlint .github/workflows/release.yml`.
 

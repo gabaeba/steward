@@ -12,6 +12,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 - `steward update` says whether a newer steward exists and shows its notes, and `steward check`
   says so too. It only reports for now; installing comes later.
+- Every release file comes with a minisign signature (`.minisig`), and each release carries
+  `latest.json`, which tells steward about the newest version.
 
 ## [0.1.1] - 2026-12-18
 

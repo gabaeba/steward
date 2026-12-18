@@ -135,7 +135,9 @@ checks signatures; nothing is installed yet.
   `verify` checks a file against the feed's signature with a given public key; `download`
   fetches a file and returns it only verified. `report` puts them together for
   `steward update`. `PUBLIC_KEY` is empty until the release key exists, so every file is
-  refused.
+  refused. The release tool writes each package's marker, signs every release file and writes
+  `latest.json`; the release workflow's verify job checks them with this module
+  (`RELEASING.md`).
 - The online check adds a disclosure for `steward` (unless turned off) and, after GitHub,
   asks the feed once. `CheckReport::steward` carries the result; nothing about it is stored,
   neither an answer nor a failed attempt.

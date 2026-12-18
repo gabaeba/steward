@@ -224,6 +224,18 @@ pub fn utc_day(seconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The UTC time of `seconds` since 1970 in RFC 3339 to the second, `2026-12-17T09:05:00Z`.
+pub fn utc_time(seconds: i64) -> String {
+    let second = seconds.rem_euclid(86_400);
+    format!(
+        "{}T{:02}:{:02}:{:02}Z",
+        utc_day(seconds),
+        second / 3600,
+        second / 60 % 60,
+        second % 60
+    )
+}
+
 /// Sets the version in Cargo.toml, Cargo.lock and CHANGELOG.md under `root`, and returns it.
 /// Every file is prepared before any is written, so a failure changes nothing.
 pub fn bump_version(root: &Path, request: &str, day: &str) -> Result<String> {
@@ -544,23 +556,32 @@ pub struct Target {
 pub struct Installer {
     /// cargo-packager's name for the format.
     pub format: &'static str,
+    /// The word its `install-kind` marker holds, which tells steward's updater how this copy
+    /// was installed.
+    pub kind: &'static str,
     /// How cargo-packager's output name ends; for `app` it is a folder, which `installers`
     /// archives.
     pub output: &'static str,
     /// The asset name, with `{version}` for the version.
     pub asset: &'static str,
     /// Paths, relative to where the installer unpacks, that must exist: each found as the last
-    /// whole components of an unpacked file's path (`find_file`). The first is the CLI.
+    /// whole components of an unpacked file's path (`find_file`). The first is the CLI, the last
+    /// the `install-kind` marker.
     pub required: &'static [&'static str],
 }
 
-const WINDOWS_INSTALLED: &[&str] = &["steward.exe", "steward-gui.exe"];
+/// The file that tells steward's updater how a copy was installed (`steward_app::update`). It
+/// holds the kind's word and a newline.
+pub const MARKER: &str = "install-kind";
+
+const WINDOWS_INSTALLED: &[&str] = &["steward.exe", "steward-gui.exe", "install-kind"];
 const MAC_APP: &[&str] = &[
     "steward.app/Contents/MacOS/steward",
     "steward.app/Contents/MacOS/steward-gui",
     "steward.app/Contents/Info.plist",
     "steward.app/Contents/Resources/steward.icns",
     "steward.app/Contents/_CodeSignature/CodeResources",
+    "steward.app/Contents/Resources/install-kind",
 ];
 
 pub const TARGETS: [Target; 4] = [
@@ -575,12 +596,14 @@ pub const TARGETS: [Target; 4] = [
         installers: &[
             Installer {
                 format: "nsis",
+                kind: "nsis",
                 output: "-setup.exe",
                 asset: "steward_{version}_x64-setup.exe",
                 required: WINDOWS_INSTALLED,
             },
             Installer {
                 format: "wix",
+                kind: "msi",
                 output: ".msi",
                 asset: "steward_{version}_x64_en-US.msi",
                 required: WINDOWS_INSTALLED,
@@ -595,6 +618,7 @@ pub const TARGETS: [Target; 4] = [
         installers: &[
             Installer {
                 format: "deb",
+                kind: "deb",
                 output: ".deb",
                 asset: "steward_{version}_amd64.deb",
                 required: &[
@@ -602,10 +626,12 @@ pub const TARGETS: [Target; 4] = [
                     "usr/bin/steward-gui",
                     "usr/share/applications/steward-gui.desktop",
                     "usr/share/icons/hicolor/256x256/apps/steward-gui.png",
+                    "usr/lib/steward-gui/install-kind",
                 ],
             },
             Installer {
                 format: "appimage",
+                kind: "appimage",
                 output: ".AppImage",
                 asset: "steward_{version}_amd64.AppImage",
                 required: &[
@@ -613,6 +639,7 @@ pub const TARGETS: [Target; 4] = [
                     "squashfs-root/usr/bin/steward-gui",
                     "squashfs-root/steward-gui.desktop",
                     "squashfs-root/AppRun",
+                    "squashfs-root/usr/lib/steward-gui/install-kind",
                 ],
             },
         ],
@@ -636,12 +663,14 @@ pub const TARGETS: [Target; 4] = [
         installers: &[
             Installer {
                 format: "dmg",
+                kind: "app",
                 output: ".dmg",
                 asset: "steward_{version}_aarch64.dmg",
                 required: MAC_APP,
             },
             Installer {
                 format: "app",
+                kind: "app",
                 output: ".app",
                 asset: "steward_{version}_aarch64.app.tar.gz",
                 required: MAC_APP,
@@ -708,6 +737,82 @@ pub fn asset_names(version: &str) -> Vec<String> {
             )
         })
         .collect()
+}
+
+/// The release's feed for steward's updater: the version, its notes and every asset's signature.
+pub const FEED: &str = "latest.json";
+
+/// Every file a release of `version` publishes: its assets, a minisign signature
+/// `<asset>.minisig` for each, and the feed.
+pub fn release_files(version: &str) -> Vec<String> {
+    let assets = asset_names(version);
+    let signatures: Vec<String> = assets
+        .iter()
+        .map(|asset| format!("{asset}.minisig"))
+        .collect();
+    assets
+        .into_iter()
+        .chain(signatures)
+        .chain([FEED.to_string()])
+        .collect()
+}
+
+/// minisign's arguments that sign `dir/asset` with the secret key `key` into
+/// `dir/asset.minisig`, with the trusted comment `file:<asset>` that steward's updater requires.
+/// minisign reads the key's password from its standard input.
+pub fn sign_args(dir: &Path, key: &Path, asset: &str) -> Vec<String> {
+    let file = dir.join(asset).to_string_lossy().into_owned();
+    vec![
+        "-S".to_string(),
+        "-s".to_string(),
+        key.to_string_lossy().into_owned(),
+        "-m".to_string(),
+        file.clone(),
+        "-t".to_string(),
+        format!("file:{asset}"),
+        "-x".to_string(),
+        format!("{file}.minisig"),
+    ]
+}
+
+/// `latest.json`: the version, when it was published (`utc_time`), its release notes and each
+/// asset's signature file as text, in the order given.
+pub fn feed_json(
+    version: &str,
+    pub_date: &str,
+    notes: &str,
+    signatures: &[(String, String)],
+) -> String {
+    let entries: Vec<String> = signatures
+        .iter()
+        .map(|(asset, text)| format!("    {}: {}", json(asset), json(text)))
+        .collect();
+    format!(
+        "{{\n  \"version\": {},\n  \"pub_date\": {},\n  \"notes\": {},\n  \"signatures\": {{\n{}\n  }}\n}}\n",
+        json(version),
+        json(pub_date),
+        json(notes),
+        entries.join(",\n")
+    )
+}
+
+/// Fails unless `text`, a marker's content, is `kind` and a newline, as `stage` and
+/// `installers` write it.
+pub fn check_marker(text: &str, kind: &str) -> Result<()> {
+    if text != format!("{kind}\n") {
+        return Err(format!("The {MARKER} marker holds {text:?}, not {kind:?}."));
+    }
+    Ok(())
+}
+
+/// The marker among `files` (an unpacked installer) that its CLI finds: the last required path,
+/// unpacked under the same folder as the first, the CLI.
+pub fn marker_file<'a>(installer: &Installer, files: &'a [String]) -> Option<&'a String> {
+    let (cli, marker) = (installer.required.first()?, installer.required.last()?);
+    let root = find_file(files, cli)?.strip_suffix(cli)?;
+    files
+        .iter()
+        .find(|file| file.strip_suffix(marker) == Some(root))
 }
 
 /// The asset name of an installer of `version`.
@@ -870,19 +975,21 @@ pub const DEB_DEPENDS: &str =
 /// one of its own (decided on 2026-12-18).
 pub const DEB_RECOMMENDS: &str = "mesa-vulkan-drivers";
 
-/// cargo-packager's configuration for the installers of `target`: the window as the main
+/// cargo-packager's configuration for one installer of `target`: the window as the main
 /// binary with the CLI beside it, from `binaries` (the release folder), into `out`, with the
-/// icons in `icons` (`crates/steward-gui/icons`). The Windows installers add the install
-/// folder to the current user's `PATH` (decided on 2026-12-18).
+/// icons in `icons` (`crates/steward-gui/icons`) and the file `marker` as the package's
+/// `install-kind` resource. The Windows installers add the install folder to the current user's
+/// `PATH` (decided on 2026-12-18).
 pub fn packager_config(
     target: &Target,
+    installer: &Installer,
     version: &str,
     binaries: &Path,
     out: &Path,
     icons: &Path,
+    marker: &Path,
 ) -> String {
     let path = |p: &Path| json(&p.to_string_lossy());
-    let formats: Vec<String> = target.installers.iter().map(|i| json(i.format)).collect();
     let mut pngs: Vec<String> = [32, 64, 128, 256, 512]
         .iter()
         .map(|side| path(&icons.join("png").join(format!("steward-{side}.png"))))
@@ -901,9 +1008,10 @@ pub fn packager_config(
   "targetTriple": {triple},
   "binariesDir": {binaries},
   "outDir": {out},
-  "formats": [{formats}],
+  "formats": [{format}],
   "binaries": [{{ "path": "steward-gui", "main": true }}, {{ "path": "steward" }}],
   "icons": [{icons}],
+  "resources": [{{ "src": {marker}, "target": {marker_name} }}],
   "deb": {{
     "packageName": "steward",
     "section": "utils",
@@ -930,15 +1038,18 @@ pub fn packager_config(
         triple = json(target.triple),
         binaries = path(binaries),
         out = path(out),
-        formats = formats.join(", "),
+        format = json(installer.format),
         icons = pngs.join(", "),
+        marker = path(marker),
+        marker_name = json(MARKER),
         ico = path(&icons.join("steward.ico")),
     )
 }
 
-/// Fails unless `names` are exactly the assets of `version`.
+/// Fails unless `names` are exactly the files a release of `version` publishes
+/// (`release_files`).
 pub fn check_assets(names: &[String], version: &str) -> Result<()> {
-    let expected = asset_names(version);
+    let expected = release_files(version);
     let missing: Vec<&String> = expected
         .iter()
         .filter(|name| !names.contains(name))
@@ -991,8 +1102,9 @@ pub fn archive_files(version: &str, target: &Target) -> Vec<String> {
         .binaries
         .iter()
         .map(|(_, path)| *path)
-        .chain(["README.md", "CHANGELOG.md"])
+        .chain(["README.md", "CHANGELOG.md", MARKER])
         .chain(target.app.then_some("steward.app/Contents/Info.plist"))
+        .chain(target.app.then_some(APP_MARKER))
         .map(|path| format!("{top}/{path}"))
         .collect();
     files.sort();
@@ -1023,8 +1135,13 @@ pub fn list_files(dir: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
+/// The archive's marker for the window in its `steward.app`.
+const APP_MARKER: &str = "steward.app/Contents/Resources/install-kind";
+
 /// Copies the release binaries of `target` from `root/target/{triple}/release`, README.md and
-/// CHANGELOG.md into a fresh `out/steward-{version}-{triple}/`, with `steward.app` on macOS.
+/// CHANGELOG.md into a fresh `out/steward-{version}-{triple}/`, with `steward.app` on macOS,
+/// and writes the `install-kind` marker `archive` beside the CLI and in the app's `Resources`,
+/// before `package` signs the app.
 pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<PathBuf> {
     let dir = out.join(package_name(version, target));
     let fail = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
@@ -1047,9 +1164,19 @@ pub fn stage(root: &Path, out: &Path, target: &Target, version: &str) -> Result<
         }
         fs::copy(&from, &to).map_err(|error| fail(&from, error))?;
     }
+    let mut written = vec![(dir.join(MARKER), "archive\n".to_string())];
     if target.app {
-        let plist = dir.join("steward.app/Contents/Info.plist");
-        fs::write(&plist, info_plist(version)).map_err(|error| fail(&plist, error))?;
+        written.push((dir.join(APP_MARKER), "archive\n".to_string()));
+        written.push((
+            dir.join("steward.app/Contents/Info.plist"),
+            info_plist(version),
+        ));
+    }
+    for (path, text) in written {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| fail(parent, error))?;
+        }
+        fs::write(&path, text).map_err(|error| fail(&path, error))?;
     }
     Ok(dir)
 }

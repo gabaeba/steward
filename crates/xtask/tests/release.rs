@@ -5,14 +5,17 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use steward_app::update::{Kind, install_kind};
 use xtask::{
     Facts, Plan, Release, RemoteTag, TARGETS, archive_files, archive_name, asset_names,
-    bump_version, check_assets, current_version, downloads, find_file, icns, ico, info_plist,
-    list_files, missing_files, next_version, packager_config, parse_releases, parse_version,
-    plan_notes, png_size, release_changelog, release_notes, release_plan, remote_tag, set_version,
-    stage, target, utc_day,
+    bump_version, check_assets, check_marker, current_version, downloads, feed_json, find_file,
+    icns, ico, info_plist, list_files, marker_file, missing_files, next_version, packager_config,
+    parse_releases, parse_version, plan_notes, png_size, release_changelog, release_files,
+    release_notes, release_plan, remote_tag, set_version, sign_args, stage, target, utc_day,
+    utc_time,
 };
 
 /// A fresh directory, removed when dropped.
@@ -475,7 +478,22 @@ fn the_changelog_day_is_the_utc_day() {
             day,
             "{seconds}"
         );
+        // The feed's time, to the second, as steward reads it back.
+        assert!(
+            utc_time(seconds).starts_with(&format!("{day}T")),
+            "{seconds}"
+        );
+        if seconds >= 0 {
+            assert_eq!(
+                steward_core::text::parse_utc(&utc_time(seconds)),
+                Some(seconds * 1000),
+                "{seconds}"
+            );
+        }
     }
+    assert_eq!(utc_time(1_798_761_599), "2026-12-31T23:59:59Z");
+    assert_eq!(utc_time(1_798_794_301), "2027-01-01T09:05:01Z");
+    assert_eq!(utc_time(-1), "1969-12-31T23:59:59Z");
 }
 
 #[test]
@@ -510,24 +528,106 @@ fn a_release_holds_the_cli_archives_and_the_installers() {
         archive_name("1.2.3", target("x86_64-pc-windows-msvc").unwrap()),
         "steward-1.2.3-x86_64-pc-windows-msvc.zip"
     );
-    let all = asset_names("1.2.3");
-    assert!(check_assets(&all, "1.2.3").is_ok());
-    let message = check_assets(&all[1..], "1.2.3").unwrap_err();
-    assert!(message.contains("x86_64-pc-windows-msvc.zip"), "{message}");
-    let without_msi: Vec<String> = all
+    // Each asset with its minisign signature beside it, and the updater's feed: 21 files.
+    let mut all: Vec<String> = expected
         .iter()
-        .filter(|n| !n.ends_with(".msi"))
-        .cloned()
+        .flat_map(|asset| [asset.to_string(), format!("{asset}.minisig")])
+        .chain(["latest.json".to_string()])
         .collect();
-    let message = check_assets(&without_msi, "1.2.3").unwrap_err();
-    assert!(message.contains("steward_1.2.3_x64_en-US.msi"), "{message}");
-    for stray in ["steward-1.2.3-x86_64-apple-darwin.tar.gz", "SHA256SUMS"] {
+    all.sort();
+    assert_eq!(all.len(), 21);
+    let mut files = release_files("1.2.3");
+    files.sort();
+    assert_eq!(files, all);
+    assert!(check_assets(&all, "1.2.3").is_ok());
+    for gone in [
+        "steward-1.2.3-x86_64-pc-windows-msvc.zip",
+        "steward_1.2.3_x64_en-US.msi",
+        "steward_1.2.3_amd64.deb.minisig",
+        "steward_1.2.3_aarch64.dmg.minisig",
+        "latest.json",
+    ] {
+        let fewer: Vec<String> = all.iter().filter(|n| *n != gone).cloned().collect();
+        let message = check_assets(&fewer, "1.2.3").unwrap_err();
+        assert!(message.contains(gone), "{message}");
+    }
+    for stray in [
+        "steward-1.2.3-x86_64-apple-darwin.tar.gz",
+        "steward-1.2.3-x86_64-apple-darwin.tar.gz.minisig",
+        "latest.json.minisig",
+        "steward_1.2.3_amd64.deb.sig",
+        "SHA256SUMS",
+    ] {
         let mut extra = all.clone();
         extra.push(stray.to_string());
         let message = check_assets(&extra, "1.2.3").unwrap_err();
         assert!(message.contains(stray), "{message}");
     }
-    assert!(check_assets(&asset_names("1.2.4"), "1.2.3").is_err());
+    // The packages alone are not a release, nor another version's files.
+    assert!(check_assets(&asset_names("1.2.3"), "1.2.3").is_err());
+    assert!(check_assets(&release_files("1.2.4"), "1.2.3").is_err());
+}
+
+#[test]
+fn each_asset_is_signed_for_its_own_name() {
+    let dir = Path::new("release");
+    let key = Path::new("/run/key");
+    for asset in asset_names("1.2.3") {
+        let file = dir.join(&asset).to_string_lossy().into_owned();
+        // The trusted comment names the file: steward's updater accepts nothing else.
+        assert_eq!(
+            sign_args(dir, key, &asset),
+            [
+                "-S",
+                "-s",
+                "/run/key",
+                "-m",
+                &file,
+                "-t",
+                &format!("file:{asset}"),
+                "-x",
+                &format!("{file}.minisig"),
+            ]
+        );
+    }
+}
+
+#[test]
+fn the_feed_reads_back_as_steward_reads_it() {
+    // A signature file as minisign 0.12 writes it, about 330 bytes.
+    let signature = |asset: &str| {
+        format!(
+            "untrusted comment: signature from minisign secret key\nRUQ{}\ntrusted comment: file:{asset}\n{}==\n",
+            "A".repeat(100),
+            "B".repeat(86)
+        )
+    };
+    let signatures: Vec<(String, String)> = asset_names("1.2.3")
+        .into_iter()
+        .map(|asset| {
+            let text = signature(&asset);
+            (asset, text)
+        })
+        .collect();
+    let notes = "A \"quoted\" summary with a back\\slash and é.\n\nAdded\n- One.\n- Two.";
+    let text = feed_json("1.2.3", &utc_time(1_798_794_301), notes, &signatures);
+    let feed = steward_online::steward::feed(text.as_bytes()).unwrap();
+    assert_eq!(feed.version, "1.2.3");
+    assert_eq!(feed.published_ms, Some(1_798_794_301_000));
+    assert_eq!(feed.notes, notes);
+    assert_eq!(feed.signatures.len(), 10);
+    for (asset, text) in &signatures {
+        assert_eq!(feed.signatures.get(asset), Some(text), "{asset}");
+    }
+    // Notes at steward's 8 KiB limit still leave the feed far below its 64 KiB cap.
+    let long = feed_json(
+        "1.2.3",
+        "2027-01-01T09:05:01Z",
+        &"é".repeat(4096),
+        &signatures,
+    );
+    assert!(long.len() < 16 << 10, "{}", long.len());
+    assert!(steward_online::steward::feed(long.as_bytes()).is_ok());
 }
 
 #[test]
@@ -540,26 +640,32 @@ fn each_installer_must_hold_the_window_and_the_cli() {
     assert_eq!(formats(linux), ["deb", "appimage"]);
     assert_eq!(formats(mac), ["dmg", "app"]);
     let files = |list: &[&str]| list.iter().map(|f| f.to_string()).collect::<Vec<_>>();
-    // Unpacked NSIS: both programs at the top, beside NSIS's own files.
+    // Unpacked NSIS: both programs and the marker at the top, beside NSIS's own files.
     let nsis = &windows.installers[0];
     assert!(
         missing_files(
             nsis,
-            &files(&["steward-gui.exe", "steward.exe", "uninstall.exe"])
+            &files(&[
+                "install-kind",
+                "steward-gui.exe",
+                "steward.exe",
+                "uninstall.exe"
+            ])
         )
         .is_empty()
     );
     assert_eq!(
         missing_files(nsis, &files(&["steward-gui.exe", "my-steward.exe"])),
-        ["steward.exe"]
+        ["steward.exe", "install-kind"]
     );
-    // The .deb: both programs in /usr/bin, a desktop entry and the icon.
+    // The .deb: both programs in /usr/bin, a desktop entry, the icon and the marker.
     let deb = &linux.installers[0];
     let unpacked = [
         "usr/bin/steward",
         "usr/bin/steward-gui",
         "usr/share/applications/steward-gui.desktop",
         "usr/share/icons/hicolor/256x256/apps/steward-gui.png",
+        "usr/lib/steward-gui/install-kind",
     ];
     assert!(missing_files(deb, &files(&unpacked)).is_empty());
     assert_eq!(
@@ -568,26 +674,31 @@ fn each_installer_must_hold_the_window_and_the_cli() {
     );
     assert_eq!(
         missing_files(deb, &files(&unpacked[..2])),
-        [unpacked[2], unpacked[3]]
+        [unpacked[2], unpacked[3], unpacked[4]]
     );
     // Whole path components only, anywhere a required path is matched.
     let mut other = unpacked.map(String::from).to_vec();
     other[0] = "xusr/bin/steward".to_string();
     assert_eq!(missing_files(deb, &other), ["usr/bin/steward"]);
-    // The macOS app: both programs, its Info.plist, its icon and its ad-hoc signature.
+    // The macOS app: both programs, its Info.plist, its icon, its ad-hoc signature and the
+    // marker.
     let app = [
         "Applications",
         "steward.app/Contents/Info.plist",
         "steward.app/Contents/MacOS/steward",
         "steward.app/Contents/MacOS/steward-gui",
         "steward.app/Contents/Resources/steward.icns",
+        "steward.app/Contents/Resources/install-kind",
         "steward.app/Contents/_CodeSignature/CodeResources",
     ];
     for installer in mac.installers {
         assert!(missing_files(installer, &files(&app)).is_empty());
         assert_eq!(
             missing_files(installer, &files(&app[..5])),
-            ["steward.app/Contents/_CodeSignature/CodeResources"]
+            [
+                "steward.app/Contents/_CodeSignature/CodeResources",
+                "steward.app/Contents/Resources/install-kind"
+            ]
         );
         // Another bundle whose name ends the same does not hold steward's CLI.
         let mut other = files(&app);
@@ -607,6 +718,240 @@ fn each_installer_must_hold_the_window_and_the_cli() {
             let cli = Path::new(installer.required[0]).file_name().unwrap();
             assert!(cli == "steward" || cli == "steward.exe", "{installer:?}");
         }
+    }
+}
+
+/// The workspace version, as the release tool reads it.
+fn workspace_version() -> String {
+    let root = repository();
+    current_version(&read(&root, "Cargo.toml"), &read(&root, "Cargo.lock")).unwrap()
+}
+
+/// Runs the release tool with `args`, `password` as STEWARD_SIGNING_KEY_PASSWORD and `path` as
+/// PATH; returns whether it succeeded and what it said on standard error.
+fn xtask(args: &[&Path], password: Option<&str>, path: &Path) -> (bool, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_xtask"));
+    command
+        .args(args)
+        .env("PATH", path)
+        .env_remove("STEWARD_SIGNING_KEY_PASSWORD");
+    if let Some(password) = password {
+        command.env("STEWARD_SIGNING_KEY_PASSWORD", password);
+    }
+    let output = command.output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn signing_needs_the_password_the_key_every_asset_and_minisign() {
+    let version = workspace_version();
+    let release = Temp::new();
+    let elsewhere = Temp::new();
+    let key = elsewhere.0.join("steward.key");
+    // A PATH without minisign.
+    let path = &elsewhere.0;
+    let sign = [
+        Path::new("sign"),
+        Path::new("--dir"),
+        &release.0,
+        Path::new("--key"),
+        &key,
+    ];
+    for password in [None, Some("")] {
+        let (ok, said) = xtask(&sign, password, path);
+        assert!(
+            !ok && said.contains("STEWARD_SIGNING_KEY_PASSWORD"),
+            "{said}"
+        );
+    }
+    // Every missing asset is named, and nothing is signed.
+    let assets = asset_names(&version);
+    for asset in &assets[1..] {
+        fs::write(release.0.join(asset), "package").unwrap();
+    }
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(
+        !ok && said.contains(&assets[0]) && said.contains("nothing was signed"),
+        "{said}"
+    );
+    fs::write(release.0.join(&assets[0]), "package").unwrap();
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(!ok && said.contains("No signing key"), "{said}");
+    fs::write(&key, "key").unwrap();
+    let (ok, said) = xtask(&sign, Some("pw"), path);
+    assert!(!ok && said.contains("Cannot run minisign"), "{said}");
+    assert_eq!(list_files(&release.0).unwrap().len(), 10);
+}
+
+/// Signing through a stand-in `minisign` script that records its arguments and standard input
+/// and exits with `FAKE_EXIT`.
+#[cfg(unix)]
+#[test]
+fn signing_runs_minisign_per_asset_with_the_password_and_stops_when_it_fails() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let version = workspace_version();
+    let release = Temp::new();
+    let bin = Temp::new();
+    let record = Temp::new();
+    let key = bin.0.join("steward.key");
+    fs::write(&key, "key").unwrap();
+    let assets = asset_names(&version);
+    for asset in &assets {
+        fs::write(release.0.join(asset), "package").unwrap();
+    }
+    let script = bin.0.join("minisign");
+    fs::write(
+        &script,
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FAKE_RECORD/args\"\ncat >> \"$FAKE_RECORD/stdin\"\nexit \"$FAKE_EXIT\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let sign = |exit: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
+            .args([
+                Path::new("sign"),
+                Path::new("--dir"),
+                &release.0,
+                Path::new("--key"),
+                &key,
+            ])
+            // The stand-in first, the system's tools for the script after it.
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.0.display()))
+            .env("STEWARD_SIGNING_KEY_PASSWORD", "pass word")
+            .env("FAKE_RECORD", &record.0)
+            .env("FAKE_EXIT", exit)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (ok, said) = sign("0");
+    assert!(ok, "{said}");
+    let expected: Vec<String> = assets
+        .iter()
+        .flat_map(|asset| sign_args(&release.0, &key, asset))
+        .collect();
+    assert_eq!(
+        read(&record.0, "args").lines().collect::<Vec<_>>(),
+        expected
+    );
+    assert_eq!(read(&record.0, "stdin"), "pass word\n".repeat(10));
+    // A refusal stops at the first asset.
+    fs::remove_file(record.0.join("args")).unwrap();
+    let (ok, said) = sign("2");
+    assert!(
+        !ok && said.contains(&format!("could not sign {}", assets[0])),
+        "{said}"
+    );
+    assert_eq!(read(&record.0, "args").lines().count(), 9);
+}
+
+#[test]
+fn the_feed_carries_the_versions_notes_and_every_signature() {
+    let version = workspace_version();
+    let release = Temp::new();
+    let empty = Temp::new();
+    let assets = asset_names(&version);
+    for (index, asset) in assets.iter().enumerate() {
+        let text = format!(
+            "untrusted comment: x\nRUQ{index}\ntrusted comment: file:{asset}\nsig{index}\n"
+        );
+        fs::write(release.0.join(format!("{asset}.minisig")), text).unwrap();
+    }
+    let feed = [Path::new("feed"), Path::new("--dir"), &release.0];
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let (ok, said) = xtask(&feed, None, &empty.0);
+    assert!(ok, "{said}");
+    let read_back =
+        steward_online::steward::feed(&fs::read(release.0.join("latest.json")).unwrap()).unwrap();
+    assert_eq!(read_back.version, version);
+    let published = read_back.published_ms.unwrap() / 1000;
+    let before = i64::try_from(before).unwrap();
+    assert!((before..before + 60).contains(&published), "{published}");
+    let notes = release_notes(&read(&repository(), "CHANGELOG.md"), &version).unwrap();
+    assert_eq!(
+        read_back.notes,
+        steward_core::text::clean_lines(&notes, 8 << 10)
+    );
+    assert_eq!(read_back.signatures.len(), 10);
+    for asset in &assets {
+        let file = read(&release.0, &format!("{asset}.minisig"));
+        assert_eq!(read_back.signatures.get(asset), Some(&file), "{asset}");
+    }
+    // A missing signature: no feed.
+    fs::remove_file(release.0.join("latest.json")).unwrap();
+    fs::remove_file(release.0.join(format!("{}.minisig", assets[3]))).unwrap();
+    let (ok, said) = xtask(&feed, None, &empty.0);
+    assert!(!ok && said.contains(&assets[3]), "{said}");
+    assert!(!release.0.join("latest.json").exists());
+}
+
+#[test]
+fn a_marker_holds_exactly_its_word() {
+    assert!(check_marker("nsis\n", "nsis").is_ok());
+    for wrong in ["msi\n", "nsis", "nsis\r\n", " nsis\n", "nsis\n\n", ""] {
+        assert!(check_marker(wrong, "nsis").is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn each_installer_carries_its_install_kind_where_steward_looks() {
+    let kinds: Vec<(&str, &str)> = TARGETS
+        .iter()
+        .flat_map(|t| t.installers)
+        .map(|i| (i.format, i.kind))
+        .collect();
+    // Both macOS formats carry the same bundle.
+    assert_eq!(
+        kinds,
+        [
+            ("nsis", "nsis"),
+            ("wix", "msi"),
+            ("deb", "deb"),
+            ("appimage", "appimage"),
+            ("dmg", "app"),
+            ("app", "app"),
+        ]
+    );
+    for installer in TARGETS.iter().flat_map(|t| t.installers) {
+        let marker = installer.required.last().unwrap();
+        assert!(marker.ends_with("install-kind"), "{installer:?}");
+        // The unpacked files, under a folder as an administrative MSI install puts them.
+        let temp = Temp::new();
+        for path in installer.required {
+            let path = temp.0.join("root").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, format!("{}\n", installer.kind)).unwrap();
+        }
+        // steward's own lookup finds the kind from the CLI and from the window, the first two.
+        for exe in &installer.required[..2] {
+            let found = install_kind(&temp.0.join("root").join(exe));
+            assert_eq!(found.map(Kind::id), Ok(installer.kind), "{exe}");
+        }
+        let files = list_files(&temp.0).unwrap();
+        assert_eq!(
+            marker_file(installer, &files),
+            Some(&format!("root/{marker}"))
+        );
+        // A marker under another folder than the CLI's is not the one it finds.
+        let moved: Vec<String> = files
+            .iter()
+            .map(|f| f.replace(&format!("root/{marker}"), marker))
+            .collect();
+        assert_eq!(marker_file(installer, &moved), None, "{installer:?}");
+        let nested: Vec<String> = files
+            .iter()
+            .map(|f| f.replace(&format!("root/{marker}"), &format!("root/x/{marker}")))
+            .collect();
+        assert_eq!(marker_file(installer, &nested), None, "{installer:?}");
     }
 }
 
@@ -633,10 +978,12 @@ fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
     let mac = target("aarch64-apple-darwin").unwrap();
     let config = packager_config(
         mac,
+        &mac.installers[0],
         "1.2.3",
         Path::new("C:\\b\\release"),
         Path::new("/o\"x"),
         Path::new("/i"),
+        Path::new("/m/install-kind"),
     );
     for expected in [
         r#""productName": "steward""#,
@@ -645,7 +992,9 @@ fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
         r#""targetTriple": "aarch64-apple-darwin""#,
         r#""binariesDir": "C:\\b\\release""#,
         r#""outDir": "/o\"x""#,
-        r#""formats": ["dmg", "app"]"#,
+        // One format per run, each with its own install-kind marker.
+        r#""formats": ["dmg"]"#,
+        r#""resources": [{ "src": "/m/install-kind", "target": "install-kind" }]"#,
         r#"[{ "path": "steward-gui", "main": true }, { "path": "steward" }]"#,
         r#""packageName": "steward""#,
         // What steward-gui links to, glibc from the Ubuntu 24.04 build, and the Vulkan loader
@@ -673,7 +1022,16 @@ fn cargo_packager_gets_the_window_as_main_binary_and_the_icons() {
     // administrator rights, and take it out again on uninstall (decided on 2026-12-18). The NSIS
     // code and the WiX fragment are JSON strings, so their quotes read \".
     let windows = target("x86_64-pc-windows-msvc").unwrap();
-    let config = packager_config(windows, "1.2.3", Path::new("b"), Path::new("o"), icons);
+    let config = packager_config(
+        windows,
+        &windows.installers[1],
+        "1.2.3",
+        Path::new("b"),
+        Path::new("o"),
+        icons,
+        Path::new("m"),
+    );
+    assert!(config.contains(r#""formats": ["wix"]"#), "{config}");
     for expected in [
         // NSIS, before the install section: the user's Path, the folder appended after a ";".
         r#""preinstallSection": "#,
@@ -722,26 +1080,35 @@ fn each_archive_holds_its_binaries_readme_and_changelog() {
             &[
                 "CHANGELOG.md",
                 "README.md",
+                "install-kind",
                 "steward-gui.exe",
                 "steward.exe",
             ],
         ),
         (
             "x86_64-unknown-linux-gnu",
-            &["CHANGELOG.md", "README.md", "steward", "steward-gui"],
+            &[
+                "CHANGELOG.md",
+                "README.md",
+                "install-kind",
+                "steward",
+                "steward-gui",
+            ],
         ),
         (
             "aarch64-unknown-linux-gnu",
-            &["CHANGELOG.md", "README.md", "steward"],
+            &["CHANGELOG.md", "README.md", "install-kind", "steward"],
         ),
         (
             "aarch64-apple-darwin",
             &[
                 "CHANGELOG.md",
                 "README.md",
+                "install-kind",
                 "steward",
                 "steward.app/Contents/Info.plist",
                 "steward.app/Contents/MacOS/steward-gui",
+                "steward.app/Contents/Resources/install-kind",
             ],
         ),
     ];
@@ -783,6 +1150,18 @@ fn each_archive_holds_its_binaries_readme_and_changelog() {
             let gui = staged.join("steward.app/Contents/MacOS/steward-gui");
             assert_eq!(fs::read_to_string(gui).unwrap(), "steward-gui");
         }
+        // Every program in the archive finds the marker `archive`, as steward looks for it.
+        for (_, path) in target.binaries {
+            assert_eq!(
+                install_kind(&staged.join(path)),
+                Ok(Kind::Archive),
+                "{triple} {path}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(staged.join("install-kind")).unwrap(),
+            "archive\n"
+        );
         // Staging again starts from an empty folder.
         fs::write(staged.join("left-over"), "").unwrap();
         stage(&root.0, &out.0, target, "1.2.3").unwrap();

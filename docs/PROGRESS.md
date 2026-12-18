@@ -994,6 +994,52 @@ Checked afterwards on this PC, nothing installed:
   glibc 2.39 at most. Its CLI and the AppImage's, unpacked, printed `steward 0.1.1`.
 - The tag `v0.1.1` is annotated, at `36585cd`.
 
+## R2: updater, pass 2: markers, signing and the feed (2026-12-18)
+
+Made locally from the release build of 0.1.1 plus this pass, on the development PC and in
+Ubuntu-26.04 on WSL2, nothing installed. The Windows tools were those R1 pinned; in WSL the
+workflow's "Pin the AppImage tools" step ran first (four sums OK). Every package was unpacked
+again by `xtask` and once more by hand:
+
+| Package | Marker, as unpacked | Size (bytes) |
+|---|---|---|
+| NSIS setup (`7z`) | `install-kind` beside `steward.exe`, `nsis` | 11,362,307 |
+| MSI (`msiexec /a`) | `PFiles/steward/install-kind` beside `steward.exe`, `msi` | 13,996,032 |
+| Windows zip | `steward-0.1.1-x86_64-pc-windows-msvc/install-kind`, `archive` | 13,488,978 |
+| `.deb` (`dpkg-deb`) | `usr/lib/steward-gui/install-kind`, `deb` | 23,342,204 |
+| AppImage (`--appimage-extract`) | `squashfs-root/usr/lib/steward-gui/install-kind`, `appimage` | 22,268,408 |
+| Linux x86_64 archive | top folder, `archive` | 23,369,231 |
+| Linux arm64 archive | top folder, `archive` | 5,365,297 |
+
+Each marker is the word and a newline. The macOS `.dmg`, `.app.tar.gz` and archive are made
+only on the macOS runner.
+
+| Run | Time |
+|---|---|
+| `xtask installers` on Windows, one cargo-packager run per format (R1: both in one run, 28 s) | 42 s, then 37 s |
+| `xtask package` on Windows | 3.7 s |
+| `xtask installers` in WSL (R1: 21 s) | 15 s |
+| `xtask package` in WSL, x86_64 and arm64 | 2 s and 1 s |
+| `xtask sign` with Ubuntu's minisign 0.12 and a throwaway password-protected key, ten assets | 16.5 s |
+| the release-files test on the 21 files, with the throwaway key built in | 1.6 s |
+
+`latest.json` for 0.1.1's notes and ten signatures was 4,441 bytes, against the reader's
+64 KiB cap. The rehearsal, on the seven real packages and three macOS stand-ins: `sign`
+refused without the password, with a wrong one (minisign exit 2, nothing written), with the
+`.deb` missing and without minisign on `PATH`; `check-assets` refused 20 files and an extra
+`SHA256SUMS` and accepted the 21; `minisign -V` passed on all ten. The release-files test
+failed with the built-in (empty) key, passed in a throwaway clone with the throwaway key, and
+failed there on each of twelve broken folders: a changed byte, a `.minisig` swapped (with and
+without the feed agreeing), a package and its signature gone, the feed naming 0.1.2, a missing
+`.minisig`, an extra unsigned file, a package unsigned in both places, a signature by another
+key, a signature carrying another file's comment, and a file the updater asks for missing
+everywhere.
+
+Gates passed on Windows (264 tests, 4 ignored) and on Linux with the aarch64 cross build (265,
+2 ignored); `actionlint` passed. 27 xtask tests; 56 rules each broken once, every break
+caught by a test, and two more (a wrong marker word, the marker packaged into another folder)
+each stopped `xtask installers`.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

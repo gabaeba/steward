@@ -10,20 +10,24 @@
 //!                                  Archive the release binaries and check the archive.
 //!   installers --target <triple> --out <dir>
 //!                                  Make the target's installers with cargo-packager and check each.
-//!   check-assets --dir <dir>       Require exactly the version's assets in <dir>.
+//!   sign --dir <dir> --key <file>  Sign each asset in <dir> with minisign into <asset>.minisig;
+//!                                  the key's password comes from STEWARD_SIGNING_KEY_PASSWORD.
+//!   feed --dir <dir>               Write <dir>/latest.json from the notes and the signatures.
+//!   check-assets --dir <dir>       Require exactly the version's files in <dir>.
 //!   icons --dir <dir>              Pack <dir>/png into steward.ico and <dir>/png/macos into
 //!                                  steward.icns.
 
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Command, ExitCode, Stdio};
 
 use xtask::{
-    DEB_DEPENDS, DEB_RECOMMENDS, Facts, Installer, Plan, Result, Target, archive_files,
-    archive_name, bump_version, check_assets, current_version, downloads, find_file, icns, ico,
-    installer_name, list_files, missing_files, package_name, packager_config, parse_releases,
-    plan_notes, png_size, release_notes, release_plan, remote_tag, stage, target, utc_day,
+    DEB_DEPENDS, DEB_RECOMMENDS, FEED, Facts, Installer, MARKER, Plan, Result, Target,
+    archive_files, archive_name, asset_names, bump_version, check_assets, check_marker,
+    current_version, downloads, feed_json, find_file, icns, ico, installer_name, list_files,
+    marker_file, missing_files, package_name, packager_config, parse_releases, plan_notes,
+    png_size, release_notes, release_plan, remote_tag, sign_args, stage, target, utc_day, utc_time,
 };
 
 fn main() -> ExitCode {
@@ -47,14 +51,17 @@ fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// Today's UTC day, `2026-12-17`.
-fn today() -> Result<String> {
+/// Seconds since 1970.
+fn now() -> Result<i64> {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|error| format!("The clock is before 1970: {error}"))?;
-    Ok(utc_day(
-        i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX),
-    ))
+    Ok(i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Today's UTC day, `2026-12-17`.
+fn today() -> Result<String> {
+    Ok(utc_day(now()?))
 }
 
 fn read(path: &Path) -> Result<String> {
@@ -175,6 +182,36 @@ fn run(args: &[String]) -> Result<()> {
                 println!("{} ({} bytes)", path.display(), bytes.len());
             }
         }
+        "sign" => {
+            let [dir, key] = options(rest, &["dir", "key"])?
+                .try_into()
+                .map_err(|_| USAGE)?;
+            sign(
+                &root,
+                Path::new(&required(dir, "dir")?),
+                Path::new(&required(key, "key")?),
+            )?;
+        }
+        "feed" => {
+            let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
+            let dir = PathBuf::from(required(dir, "dir")?);
+            let version = version(&root)?;
+            let notes = release_notes(&read(&root.join("CHANGELOG.md"))?, &version)?;
+            let signatures = asset_names(&version)
+                .into_iter()
+                .map(|asset| {
+                    let text = read(&dir.join(format!("{asset}.minisig")))?;
+                    Ok((asset, text))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let path = dir.join(FEED);
+            fs::write(
+                &path,
+                feed_json(&version, &utc_time(now()?), &notes, &signatures),
+            )
+            .map_err(|error| format!("Cannot write {}: {error}", path.display()))?;
+            println!("{}", path.display());
+        }
         "check-assets" => {
             let [dir] = options(rest, &["dir"])?.try_into().map_err(|_| USAGE)?;
             let dir = PathBuf::from(required(dir, "dir")?);
@@ -188,7 +225,7 @@ fn run(args: &[String]) -> Result<()> {
                 })
                 .collect::<Result<Vec<_>>>()?;
             check_assets(&names, &version)?;
-            println!("{} holds every asset of {version}.", dir.display());
+            println!("{} holds every file of {version}.", dir.display());
         }
         _ => return Err(USAGE.to_string()),
     }
@@ -211,7 +248,60 @@ fn pngs(dir: &Path) -> Result<Vec<Vec<u8>>> {
         .collect()
 }
 
-const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | check-assets --dir dir | icons --dir dir";
+const USAGE: &str = "Usage: cargo run -p xtask -- version [x.y.z|patch|minor|major] | notes | plan --repo owner/name --branch name | package --target triple --out dir | installers --target triple --out dir | sign --dir dir --key file | feed --dir dir | check-assets --dir dir | icons --dir dir";
+
+/// Signs every asset of the version in `dir` with minisign and the secret key `key`, whose
+/// password `STEWARD_SIGNING_KEY_PASSWORD` holds. Nothing is signed unless every asset is there.
+fn sign(root: &Path, dir: &Path, key: &Path) -> Result<()> {
+    let password = std::env::var("STEWARD_SIGNING_KEY_PASSWORD")
+        .ok()
+        .filter(|password| !password.is_empty())
+        .ok_or("Set STEWARD_SIGNING_KEY_PASSWORD to the signing key's password.")?;
+    let version = version(root)?;
+    let assets = asset_names(&version);
+    let missing: Vec<&String> = assets
+        .iter()
+        .filter(|asset| !dir.join(asset).is_file())
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} lacks {missing:?}; nothing was signed.",
+            dir.display()
+        ));
+    }
+    if !key.is_file() {
+        return Err(format!("No signing key at {}.", key.display()));
+    }
+    for asset in &assets {
+        let mut child = Command::new("minisign")
+            .args(sign_args(dir, key, asset))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("Cannot run minisign; is it installed? {error}"))?;
+        // minisign reads the password from its standard input when that is not a terminal.
+        let written = child
+            .stdin
+            .take()
+            .map(|mut stdin| stdin.write_all(format!("{password}\n").as_bytes()));
+        let result = child
+            .wait_with_output()
+            .map_err(|error| format!("minisign: {error}"))?;
+        if !result.status.success() {
+            return Err(format!(
+                "minisign could not sign {asset} ({}): {}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr).trim()
+            ));
+        }
+        if let Some(Err(error)) = written {
+            return Err(format!("Cannot pass the password to minisign: {error}"));
+        }
+        println!("{asset}.minisig");
+    }
+    Ok(())
+}
 
 fn plan(root: &Path, repo: &str, branch: &str) -> Result<()> {
     let valid = |part: &str| {
@@ -312,42 +402,49 @@ fn installers(root: &Path, triple: &str, out: &Path) -> Result<()> {
     let out = &std::path::absolute(out).map_err(|error| format!("{}: {error}", out.display()))?;
     let work = out.join(format!("packager-{triple}"));
     fresh(&work)?;
-    let made = work.join("out");
-    let config = work.join("packager.json");
     let binaries = root.join("target").join(triple).join("release");
     let icons = root.join("crates").join("steward-gui").join("icons");
-    fs::write(
-        &config,
-        packager_config(target, &version, &binaries, &made, &icons),
-    )
-    .map_err(|error| format!("{}: {error}", config.display()))?;
-    let formats: Vec<&str> = target.installers.iter().map(|i| i.format).collect();
-    // Verbose, so that every download shows in the log.
-    let log = output(
-        Path::new("cargo"),
-        &[
-            "packager",
-            "-v",
-            "--config",
-            &config.to_string_lossy(),
-            "--formats",
-            &formats.join(","),
-        ],
-        root,
-    )?;
-    let downloaded = downloads(&log);
-    if !downloaded.is_empty() {
-        return Err(format!(
-            "cargo-packager downloaded its tools during the build: {downloaded:?}. Pin them \
-             first, as the release job does (RELEASING.md, \"Tools downloaded during the build\")."
-        ));
-    }
-    let made_names: Vec<String> = fs::read_dir(&made)
-        .map_err(|error| format!("Cannot list {}: {error}", made.display()))?
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .collect();
+    // One run per format, each with its own install-kind marker.
     for installer in target.installers {
+        let format = installer.format;
+        let made = work.join(format!("out-{format}"));
+        let marker = work.join(format!("marker-{format}")).join(MARKER);
+        fresh(marker.parent().unwrap_or(&work))?;
+        fs::write(&marker, format!("{}\n", installer.kind))
+            .map_err(|error| format!("{}: {error}", marker.display()))?;
+        let config = work.join(format!("packager-{format}.json"));
+        fs::write(
+            &config,
+            packager_config(
+                target, installer, &version, &binaries, &made, &icons, &marker,
+            ),
+        )
+        .map_err(|error| format!("{}: {error}", config.display()))?;
+        // Verbose, so that every download shows in the log.
+        let log = output(
+            Path::new("cargo"),
+            &[
+                "packager",
+                "-v",
+                "--config",
+                &config.to_string_lossy(),
+                "--formats",
+                format,
+            ],
+            root,
+        )?;
+        let downloaded = downloads(&log);
+        if !downloaded.is_empty() {
+            return Err(format!(
+                "cargo-packager downloaded its tools during the build: {downloaded:?}. Pin them \
+                 first, as the release job does (RELEASING.md, \"Tools downloaded during the build\")."
+            ));
+        }
+        let made_names: Vec<String> = fs::read_dir(&made)
+            .map_err(|error| format!("Cannot list {}: {error}", made.display()))?
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
         let found: Vec<&String> = made_names
             .iter()
             .filter(|name| name.ends_with(installer.output))
@@ -472,6 +569,13 @@ fn check_unpacked(target: &Target, installer: &Installer, dir: &Path, version: &
             installer.format
         ));
     }
+    let marker = marker_file(installer, &files).ok_or_else(|| {
+        format!(
+            "The {} installer has no {MARKER} where its CLI looks for it; it holds {files:?}.",
+            installer.format
+        )
+    })?;
+    check_marker(&read(&dir.join(marker))?, installer.kind)?;
     let path_of = |end: &str| find_file(&files, end).map(|file| dir.join(file));
     if target.triple == xtask::HOST
         && let Some(cli) = path_of(installer.required[0])
@@ -557,6 +661,9 @@ fn package(root: &Path, triple: &str, out: &Path) -> Result<()> {
             "{} holds {found:?}, expected {expected:?}.",
             archive.display()
         ));
+    }
+    for marker in found.iter().filter(|file| file.ends_with(MARKER)) {
+        check_marker(&read(&check.join(marker))?, "archive")?;
     }
     let unpacked = check.join(&name);
     if target.triple == xtask::HOST {

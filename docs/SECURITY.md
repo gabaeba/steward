@@ -240,7 +240,8 @@ is installed yet. The rules a release file must pass before steward uses it:
   newer and nothing is downloaded. A 404 for the feed means the latest release
   publishes no update information yet (0.1.1 has none).
 - The file is chosen by a pure function of the install kind (the
-  `install-kind` marker a release package carries beside the executable), the
+  `install-kind` marker every release package carries, beside the executable,
+  in `usr/lib/steward-gui` or in the app bundle's `Resources`), the
   target steward was built for and the version, with the release's own file
   names. A copy without a marker, or with an unknown one, is "not installed
   from a release" and never updates itself. A `.deb` gets a notice with the
@@ -254,6 +255,17 @@ is installed yet. The rules a release file must pass before steward uses it:
   are all refused. No bytes are returned before that check passed.
 - Until the release key exists, no key is built in and every file is refused
   ("no signing key is built into this steward").
+
+The release side (`RELEASING.md`, "The updater's signing key"): only the
+release workflow's `sign` job gets the password-protected secret key and its
+password, as repository secrets, each only in the step that uses it; it signs
+every file with Ubuntu's `minisign` and deletes the key in a step that always
+runs. The build jobs, which compile and run third-party code, never see the
+key. A `verify` job without secrets and with read-only permission then runs
+the updater's own feed parser and signature check, with the key built into
+steward, on every file and on `latest.json`; the release job publishes only
+after it passed, so a release whose files the installed copies would refuse
+is never published, and none can be published while no key is built in.
 
 What a signature does not protect against: it proves that a file came from
 steward's release pipeline, not that the code in it is good. Anyone who can
