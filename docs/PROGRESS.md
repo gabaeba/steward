@@ -937,6 +937,39 @@ rendered with headless Edge from a page that sizes the SVG: opened directly, the
 off-centre and cut, because headless Edge keeps a minimum window width. 19 xtask tests; 67
 rules each broken once, every break caught.
 
+### Pinned packaging tools, PATH and the Vulkan dependency (2026-12-18)
+
+Made locally from the release build of 0.1.0 on the development PC and in Ubuntu-26.04 on WSL2,
+nothing installed. Each `xtask installers` run went through an HTTP(S) proxy where nothing
+listens, so any download would have failed:
+
+| Run | Result |
+|---|---|
+| "Pin NSIS and WiX" step, run locally with Git Bash | four sums OK; NSIS and WixTools laid out in `%LOCALAPPDATA%\.cargo-packager` |
+| Windows installers with those tools | both built and checked in 28 s (48 s the first time); setup 11,332,762 bytes, MSI 13,950,976 |
+| the same with `ApplicationID.dll` removed from the folder | cargo-packager recreated the folder and tried `nsis-3.09.zip` through the proxy, failed; with the network open `xtask installers` refused the build, listing its three downloads |
+| "Pin the AppImage tools" step in WSL | four sums OK, `LDAI_RUNTIME_FILE` written to `GITHUB_ENV` |
+| `.deb` and AppImage with those tools | both built and checked in 21 s; `.deb` 23,310,398 bytes, AppImage 22,219,256; the AppImage's first 944,632 bytes are the runtime 20251108 except the 16-byte `.digest_md5` appimagetool fills in (one built from `continuous` differs in 467,196 of them) |
+| the same without `LDAI_RUNTIME_FILE` | appimagetool printed "Downloading runtime file from …/continuous/runtime-x86_64" and failed through the proxy; with the network open `xtask installers` refused the build |
+| "Pin create-dmg" step on Linux, `shasum` and a stand-in home | sum OK; the `.dmg` itself is made only on the macOS runner |
+
+The setup carries `ApplicationID.dll` (SHA-256 `f6851dcb…`), byte-identical to the DLL in the
+plugin's own release 1.1. The rendered `installer.nsi` runs `-AddToUserPath` between
+`EarlyChecks` and `Install`, and the uninstaller's `un.onUninstSuccess` removes the folder. That
+NSIS code, built with the pinned NSIS and run on a test key under `HKCU\Software` instead of
+`HKCU\Environment`, passed 22 cases: no or an empty `Path`, appending after `;`, already there
+(also in other case), a subfolder that is not the folder, `%VAR%` entries kept, removal of every
+copy, the value deleted when only the folder was left, and the limits (987 + 1 + 35 characters
+appended, 988 left alone; a 1,100-character `Path` left alone both ways). The MSI's `Environment`
+table holds `=-PATH` with `[~];[INSTALLDIR]` (user variable, appended, removed on uninstall) in
+component `UserPath` (registry key path under HKCU) of feature `External`. The user's own `Path`
+was the same before and after every build and check. The `.deb`: `Depends: libc6 (>= 2.39),
+libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0, libvulkan1`, `Recommends:
+mesa-vulkan-drivers`, `Priority: optional`; `dpkg-deb` warns that it has no `Maintainer`.
+
+Gates passed on Windows and on Linux with the aarch64 cross build; `actionlint` passed. 20
+xtask tests; 82 rules each broken once, every break caught.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
