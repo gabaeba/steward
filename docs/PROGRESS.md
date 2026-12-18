@@ -790,6 +790,64 @@ Found on the way:
   code, because Cargo then merges the features of shared crates. The 0.6 MiB that M7 shows as
   growth since M6 can be this alone.
 
+## R1: release pipeline (2026-12-17)
+
+Built on `development`: `rust-toolchain.toml` (1.100.1), version-less internal path
+dependencies, the release tool `crates/xtask` and `.github/workflows/release.yml` in place of
+`ci.yml` (ADR-026, `RELEASING.md`). Nothing pushed to `beta` or `main`, no workflow run, no
+tag, no release.
+
+Toolchain: the pinned toolchain already had clippy and rustfmt on Windows and in WSL. In WSL it
+needed `aarch64-unknown-linux-gnu`, `aarch64-apple-darwin` and `x86_64-apple-darwin` for the
+cross build and the macOS type-check; they were added. `rustup toolchain install` without
+`--no-self-update` updated rustup on Windows from 1.29.3 to 1.29.4 on the way, so the workflow
+passes that flag. With it, in an empty `RUSTUP_HOME` in WSL, the command installed 1.100.1 with
+the minimal profile plus clippy and rustfmt, as CI's step needs.
+
+The build jobs' commands, run locally with a cold target folder for the job's target:
+
+| Step | Ubuntu-26.04 (WSL), fresh clone | Windows |
+|---|---|---|
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | 40 s | warm, not measured |
+| `cargo test --workspace --locked --release --target <host>` | 132 s, 241 passed, 1 ignored | 569 s (the first run failed one xtask test that had been edited during the run; the rerun on the commit passed 241, 3 ignored) |
+| `cargo build --workspace --locked --release --target <host>` after the tests | 44 s | 153 s |
+| aarch64 cross build without the window | 77 s | |
+| `xtask package` | 15 s (x86_64), 1 s (aarch64) | 8 s |
+
+The release build after the tests still compiles part of the tree again (on Windows the GPUI
+crates, `serde_json`, the steward crates): Cargo merges different features with the
+dev-dependencies.
+
+| Archive (0.1.0, unbumped) | Bytes | Contents |
+|---|---|---|
+| `steward-0.1.0-x86_64-pc-windows-msvc.zip` | 13,423,498 | `steward.exe` 10,449,920, `steward-gui.exe` 22,494,208, README, CHANGELOG |
+| `steward-0.1.0-x86_64-unknown-linux-gnu.tar.gz` | 23,332,672 | `steward` 15,433,720, `steward-gui` 52,440,088, README, CHANGELOG |
+| `steward-0.1.0-aarch64-unknown-linux-gnu.tar.gz` | 5,340,248 | `steward` 13,012,776, README, CHANGELOG |
+
+- The packaged `steward --version` printed `steward 0.1.0` on Windows and in WSL, from the
+  archive `xtask package` had unpacked.
+- Highest glibc symbol version needed, built on Ubuntu 26.04 (`objdump -T`): `steward` 2.39,
+  `steward-gui` 2.43, aarch64 `steward` 2.39. Hence the `ubuntu-24.04` runner (glibc 2.39).
+- `xtask check-assets` passed on a folder with these three archives and a stand-in for macOS,
+  and failed with the macOS one missing and with an extra Intel Mac name.
+- `xtask plan` against the repository: 0 releases and no tags; `beta` would publish 0.1.0 as a
+  beta, `main` as a stable release, `development` nothing.
+- In a throwaway clone with a local bare repository as `origin`: `version 0.1.0` refused (not
+  greater), `version patch` changed `Cargo.toml` (1 line), `Cargo.lock` (8 lines, one per
+  workspace crate) and `CHANGELOG.md` (a heading dated by the UTC day, which was already
+  2026-12-18); the tag step made an annotated tag by `github-actions[bot]`; `git ls-remote`
+  then listed it with its `^{}` line at HEAD; `plan` said publish with `tagged=true`, and
+  after another commit "already tags another commit". `notes --since` the version itself
+  printed nothing and succeeded; it now fails.
+- The 15 xtask tests were checked by breaking each of 43 rules once in a throwaway clone
+  (`mutate-release.js`, outside the repository): every break made a test fail.
+- `actionlint` 1.7.12: no errors. shellcheck is not installed, so the `run:` scripts were not
+  checked by it.
+- The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+- Not run: the macOS packaging (`codesign` and the `.app`; there is no Mac here), the hosted
+  workflow, `cargo-deny-action`, and the steps on GitHub's runners. `cargo deny check` passed
+  as the fifth gate on Windows; cargo-deny is not installed in WSL.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
