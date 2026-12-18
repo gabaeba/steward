@@ -369,11 +369,21 @@ described in [RELEASING.md](RELEASING.md).
 The first release also gives M8 what it waits for: CI on macOS, and a build to install
 for the manual tests at the end.
 
-## Phase 3: Controlled maintenance
+## Phase 3: Controlled maintenance (decided on 2026-12-18, in progress)
 
 Policy engine with autonomy levels 0-3 (default 1), action planning,
 approvals, controlled execution, append-only audit log, safe Windows-to-WSL
-orchestration.
+orchestration. Brief sections 13 and 14; decisions in ADR-029.
+
+| # | Pass | Status |
+|---|---|---|
+| 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | next |
+| 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx, uv tool and rustup updates as the user, with verification, locking and recovery | planned |
+| 3 | The window's Actions and Policies pages | planned |
+| 4 | Level 3 standing authorizations | later, after real runs of pass 2 |
+
+A fresh-context review of everything that executes comes before the release that ships it.
+Nothing elevates in Phase 3: apt, Chocolatey and the other managers stay plan-only.
 
 ## Phase 4: Developer intelligence
 

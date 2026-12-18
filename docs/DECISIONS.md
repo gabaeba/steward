@@ -886,3 +886,76 @@ Decided on 2026-12-18, before the key was made:
 - The MSI's wait in the user's data folder before Windows Installer elevates stays an accepted
   risk (`SECURITY.md`, "Known limitations").
 
+## ADR-029: Controlled maintenance (Phase 3)
+
+Status: accepted on 2026-12-18, before any Phase 3 code. Phase 3 is the first code that changes
+the user's system; the updater (ADR-028) is the precedent for its rules.
+
+1. First slice. Pass 1 executes nothing: policies, the planner and `steward plan`, which
+   prepares actions and shows each one's exact command (Level 2 at most). Pass 2 executes, after
+   a yes per action, updates of npm global packages, pipx applications, uv tools and rustup
+   toolchains, on Windows and in running WSL distros, as the user steward runs as (in WSL the
+   distro's default user). Approvals and the audit history come with that pass, since without
+   execution they would record nothing. Everything else that has an update (cargo install, pip
+   user packages, pnpm globals, apt, Chocolatey) is planned and shown with its command for the
+   user to run. winget is never run (Phase 2 decision 5). The window's pages for actions and
+   policies come after the CLI.
+2. Autonomy levels 0 (observe), 1 (observe and recommend, the default) and 2 (prepare actions
+   for approval) now. Level 3 comes later, after the executor has real runs, as standing
+   authorizations the user creates: a scope (environment, manager, allowed labels, at most a
+   minor-version jump), an expiry, revoked by deleting it. Until scheduling (Phase 5) exists
+   they would run only when the user starts maintenance. A policy file that asks for Level 3
+   is refused.
+3. Policies live in `policies.json` beside `config.json`, written atomically like the settings.
+   Unlike the settings (ADR-024), it is parsed strictly: an unknown field, rule or value makes
+   steward refuse to plan or execute and name the file, because an ignored restriction fails
+   open; scans, checks and labels keep working. `steward data delete` does not remove it.
+4. Policy levels: global, environment (the host or one WSL distro), manager and package. The
+   most specific rule that matches decides (package, then manager, then environment, then
+   global); among rules equally specific a block beats a level and the lower level beats the
+   higher, so the order of the file never matters. Machine and operating-system levels come with
+   multi-machine sync (Phase 6), registered repositories with Phase 4.
+5. Mandatory restrictions are code, and no policy can lift them:
+   - never start a stopped WSL distro without that action's own yes; never touch
+     `docker-desktop*` distros; never shut WSL down (ADR-007);
+   - never run anything outside the typed allowlist of managers and commands; no shell string,
+     no command from a website, release note, document or model; a name or version becomes an
+     argument only after the ecosystem's character check, and never when it starts with `-`;
+   - never install a release labelled "Skip this release";
+   - never act on "Insufficient information" or "Manual migration required";
+   - never elevate without that action's yes, and never at Level 3;
+   - never update kernels, drivers, the operating system or WSL itself; no distribution upgrade,
+     restart or shutdown.
+   Only "Security update recommended", "Safe to update" and "Update with caution" (marked as
+   the higher risk) become actions. "Wait for further validation" does not; the waiting periods
+   are settings (`updates.*`).
+6. Approval is per action and bound to what the user saw: `steward apply <id>` shows the action
+   again and asks on a terminal, or needs `--yes` without one, as `steward check` does. The yes
+   is recorded against a hash of the exact command, target and versions, so a plan that changed
+   since needs a new yes.
+7. The audit history is a table in steward's database: every state change of an action is a new
+   row, and triggers refuse updates and deletes, so steward's own code cannot rewrite it. No
+   links to scans, which retention prunes. `steward data export` includes it; `steward data
+   delete` removes it with everything else and says so. No hash chain: whoever can edit the
+   file could recompute one.
+8. Execution: the action installs the exact version its label judged (`name@version`, never
+   "latest"), after probing the installed version again; a change refuses it. It is verified by
+   the manager's own offline listing showing the target version, then a scan. A rollback is
+   offered only as a new action, when the registry still lists the previous version, and is
+   called a reinstall; a rustup channel has none. One action at a time on the machine, under a
+   lock file. Cancelling is possible only before the command starts; a timeout per manager stops
+   it and records it as interrupted, state unknown. An action a crash left running is marked
+   interrupted at the next start and never retried by itself. Execution has its own runner: the
+   scan's forces npm and uv offline and stops at 15 s.
+9. No elevation in Phase 3. steward still never asks for administrator or root rights. Actions
+   that need them (Chocolatey, apt, Program Files) are only planned, with the command to run.
+10. Network and third-party code: an approved action runs a package manager that contacts its
+    own configured registry, which steward neither reads nor controls, and runs code from the
+    package and its dependencies while installing. steward's own HTTP rules do not change. Each
+    action's disclosure says so before it runs: environment and user, the manager's absolute
+    path, the exact command, the package with installed and target versions, the label and its
+    reasons, the registry contact, that package code runs, how it is verified, the rollback or
+    none, the timeout and what the audit history records.
+11. The manual tests (M8's remaining part) stay at the end, with one exception: once 0.1.2
+    carries the signing key, the next release, the first with Phase 3, is the update 0.1.2
+    installs, so the updater's first real Windows updates run then.
