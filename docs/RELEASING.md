@@ -270,10 +270,10 @@ second line of minisign's `.pub` file.
   built-in keys.
 - A lost key or password cannot be recovered: copies that trust only that key never accept
   another release, and each must be reinstalled by hand.
-- Until `PUBLIC_KEY` holds the real key, the verify job's test fails, since it checks with the
-  key built into steward and never with one from the environment. So no release can publish
-  before the real key is built in; the release that first carries the key is also the first
-  with signatures.
+- The key was made on 2026-12-18 in Ubuntu-26.04 (key id DE0E3064ACF26819) and its public half
+  is built in. The verify job's test checks with the key built into steward and never with one
+  from the environment, so a build with an empty or another key fails it and nothing publishes.
+  The first release that carries the key is also the first with signatures.
 
 What the verify job proves: with the code an installed steward runs (`steward_online::steward::
 feed` and `steward_app::update::verify`) and the built-in key, `latest.json` parses and names

@@ -104,7 +104,7 @@ cargo test -p steward-app --locked --test release_assets -- --ignored --nocaptur
 ```
 
 The release-files test checks with `steward_app::update::PUBLIC_KEY`, never a key from the
-environment, so it fails while that constant is empty. To rehearse it, sign stand-ins with a
+environment, so it fails on files signed with another key, and when the constant is empty. To rehearse it, sign stand-ins with a
 throwaway key and put that key's public half into the constant in a throwaway clone only
 (`RELEASING.md`, "Local dry run").
 

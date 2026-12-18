@@ -820,8 +820,9 @@ passes, all three built. The first reads the feed, chooses the file and checks s
 release file in a `sign` job, writes `latest.json` and checks them all in a `verify` job
 before the release job may publish (`RELEASING.md`). The third installs: `steward update`
 asks before installing (or takes `--yes`), the window's Settings has an Updates card with
-Check for updates and Install, and each install kind has its step. A release still waits for
-the signing key: until it is built in, every file is refused and no release can publish.
+Check for updates and Install, and each install kind has its step. A release waited for the
+signing key until 2026-12-18, when it was made and built in (key id DE0E3064ACF26819); until
+then every file was refused and no release could publish.
 `SECURITY.md`, "Updates", holds the verification rules and the install steps as built.
 
 1. Mechanism: an updater of steward's own on `steward-online`'s HTTPS client, which stays the

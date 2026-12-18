@@ -6,8 +6,8 @@
 //! STEWARD_RELEASE_DIR=/path/to/release cargo test -p steward-app --locked --test release_assets -- --ignored
 //! ```
 //!
-//! It uses the public key built into steward, never one from the environment, so it fails while
-//! `update::PUBLIC_KEY` is empty: no release can publish before the real key is built in.
+//! It uses the public key built into steward, never one from the environment, so a release signed
+//! with another key, or a build whose `update::PUBLIC_KEY` is empty, fails it and does not publish.
 
 #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
 

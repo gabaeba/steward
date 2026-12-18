@@ -134,8 +134,8 @@ user's yes, installs it.
   to the `.deb` notice. `latest` asks the feed through a `Session` and compares versions;
   `verify` checks a file against the feed's signature with a given public key; `download`
   fetches a file and returns it only verified. `report` puts them together for
-  `steward update`. `PUBLIC_KEY` is empty until the release key exists, so every file is
-  refused. The release tool writes each package's marker, signs every release file and writes
+  `steward update`. `PUBLIC_KEY` is the release key (key id DE0E3064ACF26819, built in on
+  2026-12-18); with an empty key every file would be refused. The release tool writes each package's marker, signs every release file and writes
   `latest.json`; the release workflow's verify job checks them with this module
   (`RELEASING.md`).
 - The online check adds a disclosure for `steward` (unless turned off) and, after GitHub,

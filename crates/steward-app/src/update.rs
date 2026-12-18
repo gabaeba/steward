@@ -15,9 +15,9 @@ use steward_online::fetch::Session;
 use steward_online::steward::{self, Feed, plain_version};
 use steward_online::{Source, Transport};
 
-/// The public key of steward's release signing key: the second line of minisign's `.pub`
-/// file. Empty until that key exists, and while it is empty every file is refused.
-pub const PUBLIC_KEY: &str = "";
+/// The public key of steward's release signing key, key id DE0E3064ACF26819: the second line of
+/// minisign's `.pub` file. Made on 2026-12-18; an empty key would refuse every file.
+pub const PUBLIC_KEY: &str = "RWQZaPKsZDAO3n2tMYcd7sHvdz8Ed78a1pO25WLPDeVpRK6xmtAgPTgr";
 /// The running version.
 pub const INSTALLED: &str = env!("CARGO_PKG_VERSION");
 /// The target this steward was built for, as release files name it. Empty for a target steward
@@ -880,6 +880,12 @@ mod tests {
     const PACKAGE: &[u8] = include_bytes!("../tests/fixtures/update/package.bin");
     const ASSET: &str = "steward_0.2.0_x64-setup.exe";
     const GOOD: &str = include_str!("../tests/fixtures/update/good.minisig");
+
+    /// A truncated or mispasted key would refuse every release; the verify job alone would find it.
+    #[test]
+    fn the_built_in_key_is_a_minisign_public_key() {
+        assert!(PublicKey::from_base64(PUBLIC_KEY).is_ok());
+    }
 
     fn key() -> &'static str {
         include_str!("../tests/fixtures/update/test.pub")

@@ -305,8 +305,8 @@ uses it:
   must be exactly `file:<name>`. So a signature for another file, version or
   format, by another key, a missing one, changed bytes and a changed comment
   are all refused. No bytes are returned before that check passed.
-- Until the release key exists, no key is built in and every file is refused
-  ("no signing key is built into this steward").
+- The release key (key id DE0E3064ACF26819) is built in since 2026-12-18. A build with an
+  empty key refuses every file ("no signing key is built into this steward").
 
 Installing (`steward_app::update::install`) needs the user's yes: the answer
 to "Install steward X now? [y/N]" on a terminal, `steward update --yes` (which
@@ -386,7 +386,7 @@ key. A `verify` job without secrets and with read-only permission then runs
 the updater's own feed parser and signature check, with the key built into
 steward, on every file and on `latest.json`; the release job publishes only
 after it passed, so a release whose files the installed copies would refuse
-is never published, and none can be published while no key is built in.
+is never published, and none can be published by a build without the key.
 
 What a signature does not protect against: it proves that a file came from
 steward's release pipeline, not that the code in it is good. Anyone who can
