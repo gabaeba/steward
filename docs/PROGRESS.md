@@ -1137,6 +1137,23 @@ file's place, a run of the CLI's tests, and then each break was caught too. Afte
 family came to decide how a command is written and rustup became plan-only (ADR-029 item 1),
 the whole set ran again with three more rules: all 91 caught.
 
+## Phase 3, pass 2: approvals, the action history and execution (2026-12-18)
+
+`steward apply`, `steward history`, reinstalls and schema v9 (ADR-029, amended on 2026-12-18).
+No action has run on a real package manager yet: no test runs one, and the real runs with
+throwaway packages come next.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 317 passed, 4 ignored | pass: 318 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`; the macOS
+runner (steward's own timer killing the process group) is compiled and type-checked only.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

@@ -965,3 +965,48 @@ the user's system; the updater (ADR-028) is the precedent for its rules.
 11. The manual tests (M8's remaining part) stay at the end, with one exception: once 0.1.2
     carries the signing key, the next release, the first with Phase 3, is the update 0.1.2
     installs, so the updater's first real Windows updates run then.
+
+Decided on 2026-12-18, before pass 2:
+
+- Real runs use throwaway packages only: npm `semver` 7.6.3 on the Windows host (prefix
+  `%APPDATA%\npm`, user rights) and under nvm's node 22 in Ubuntu-26.04; `pycowsay` 0.0.0.1
+  through pipx with `six` injected; `cowsay` 6.0 through uv with `--with six`. Every setup
+  install, action and cleanup needs its own yes to that exact command.
+- The audit history keeps the exit code, the duration and, on failure only, one cleaned line:
+  `CommandOutput::failure()`, the manager's first output line cut to 120 characters. The full
+  output is shown live, each line cleaned, and never stored.
+- Execution runs in the environment steward runs in (the Windows host, a Linux or macOS host,
+  or the distro when steward runs inside WSL) and, from steward on Windows, in a running WSL
+  distro through `wsl.exe`. Anything else stays recommended, with the reason. The planner
+  takes these two facts (the local selector and whether steward runs on Windows) as input and
+  stays pure.
+- In a distro, and on Linux, the command runs under `/usr/bin/timeout --kill-after=30s <N>s`;
+  steward's own timer at N + 60 s is the backstop (it kills `wsl.exe`, or the command's process
+  group). A distro without `/usr/bin/timeout` is refused. macOS has no `timeout`: there
+  steward's own timer at N kills the process group. On the Windows host a timeout kills the
+  whole process tree with `%SystemRoot%\System32\taskkill.exe /T /F /PID <pid>` (npm.cmd runs
+  cmd.exe, which runs node; killing cmd.exe alone leaves node running).
+- The command runs off steward's console (`CREATE_NO_WINDOW`, or its own process group), so
+  Ctrl+C reaches only steward. Ctrl+C before the command starts cancels (recorded
+  `cancelled`); once started, steward ignores it and says that the action cannot be stopped
+  and when its timeout ends it.
+- The lock file (`actions.lock` in steward's data directory, never beside `--db`) covers
+  actions only; scans and checks keep working. `steward apply` needs the answers behind the
+  action from the last 24 hours (`steward plan` keeps using 7 days).
+- No action starts while an action whose newest row is `interrupted` may still run: until its
+  `started` time plus its manager's timeout plus 90 s. This covers a steward killed during the
+  command, which kept running with the lock free, and `timeout`'s 30 s after its TERM. The
+  refusal records nothing.
+- States: `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`.
+  Every approval ends with one of the last five, or stays open until recovery marks it
+  `interrupted`. An insert onto an existing id is refused too, since `INSERT OR REPLACE`
+  deletes without firing delete triggers.
+- After an action only the environment it changed is scanned.
+- The yes is recorded against the action's id, which is the hash of item 6. A reinstall (item
+  8) is a new action with its own id, offered after a verified update while the scan shows its
+  target, at Level 2 only, and only when the registry's answer from the last 24 hours lists the
+  old version and does not withdraw it; the user approves its id, never the original's.
+- The execution environment is discovery's guard list without `npm_config_offline` and
+  `UV_OFFLINE`, plus `UV_PYTHON_DOWNLOADS=never` (uv 0.13.17), so uv cannot download a Python
+  from a host the disclosure never names.
+- Pass 2 is not released by itself: the next release comes after pass 3.

@@ -16,6 +16,7 @@ steward-core = { path = "../steward-core" }
 steward-discovery = { path = "../steward-discovery" }
 steward-online = { path = "../steward-online" }
 steward-store = { path = "../steward-store" }
+tokio = { version = "1.54.2", features = ["process", "time", "io-util", "rt", "macros"] }
 tracing = "0.1.45"
 
 [lints]
@@ -27,3 +28,6 @@ tempfile = "3.27.0"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.191"

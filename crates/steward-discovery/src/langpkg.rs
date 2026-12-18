@@ -127,6 +127,31 @@ pub(crate) async fn stdout<E: Exec>(
     }
 }
 
+/// The packages one manager install lists, with the command, own-dir-first script and parser
+/// the scan uses, so a check before and after a maintenance action reads exactly what a scan
+/// reads. `manager` is `npm`, `pipx` or `uv`; `program` is the manager install the scan found.
+pub async fn list<E: Exec>(
+    exec: &E,
+    unix: bool,
+    manager: &str,
+    program: &str,
+) -> Result<Vec<Component>, String> {
+    match manager {
+        // npm exits 1 when it reports problems but still prints the listing.
+        "npm" => {
+            let o = run(exec, unix, program, NPM_ARGS).await?;
+            match parse_npm(&o.stdout_text(), program) {
+                Ok((comps, _)) => Ok(comps),
+                Err(_) if !o.success() => Err(o.failure()),
+                Err(e) => Err(e),
+            }
+        }
+        "pipx" => parse_pipx(&stdout(exec, unix, program, PIPX_ARGS).await?),
+        "uv" => parse_uv(&stdout(exec, unix, program, UV_ARGS).await?),
+        other => Err(format!("no listing for {other}")),
+    }
+}
+
 /// What one manager's listings produced.
 #[derive(Default)]
 pub(crate) struct Listing {

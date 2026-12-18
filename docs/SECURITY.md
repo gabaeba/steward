@@ -11,16 +11,18 @@ nothing it does not have to, and keep what it learns local.
   this list (see "Network access"), and asks for its own latest release only
   in such a check, when you run `steward update` or when you press Check for
   updates or Install in the window (see "Updates"). Scans, every other command
-  and the rest of the desktop window stay offline.
+  and the rest of the desktop window stay offline. steward itself contacts nothing
+  in `steward apply`; the package manager it runs contacts its registry, as the
+  action's disclosure says.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights and has no code path that elevates. The one
   elevation is Windows Installer's own administrator prompt when an MSI copy
   of steward updates itself: msiexec asks for it, steward never does.
 - Read-only discovery: no install, update, removal, service start or config
-  write. Discovery stays read-only in Phase 3 too: actions are planned apart
-  from it (see "Maintenance actions"), and so far steward runs none of them.
-  Running them (Phase 3, pass 2) will require a yes per action and an audit
-  trail.
+  write. Discovery stays read-only in Phase 3 too: actions are planned and run
+  apart from it (see "Maintenance actions"). steward runs an approved action
+  only after a yes for that action's id, and records the approval, the start
+  and the result in an append-only history.
 - Minimal collection: steward does not read browser data, cookies, SSH or GPG
   keys, tokens, shell history or documents. It lists directory entries on
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
@@ -44,20 +46,23 @@ nothing it does not have to, and keep what it learns local.
 |---|---|
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
-| steward ↔ local database | Parameterized SQL only; newer schema versions refused. |
+| steward ↔ local database | Parameterized SQL only; newer schema versions refused. The action history refuses updates, deletes and replacing inserts by trigger. |
+| steward ↔ the package managers it runs | Only `steward apply`, only an npm, pipx or uv action prepared for approval, only after the user's yes for its id. The program is the manager install the scan listed, run by absolute path with argv from the typed table, never through a shell, stdin closed, with `ACTION_ENV`, off steward's console and under the manager's timeout. Its output is untrusted text: each line is cleaned before it is shown, and only the first error line (cut to 120 characters, then cleaned) is stored. Its exit code alone never makes an action verified: the manager's own offline listing must show the new version. See "Maintenance actions". |
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It asks for steward's own feed only when the user presses Check for updates, and downloads and installs a newer steward only when the user presses Install steward X (see "Updates"). It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs no command of its own besides the scan's probes and, after Install steward X, the update's own steps (the setup, msiexec, `tar`, and the new copy it starts before quitting): "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
-| AI providers, privileged execution, registered repos, managed environments | Do not exist yet. Each will be a separate boundary with its own review. |
+| AI providers, privileged execution, registered repos, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
 
 ## Threats
 
 | Threat | Mitigation now | Later |
 |---|---|---|
-| Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. The planner builds each command as argv from a fixed table per manager, after the name and version passed their character checks and never when either starts with `-` (see "Maintenance actions"). | The same argv runs in pass 2, through `WslExec` in a distro. |
+| Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. The planner builds each command as argv from a fixed table per manager, after the name and version passed their character checks and never when either starts with `-` (see "Maintenance actions"). `steward apply` runs exactly that argv; in a distro the `wsl.exe` argv is built by a pure, tested function that validates the distro name and the program the same way. | |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
-| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. steward installs nothing except a newer steward, signed with its key, after you said yes; a changed or unsigned steward file is refused before it is written ("Updates"). | Never auto-update without policy approval. |
+| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. Besides a newer steward, signed with its key, steward installs only the exact version an action names, after a Level 2 policy and your yes for that action, on answers from the last 24 hours; a changed or unsigned steward file is refused before it is written ("Updates"). Installing a package runs its code, as the disclosure says. | Never auto-update without policy approval. |
+| Running an action twice, or two at once | One machine-wide lock (`actions.lock` in the data directory) for actions; recovery marks what a stopped steward left open as interrupted and never retries it; no action starts while an interrupted command may still run (its start, its timeout and 90 s). | |
+| A history rewritten to hide an action | Triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id; nothing prunes it. Anyone who can write the file can still delete it, as with the database itself. | |
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
 | Path traversal / symlink attacks | Discovery only lists fixed directories and resolves links for display (`readlink -f`, `canonicalize`); it never follows a link to write. macOS bundle scan reads only `<bundle>/Contents/Info.plist`. | Action execution will resolve and validate targets. |
 | Privilege escalation | No elevation code. Programs run with the user's rights. An MSI update runs msiexec, whose Windows Installer asks for administrator rights itself; steward never does. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
@@ -67,13 +72,13 @@ nothing it does not have to, and keep what it learns local.
 
 ## Maintenance actions (Phase 3)
 
-Decided in ADR-029. Pass 1 plans and shows; it runs nothing.
+Decided in ADR-029. `steward plan` plans and shows; only `steward apply` runs an action.
 
-What `steward plan` does: it reads the latest scans and the stored answers as `steward updates`
-does, and `policies.json`; it turns each labelled update of a known manager into an action with
-its exact command and disclosure. It contacts nothing, writes nothing (no database row, no
-file), starts no process and asks for no rights. `steward policy path` and `steward policy show`
-only read the policy file. Nothing in pass 1 executes, approves or records an action.
+What `steward plan` does: it reads the latest scans, the stored answers as `steward updates`
+does, the action history and `policies.json`; it turns each labelled update of a known manager
+into an action with its exact command and disclosure, and lists the reinstalls of verified
+actions. It contacts nothing, writes nothing (no database row, no file), starts no process and
+asks for no rights. `steward policy path` and `steward policy show` only read the policy file.
 
 Mandatory restrictions, in code, applied before any policy, each with its own reason and test:
 
@@ -106,6 +111,41 @@ An action's disclosure says that the manager contacts the registry it is configu
 steward does not read, and that installing runs code from the package and its dependencies
 (apt's and Chocolatey's scripts with root or administrator rights). Running such a command
 yourself has those effects, whatever steward checked.
+
+### Running an action (pass 2)
+
+- Approval: `steward apply <id>` runs only an action or a reinstall the plan prepared for
+  approval, and only after the disclosure was shown and the user said yes on the terminal or
+  passed `--yes`; `--json` and a missing terminal never ask. A reinstall is a new action with
+  its own id and its own yes, never the original's. The answers behind an action must be from
+  the last 24 hours; a reinstall needs the registry's answer from the last 24 hours to list the
+  old version and not withdraw it.
+- What runs where: in the environment steward runs in (the Windows host, a Linux or macOS
+  host, or the distro when steward runs inside WSL) and, from Windows, in a running WSL distro
+  through `wsl.exe`. Anything else stays for the user to run. steward never starts a distro for
+  an action: the host's `wsl.exe --list --verbose`, which starts none, must list it as
+  `Running` right before the command.
+- Runner: the manager install the scan listed, by absolute path, argv only, stdin closed,
+  `ACTION_ENV` (the probe guards without `npm_config_offline` and `UV_OFFLINE`, plus
+  `UV_PYTHON_DOWNLOADS=never` so uv cannot fetch a Python the disclosure does not name), off
+  steward's console (`CREATE_NO_WINDOW`, or its own process group on unix) so Ctrl+C reaches
+  only steward. On the Windows host it runs in the empty probe directory, and a timeout kills
+  the whole process tree with `%SystemRoot%\System32\taskkill.exe /T /F /PID`. In a distro and
+  on Linux it runs under `/usr/bin/timeout --kill-after=30s <N>s` (a distro without it is
+  refused), with steward's own timer at N + 60 s as a backstop; on macOS, which has no
+  `timeout`, steward's timer at N kills the process group.
+- Lock and recovery: one action at a time per machine, through `actions.lock` in the data
+  directory (never beside `--db`); scans and checks do not take it. An action left `approved`
+  or `started` by a stopped steward becomes `interrupted` and is never retried, and no other
+  action starts until the interrupted command's start, its timeout and 90 s have passed.
+- Ctrl+C cancels until the command starts (`cancelled`); after that steward says the command
+  cannot be stopped and when its timeout ends it.
+- Verification: `verified` only when the command exited 0 and the manager's listing (the
+  scan's own command and parser) shows the new version; then only that environment is scanned.
+- What is recorded: every step as a row of `action_history` with the action's full identity
+  (machine, environment, key, manager, package, versions, argv), its state, time, exit code,
+  duration and, on failure, one cleaned line (the manager's first error line, at most 120
+  characters). The full output is shown live, each line cleaned, and never stored.
 
 ## Network access (Phase 2)
 
@@ -451,7 +491,17 @@ and cannot change a classification or start an action.
   as typing its name in a shell, but steward does it automatically. Use
   `steward capabilities` and `STEWARD_LOG=debug` to see what ran.
 - Killing `wsl.exe` on timeout stops the Windows-side client; the Linux
-  process may finish on its own.
+  process may finish on its own. For an action steward's backstop does the same: stopping the
+  command inside the distro is left to `/usr/bin/timeout`.
+- A distro that stops between the check that it is running and the command is started again
+  by `wsl.exe` to run that command.
+- Closing the terminal kills steward but not a command it started off its console: the command
+  runs on with the lock free. The history then shows it `started`, recovery marks it
+  `interrupted`, and no action starts until its timeout and 90 s have passed.
+- A steward on Windows and a steward inside a WSL distro do not share a lock: each has its own
+  data directory, so both could run an action in that distro at once.
+- On macOS no `timeout` wraps the command; only steward's own timer stops it, and only while
+  steward runs.
 - `snap --version` and `snap list` talk to snapd, which may be
   socket-activated.
 - Chocolatey appends to `C:\ProgramData\chocolatey\logs\chocolatey.log` on

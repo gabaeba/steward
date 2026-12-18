@@ -1092,8 +1092,9 @@ impl Root {
             String::new()
         };
         let detail = format!(
-            "This deletes the database {} with all scan history and stored answers, the \
-             settings file {}{registry}. It cannot be undone.",
+            "This deletes the database {} with all scan history, stored answers and the \
+             history of maintenance actions, the settings file {}{registry}. It cannot be \
+             undone.",
             self.db.display(),
             self.config.display()
         );

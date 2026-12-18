@@ -18,7 +18,7 @@ steward-core = { path = "../steward-core" }
 steward-discovery = { path = "../steward-discovery" }
 steward-online = { path = "../steward-online" }
 steward-store = { path = "../steward-store" }
-tokio = { version = "1.54.2", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "signal"] }
 tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 
 [dev-dependencies]

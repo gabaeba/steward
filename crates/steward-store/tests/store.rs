@@ -9,7 +9,9 @@ use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
     Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
 };
-use steward_store::{FailedAttempt, RETENTION, Store, StoreError, is_expected};
+use steward_store::{
+    ActionEvent, ActionState, FailedAttempt, RETENTION, Store, StoreError, is_expected,
+};
 
 fn machine() -> Machine {
     Machine {
@@ -95,7 +97,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.schema_version().unwrap(), 9);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -110,7 +112,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.schema_version().unwrap(), 9);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -127,17 +129,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 8,
+            supported: 9,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v8 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v9 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v8() {
+fn v1_database_migrates_to_v9() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -150,7 +152,7 @@ fn v1_database_migrates_to_v8() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 8);
+    assert_eq!(store.schema_version().unwrap(), 9);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -260,7 +262,7 @@ fn v1_database_migrates_to_v8() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 8);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 9);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -285,7 +287,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 8);
+        assert_eq!(t.join().unwrap().unwrap(), 9);
     }
 }
 
@@ -605,14 +607,15 @@ fn answers_that_lack_newer_facts_are_asked_again() {
                 .save_evidence(&[answer("npm"), answer("endoflife")])
                 .unwrap();
         }
-        // Neither v6 nor v7 changed a table, so without v8's table this is the file an older
-        // steward leaves.
+        // Neither v6 nor v7 changed a table, so without the tables of v8 and v9 this is the file
+        // an older steward leaves.
         let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute_batch("DROP TABLE failed_attempts").unwrap();
+        conn.execute_batch("DROP TABLE failed_attempts; DROP TABLE action_history")
+            .unwrap();
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 8);
+        assert_eq!(store.schema_version().unwrap(), 9);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -736,4 +739,167 @@ fn a_failed_attempt_is_kept_until_an_answer_or_expiry() {
     let left = store.all_failed_attempts().unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].subject, lodash, "the one from 10 is gone");
+}
+
+fn event(action_id: &str, state: ActionState, at_ms: i64) -> ActionEvent {
+    ActionEvent {
+        id: 0,
+        action_id: action_id.into(),
+        state,
+        at_ms,
+        machine: "box".into(),
+        environment: "wsl:Ubuntu-26.04".into(),
+        key: "npm:/usr/local/bin/npm:semver".into(),
+        manager: "npm".into(),
+        package: "semver".into(),
+        installed: "7.6.2".into(),
+        target: "7.6.3".into(),
+        argv: vec![
+            "/usr/local/bin/npm".into(),
+            "install".into(),
+            "--global".into(),
+            "semver@7.6.3".into(),
+        ],
+        exit_code: None,
+        duration_ms: None,
+        detail: None,
+    }
+}
+
+#[test]
+fn the_action_history_keeps_every_row_in_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    assert!(store.action_history().unwrap().is_empty());
+    let failed = ActionEvent {
+        exit_code: Some(1),
+        duration_ms: Some(4200),
+        // Escape sequences and direction tricks are dropped; the rest is cut to 500 bytes.
+        detail: Some(format!("\u{1b}[31mexit 1:\u{202e} x{}", "é".repeat(400))),
+        ..event("a1", ActionState::Failed, 3)
+    };
+    let rows = [
+        event("a1", ActionState::Approved, 1),
+        event("a1", ActionState::Started, 2),
+        failed,
+    ];
+    for r in &rows {
+        store.record_action(r).unwrap();
+    }
+    let stored = store.action_history().unwrap();
+    assert_eq!(stored.len(), 3);
+    assert!(stored[0].id < stored[1].id && stored[1].id < stored[2].id);
+    for (s, r) in stored.iter().zip(&rows).take(2) {
+        assert_eq!(&ActionEvent { id: 0, ..s.clone() }, r, "exact roundtrip");
+    }
+    let detail = stored[2].detail.as_deref().unwrap();
+    assert!(detail.starts_with("[31mexit 1: xé"), "{detail}");
+    assert_eq!(
+        detail.len(),
+        499,
+        "cut on a character boundary at 500 bytes"
+    );
+    assert_eq!(
+        (stored[2].exit_code, stored[2].duration_ms),
+        (Some(1), Some(4200))
+    );
+}
+
+#[test]
+fn the_action_history_is_append_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let store = Store::open(&path).unwrap();
+    let id = store
+        .record_action(&event("a1", ActionState::Approved, 1))
+        .unwrap();
+    let before = store.action_history().unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    for sql in [
+        "UPDATE action_history SET state = 'verified'".to_string(),
+        "DELETE FROM action_history".to_string(),
+        format!(
+            "INSERT OR REPLACE INTO action_history (id, action_id, state, at, machine, environment,
+                key, manager, package, installed, target, argv)
+             VALUES ({id}, 'a1', 'verified', 9, 'm', 'host', 'k', 'npm', 'p', '1', '2', '[]')"
+        ),
+    ] {
+        let e = conn.execute_batch(&sql).unwrap_err();
+        assert!(e.to_string().contains("append-only"), "{sql}: {e}");
+    }
+    assert_eq!(
+        store.action_history().unwrap(),
+        before,
+        "the row is unchanged"
+    );
+    // A state outside the list is refused by the table itself.
+    let unknown = conn.execute_batch(
+        "INSERT INTO action_history (action_id, state, at, machine, environment, key, manager,
+            package, installed, target, argv)
+         VALUES ('a2', 'done', 1, 'm', 'host', 'k', 'npm', 'p', '1', '2', '[]')",
+    );
+    assert!(unknown.is_err());
+}
+
+#[test]
+fn unfinished_actions_are_those_whose_newest_row_is_approved_or_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    use ActionState::*;
+    for (id, state) in [
+        ("approved-only", Approved),
+        ("ran", Approved),
+        ("ran", Started),
+        ("done", Approved),
+        ("done", Started),
+        ("done", Verified),
+        ("refused", Approved),
+        ("refused", Refused),
+        // Approved again after an earlier attempt ended.
+        ("again", Approved),
+        ("again", Cancelled),
+        ("again", Approved),
+    ] {
+        store.record_action(&event(id, state, 1)).unwrap();
+    }
+    let open: Vec<(String, ActionState)> = store
+        .unfinished_actions()
+        .unwrap()
+        .into_iter()
+        .map(|e| (e.action_id, e.state))
+        .collect();
+    assert_eq!(
+        open,
+        [
+            ("approved-only".to_string(), Approved),
+            ("ran".to_string(), Started),
+            ("again".to_string(), Approved),
+        ]
+    );
+}
+
+/// A file steward 0.1.2 wrote (v8) gets the history and keeps everything else.
+#[test]
+fn a_v8_database_migrates_with_its_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        store.save_scan(&report(&env, 3, "1", 1)).unwrap();
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE action_history").unwrap();
+    conn.pragma_update(None, "user_version", 8).unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 9);
+    let scans = store.recent_scans(&env, 9).unwrap();
+    assert_eq!(scans[0].report.components.len(), 3);
+    assert_eq!(store.machine("m1").unwrap(), Some(machine()));
+    store
+        .record_action(&event("a1", ActionState::Approved, 1))
+        .unwrap();
+    assert_eq!(store.action_history().unwrap().len(), 1);
 }

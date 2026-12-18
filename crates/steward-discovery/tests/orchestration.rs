@@ -954,3 +954,51 @@ async fn choco_packages_are_public_only_when_every_source_is() {
         }
     }
 }
+
+/// The listing a maintenance action checks before and after it runs reads exactly what the scan
+/// reads: the same keys and versions, through the own-dir-first script on unix.
+#[tokio::test]
+async fn one_managers_listing_matches_the_scan() {
+    let exec = FixtureExec::new(ubuntu);
+    let r = scan(&exec).await;
+    let scanned = |prefix: &str| -> Vec<(String, Option<String>)> {
+        r.components
+            .iter()
+            .filter(|c| c.key.starts_with(prefix))
+            .map(|c| (c.key.clone(), c.version.clone()))
+            .collect()
+    };
+    for npm in [NPM20, NPM22] {
+        let listed: Vec<(String, Option<String>)> = langpkg::list(&exec, true, "npm", npm)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.key, c.version))
+            .collect();
+        assert!(!listed.is_empty());
+        assert_eq!(listed, scanned(&format!("npm:{npm}:")), "{npm}");
+    }
+    let windows = FixtureExec::new(|program, args| match (program, args) {
+        (r"C:\uv\uv.exe", ["tool", "list", ..]) => ok(fixture("lang/uv-tool-list-windows.txt")),
+        ("/usr/bin/pipx", ["list", "--json"]) => ok(fixture("lang/pipx-list-wsl.json")),
+        _ => exit(2, "error: unexpected command"),
+    });
+    let uv = langpkg::list(&windows, false, "uv", r"C:\uv\uv.exe").await;
+    assert_eq!(
+        uv.unwrap(),
+        langpkg::parse_uv(&String::from_utf8(fixture("lang/uv-tool-list-windows.txt")).unwrap())
+            .unwrap()
+    );
+    let pipx = langpkg::list(&windows, true, "pipx", "/usr/bin/pipx").await;
+    assert!(pipx.unwrap().iter().all(|c| c.key.starts_with("pipx:")));
+    // A failed listing is an error with the manager's first line, never an empty list.
+    assert_eq!(
+        langpkg::list(&windows, false, "uv", r"C:\other\uv.exe").await,
+        Err("exit 2: error: unexpected command".to_string())
+    );
+    assert!(
+        langpkg::list(&windows, false, "pip", r"C:\p\pip.exe")
+            .await
+            .is_err()
+    );
+}

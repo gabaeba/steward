@@ -4967,6 +4967,7 @@ version = "0.1.2"
 dependencies = [
  "anyhow",
  "directories",
+ "libc",
  "minisign-verify",
  "rusqlite",
  "serde",
@@ -4977,6 +4978,7 @@ dependencies = [
  "steward-online",
  "steward-store",
  "tempfile",
+ "tokio",
  "tracing",
  "winreg",
 ]

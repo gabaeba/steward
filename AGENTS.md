@@ -107,8 +107,18 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - The planner (`steward_app::actions`) builds commands only as argv from its typed
   table of managers, after the name and version passed their character checks and
   never when either starts with `-`. Its mandatory restrictions stay in code, ahead of
-  any policy. Nothing it plans is executed until pass 2 of Phase 3 brings the
-  approval, audit and execution rules of ADR-029.
+  any policy.
+- Only `steward_app::apply` executes an action, and only one the planner prepared for
+  approval (npm, pipx or uv, user rights, in the environment steward runs in or from Windows
+  in a running WSL distro), after the user's yes for that action's id (the terminal's answer
+  or `--yes`), on answers from the last 24 hours. It runs the program by absolute path with
+  argv, never through a shell, stdin closed, with `ACTION_ENV` and the manager's timeout; it
+  holds the machine-wide `actions.lock`, recovers what a stopped steward left open, and records
+  the approval, the start and the result in the append-only action history (schema v9), which
+  is never updated, deleted or pruned. A reinstall is a new action with its own id and its
+  own yes. No test runs a real package manager or `steward apply` with a yes: execution tests
+  use fake `Exec` runners, real-process tests run only harmless system programs, and CLI tests
+  use a temp `--db` and `--config` with no policy that prepares a real action.
 - Use only free sources that need no account. Anything paid or needing an
   account or key needs explicit approval first.
 

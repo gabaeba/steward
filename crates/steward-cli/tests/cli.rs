@@ -197,7 +197,14 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 8);
+    assert_eq!(export["schema_version"], 9);
+    assert_eq!(export["actions"], Value::Array(Vec::new()));
+    assert_eq!(
+        json(&db, &["history", "--json"])["actions"],
+        Value::Array(Vec::new())
+    );
+    let (ok, text, _) = steward(&db, &["history"]);
+    assert!(ok && text.contains("No action recorded yet."), "{text}");
     assert_eq!(export["evidence"], Value::Array(Vec::new()));
     assert_eq!(export["failed_attempts"], Value::Array(Vec::new()));
     let own_export = export["environments"]
@@ -242,7 +249,10 @@ fn scan_twice_then_read_everything_as_json() {
     );
 
     let (ok, _, stderr) = steward(&db, &["data", "delete"]);
-    assert!(!ok && stderr.contains("--yes"));
+    assert!(
+        !ok && stderr.contains("--yes") && stderr.contains("the history of maintenance actions"),
+        "{stderr}"
+    );
     assert!(db.exists(), "nothing deleted without --yes");
     let deleted = json(&db, &["data", "delete", "--yes", "--json"]);
     assert!(!deleted["deleted"].as_array().unwrap().is_empty());
@@ -450,4 +460,183 @@ fn budgets_of_real_scans_and_updates() {
     assert!(scan_ms <= 18_000, "a scan took {scan_ms} ms");
     assert!(full <= 12_000_000, "50 scans of each take {full} bytes");
     assert!(updates_ms <= 100, "updates took {updates_ms} ms");
+}
+
+/// npm by a path that does not exist: nothing a test prepares can ever run.
+#[cfg(windows)]
+const NO_NPM: &str = r"C:\steward-test-no-such-dir\npm.cmd";
+#[cfg(unix)]
+const NO_NPM: &str = "/steward-test-no-such-dir/npm";
+const NOTHING: &str = "steward-test-nothing";
+
+/// A database whose environment (the one steward runs in) has one npm package at 2.0.0, a
+/// registry answer from now that lists 1.0.0, and a verified update from 1.0.0 to 2.0.0 in the
+/// action history: what a reinstall comes from. The package and the npm are made up.
+fn verified_update(db: &Path) {
+    use steward_core::evidence::{Evidence, EvidenceKind, Facts, Release, Releases, Subject};
+    use steward_core::{Component, ComponentKind, Environment, Hardware, Machine, ScanReport};
+    use steward_store::{ActionEvent, ActionState, Store};
+
+    let now = steward_core::text::now_ms();
+    let mut store = Store::open(db).unwrap();
+    store
+        .save_machine(&Machine {
+            id: "steward-test-machine".into(),
+            identity_stable: true,
+            hostname: Some("test-box".into()),
+            hardware: Hardware::default(),
+        })
+        .unwrap();
+    let local = steward_discovery::local_selector();
+    let environment = match local.strip_prefix("wsl:") {
+        Some(distro) => Environment::wsl("steward-test-machine", distro),
+        None => Environment::host("steward-test-machine"),
+    };
+    let key = format!("npm:{NO_NPM}:{NOTHING}");
+    store
+        .save_scan(&ScanReport {
+            environment,
+            started_at_ms: now,
+            duration_ms: 1,
+            os: None,
+            resources: Default::default(),
+            capabilities: Vec::new(),
+            components: vec![Component {
+                key: key.clone(),
+                kind: ComponentKind::Package,
+                name: NOTHING.into(),
+                version: Some("2.0.0".into()),
+                source: "packages.npm".into(),
+                install_hint: None,
+                location: Some(NO_NPM.into()),
+                canonical: None,
+                publisher: None,
+                ecosystem: Some("npm".into()),
+                package_id: Some(NOTHING.into()),
+                package_version: None,
+                scheme: None,
+                candidate: None,
+            }],
+            findings: Vec::new(),
+        })
+        .unwrap();
+    let release = |v: &str| Release {
+        version: v.into(),
+        published_ms: Some(now),
+        withdrawn: None,
+    };
+    store
+        .save_evidence(&[Evidence {
+            id: 0,
+            source: "npm".into(),
+            kind: EvidenceKind::ObservedFact,
+            url: format!("https://registry.npmjs.org/{NOTHING}"),
+            subject: Subject::new("npm", NOTHING, ""),
+            facts: Facts::Releases(Releases {
+                latest: Some("2.0.0".into()),
+                releases: vec![release("2.0.0"), release("1.0.0")],
+                repository: None,
+            }),
+            text: None,
+            http_status: 200,
+            content_sha256: String::new(),
+            etag: None,
+            last_modified: None,
+            retrieved_at_ms: now,
+            expires_at_ms: now + 3_600_000,
+        }])
+        .unwrap();
+    store
+        .record_action(&ActionEvent {
+            id: 0,
+            action_id: "0123456789ab".into(),
+            state: ActionState::Verified,
+            at_ms: now,
+            machine: "test-box".into(),
+            environment: local,
+            key,
+            manager: "npm".into(),
+            package: NOTHING.into(),
+            installed: "1.0.0".into(),
+            target: "2.0.0".into(),
+            argv: vec![
+                NO_NPM.into(),
+                "install".into(),
+                "--global".into(),
+                format!("{NOTHING}@2.0.0"),
+            ],
+            exit_code: Some(0),
+            duration_ms: Some(1000),
+            detail: None,
+        })
+        .unwrap();
+}
+
+/// `steward apply` resolves the id, says why it will not run what is not prepared, shows
+/// everything before it asks, and runs nothing without a yes. No test ever passes --yes.
+#[test]
+fn apply_runs_nothing_without_a_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    verified_update(&db);
+    let local = steward_discovery::local_selector();
+    let history = || json(&db, &["history", "--json"])["actions"].clone();
+    let before = history();
+    assert_eq!(before.as_array().unwrap().len(), 1);
+
+    let (ok, _, stderr) = steward(&db, &["apply", "000000000000"]);
+    assert!(
+        !ok && stderr.contains(&format!(
+            "no action 000000000000 in the plan for {local}; it changes with every scan"
+        )),
+        "{stderr}"
+    );
+
+    // Without a policy the reinstall is only recommended.
+    let plan = json(&db, &["plan", "--json"]);
+    let reinstall = &plan["reinstalls"][0];
+    let id = reinstall["id"].as_str().unwrap();
+    assert_eq!(reinstall["of"], "0123456789ab");
+    assert_eq!(reinstall["status"], "recommended");
+    let (ok, _, stderr) = steward(&db, &["apply", id]);
+    assert!(
+        !ok && stderr.contains(&format!(
+            "action {id} is recommended: the policy gives Level 1; run it yourself"
+        )),
+        "{stderr}"
+    );
+
+    // Level 2 for the made-up package only: prepared, shown, and refused without a yes.
+    std::fs::write(
+        dir.path().join("policies.json"),
+        format!(r#"{{"rules": [{{"manager": "npm", "package": "{NOTHING}", "level": 2}}]}}"#),
+    )
+    .unwrap();
+    let plan = json(&db, &["plan", "--json"]);
+    assert_eq!(plan["reinstalls"][0]["status"], "prepared_for_approval");
+    let (ok, stdout, stderr) = steward(&db, &["apply", id]);
+    assert!(
+        !ok && stderr.contains("nothing was run: there is no terminal to ask on; pass --yes"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains(&format!("Reinstall {id}:")) && stdout.contains("Audit history:"),
+        "the disclosure comes first: {stdout}"
+    );
+    let (ok, stdout, stderr) = steward(&db, &["apply", id, "--json"]);
+    assert!(
+        !ok && stderr.contains("nothing was run: --json never asks"),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty() && stderr.contains(&format!("Reinstall {id}:")));
+    assert_eq!(history(), before, "nothing recorded");
+
+    let (ok, text, _) = steward(&db, &["history"]);
+    assert!(
+        ok && text.contains("0123456789ab  verified") && text.contains("1.0.0 → 2.0.0"),
+        "{text}"
+    );
+    let export = json(&db, &["data", "export"]);
+    assert_eq!(export["schema_version"], 9);
+    assert_eq!(export["actions"], before);
 }

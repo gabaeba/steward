@@ -13,7 +13,7 @@ pub const OWN_DIR_FIRST_SCRIPT: &str = r#"# steward-probe
 PATH="$1:$PATH"; export PATH; shift; exec "$@""#;
 
 /// The directory of a unix path, the `$1` of [`OWN_DIR_FIRST_SCRIPT`].
-pub(crate) fn own_dir(path: &str) -> &str {
+pub fn own_dir(path: &str) -> &str {
     path.rsplit_once('/')
         .map_or("/", |(d, _)| if d.is_empty() { "/" } else { d })
 }

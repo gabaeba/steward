@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
-use steward_app::actions::{self, Action, Group, Rights, Risk, Status};
+use steward_app::actions::{self, Action, Group, Reinstall, Rights, Risk, Status};
+use steward_app::apply::{Outcome, Spec};
 use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
@@ -12,7 +13,7 @@ use steward_app::policy::{self, Policy};
 use steward_app::settings::UpdateSettings;
 use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
-use steward_app::{EnvironmentRow, ScanResult};
+use steward_app::{EnvironmentRow, ScanOutcome, ScanResult};
 use steward_core::diff::{Changes, Direction};
 use steward_core::evidence::Evidence;
 use steward_core::text::{format_day as day, format_utc};
@@ -21,7 +22,7 @@ use steward_core::{
     ScanReport, Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
-use steward_store::StoredScan;
+use steward_store::{ActionEvent, ActionState, StoredScan};
 
 const KINDS: [ComponentKind; 4] = [
     ComponentKind::Tool,
@@ -347,6 +348,10 @@ pub fn print_changes(
         format_utc(scans[1].report.started_at_ms),
         format_utc(scans[0].report.started_at_ms)
     );
+    print_change_lines(c);
+}
+
+fn print_change_lines(c: &Changes) {
     if let Some(os) = &c.os {
         println!("  OS: {} → {}", os.from, os.to);
     }
@@ -1219,6 +1224,7 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
             "policies": { "path": path, "exists": exists },
             "counts": counts,
             "actions": plan.actions,
+            "reinstalls": plan.reinstalls,
             "observe_only": plan.observe_only,
             "not_proposed": plan.not_proposed,
             "no_action": plan.no_action,
@@ -1255,6 +1261,16 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
             }
         }
     }
+    if !plan.reinstalls.is_empty() {
+        println!(
+            "Reinstalls of what verified actions replaced ({}):",
+            plan.reinstalls.len()
+        );
+        for r in &plan.reinstalls {
+            println!("  {}  {}  {}", r.id, reinstall_heading(r), r.status.text());
+            println!("      {}", r.why);
+        }
+    }
     if !plan.not_proposed.is_empty() {
         println!("Not proposed: {}", groups_text(&plan.not_proposed));
     }
@@ -1268,8 +1284,22 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
         println!("Nothing to plan: no update has a label; run `steward check` first.");
     }
     println!(
-        "`steward plan ID` shows everything about an action. steward ran nothing, installed nothing and asked nothing online."
+        "`steward plan ID` shows everything about an action, and `steward apply ID` runs one \
+         prepared for approval after your yes. steward ran nothing, installed nothing and asked \
+         nothing online."
     );
+}
+
+/// `wsl:Ubuntu-26.04 npm semver 7.6.3 → 7.6.2 (reinstall)`.
+fn reinstall_heading(r: &Reinstall) -> String {
+    format!(
+        "{} {} {} {} → {} (reinstall)",
+        r.environment,
+        r.manager.id(),
+        r.package,
+        r.installed,
+        r.target
+    )
 }
 
 fn minutes(secs: u64) -> String {
@@ -1279,69 +1309,222 @@ fn minutes(secs: u64) -> String {
     }
 }
 
-/// Everything about one action, in the order of ADR-029 item 10.
 pub fn print_action(a: &Action, json: bool) {
     if json {
         print_json(&json!({ "action": a }));
-        return;
+    } else {
+        print!("{}", action_text(a));
     }
-    println!("Action {}: {}", a.id, action_heading(a));
-    println!("  Status: {}: {}", a.status.text(), a.why);
-    if let Some(d) = &a.policy {
-        println!("  Policy: {}: {}", d.outcome.text(), d.why);
-    }
-    let user = if a.environment.starts_with("wsl:") {
+}
+
+fn where_line(environment: &str, machine: &str) -> String {
+    let user = if environment.starts_with("wsl:") {
         "the distro's default user"
     } else {
         "the user steward runs as"
     };
-    println!("  Where: {} on {}, as {user}", a.environment, a.machine);
-    println!("  Component: {} ({})", a.name, a.key);
+    format!("  Where: {environment} on {machine}, as {user}")
+}
+
+fn timeout_line(secs: u64) -> String {
+    format!(
+        "  Timeout: {}; steward then stops the command and records it as interrupted",
+        minutes(secs)
+    )
+}
+
+const AUDIT_LINE: &str = "  Audit history: steward records the approval, the start, and the \
+                          result with exit code, duration and, on failure, the manager's first \
+                          error line (`steward history`)";
+
+/// Everything about one action, in the order of ADR-029 item 10.
+pub fn action_text(a: &Action) -> String {
+    let mut t = vec![
+        format!("Action {}: {}", a.id, action_heading(a)),
+        format!("  Status: {}: {}", a.status.text(), a.why),
+    ];
+    if let Some(d) = &a.policy {
+        t.push(format!("  Policy: {}: {}", d.outcome.text(), d.why));
+    }
+    t.push(where_line(&a.environment, &a.machine));
+    t.push(format!("  Component: {} ({})", a.name, a.key));
     let rights = match a.rights {
         Rights::User => "user",
         Rights::Administrator => "administrator",
         Rights::Root => "root",
     };
     let runs = if a.executable {
-        "steward may run it after your yes, once it runs actions"
+        "steward runs it after your yes"
     } else {
         "steward never runs it: you do"
     };
-    println!(
+    t.push(format!(
         "  Manager: {}, with {rights} rights; {runs}",
         a.manager.id()
-    );
-    match &a.reason {
-        Some(r) => println!("  Label: {}: {r}", label_words(a)),
-        None => println!("  Label: {}", label_words(a)),
-    }
+    ));
+    t.push(match &a.reason {
+        Some(r) => format!("  Label: {}: {r}", label_words(a)),
+        None => format!("  Label: {}", label_words(a)),
+    });
     match &a.command {
         Some(c) => {
-            println!("  Command, {}:", c.run_in);
-            println!("    {}", c.line);
+            t.push(format!("  Command, {}:", c.run_in));
+            t.push(format!("    {}", c.line));
             let program = c.argv.iter().find(|a| *a != "sudo");
-            println!("  Program: {}", program.map_or("", String::as_str));
+            t.push(format!("  Program: {}", program.map_or("", String::as_str)));
         }
-        None => println!("  Command: none"),
+        None => t.push("  Command: none".into()),
     }
     for p in &a.preconditions {
-        println!("  Before: {p}");
+        t.push(format!("  Before: {p}"));
     }
-    println!("  Contacts: {}", a.contacts);
-    println!("  Runs code: {}", a.runs_code);
+    t.push(format!("  Contacts: {}", a.contacts));
+    t.push(format!("  Runs code: {}", a.runs_code));
     for i in &a.impact {
-        println!("  Impact: {i}");
+        t.push(format!("  Impact: {i}"));
     }
-    println!("  Verified by: {}", a.verification);
-    println!("  Rollback: {}", a.rollback.text);
+    t.push(format!("  Verified by: {}", a.verification));
+    t.push(format!("  Rollback: {}", a.rollback.text));
     if let Some(c) = &a.rollback.command {
-        println!("    {}", c.line);
+        t.push(format!("    {}", c.line));
     }
-    println!(
-        "  Timeout: {} when steward runs it",
-        minutes(a.timeout_secs)
-    );
-    println!("  Audit history: none yet; steward records actions once it runs them.");
+    t.push(timeout_line(a.timeout_secs));
+    t.push(AUDIT_LINE.into());
+    t.join("\n") + "\n"
+}
+
+pub fn print_reinstall(r: &Reinstall, json: bool) {
+    if json {
+        print_json(&json!({ "reinstall": r }));
+    } else {
+        print!("{}", reinstall_text(r));
+    }
+}
+
+/// Everything about one reinstall, as for an action.
+pub fn reinstall_text(r: &Reinstall) -> String {
+    [
+        format!("Reinstall {}: {}", r.id, reinstall_heading(r)),
+        format!("  Status: {}: {}", r.status.text(), r.why),
+        format!(
+            "  What: reinstall {} {}, which verified action {} replaced with {}",
+            r.package, r.target, r.of, r.installed
+        ),
+        where_line(&r.environment, &r.machine),
+        format!(
+            "  Manager: {}, with user rights; steward runs it after your yes",
+            r.manager.id()
+        ),
+        format!("  Command, {}:", r.command.run_in),
+        format!("    {}", r.command.line),
+        format!("  Before: {} is still at {}", r.package, r.installed),
+        format!("  Contacts: {} (as for any action)", r.contacts),
+        format!("  Runs code: {} (as for any action)", r.runs_code),
+        format!("  Verified by: {}", r.verification),
+        timeout_line(r.timeout_secs),
+        AUDIT_LINE.into(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+/// The action history, oldest row first.
+pub fn print_history(rows: &[ActionEvent], json: bool) {
+    if json {
+        let rows: Vec<Value> = rows.iter().map(steward_app::action_json).collect();
+        print_json(&json!({ "actions": rows }));
+        return;
+    }
+    if rows.is_empty() {
+        println!("No action recorded yet.");
+        return;
+    }
+    for e in rows {
+        let mut line = format!(
+            "{}  {}  {:<11}  {}  {} {} → {}",
+            format_utc(e.at_ms),
+            e.action_id,
+            e.state.as_str(),
+            e.environment,
+            e.package,
+            e.installed,
+            e.target
+        );
+        if let Some(code) = e.exit_code {
+            line.push_str(&format!("  exit {code}"));
+        }
+        if let Some(ms) = e.duration_ms {
+            line.push_str(&format!("  {}", secs(u128::try_from(ms).unwrap_or(0))));
+        }
+        if let Some(d) = &e.detail {
+            line.push_str(&format!("  {d}"));
+        }
+        println!("{line}");
+    }
+}
+
+/// How `steward apply` ended, then the changes of the scan after it.
+pub fn print_applied(
+    spec: &Spec,
+    outcome: &Outcome,
+    scan: Option<Result<&ScanOutcome, String>>,
+    reinstall: Option<&Reinstall>,
+    json: bool,
+) {
+    if json {
+        let scan = scan.map(|s| match s {
+            Ok(o) => json!({ "scan_id": o.scan_id, "changes": o.changes }),
+            Err(e) => json!({ "error": e }),
+        });
+        print_json(&json!({
+            "action": spec.id,
+            "environment": spec.environment,
+            "state": outcome.state.as_str(),
+            "exit_code": outcome.exit_code,
+            "duration_ms": outcome.duration_ms,
+            "detail": outcome.detail,
+            "scan": scan,
+            "reinstall": reinstall,
+        }));
+        return;
+    }
+    let took = outcome
+        .duration_ms
+        .map(|ms| format!(" after {}", secs(u128::try_from(ms).unwrap_or(0))))
+        .unwrap_or_default();
+    match outcome.state {
+        ActionState::Verified => println!(
+            "Verified{took}: {} shows {} at {}.",
+            spec.manager.listing(),
+            spec.package,
+            spec.target
+        ),
+        state => println!(
+            "{}{took}: {}",
+            state.as_str(),
+            outcome.detail.as_deref().unwrap_or_default()
+        ),
+    }
+    match scan {
+        Some(Ok(o)) => match &o.changes {
+            Some(c) => {
+                println!("{}: {}", spec.environment, changes_summary(c));
+                print_change_lines(c);
+            }
+            None => println!("{}: first scan, nothing to compare", spec.environment),
+        },
+        Some(Err(e)) => println!("The scan after the action failed: {e}"),
+        None => {}
+    }
+    if let Some(r) = reinstall {
+        match r.status {
+            Status::PreparedForApproval => println!(
+                "To go back to {}: `steward apply {} --env {}` (its own approval).",
+                r.target, r.id, r.environment
+            ),
+            s => println!("Reinstall {}: {}: {}", r.id, s.text(), r.why),
+        }
+    }
 }
 
 pub fn print_policy_path(path: &Path, json: bool) {

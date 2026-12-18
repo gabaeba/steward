@@ -27,9 +27,9 @@ front ends depend on `steward-online` for that type and for `Source`.
 |---|---|---|
 | `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence | know about platforms |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `actions` (the planner: labelled updates as typed actions with their commands), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -264,8 +264,9 @@ level.
 
 `actions::plan` takes what `updates::updates` judged (the same environments and default as
 `steward updates`) and each environment's latest scan, and returns the actions; the pure core,
-`actions::actions`, takes the scans as `Scanned` (machine, WSL state, components). It contacts
-nothing, writes nothing and runs nothing. For every item with a label:
+`actions::actions`, takes the scans as `Scanned` (machine, WSL state, components) and `Here`
+(the environment steward runs in, from `local_selector()`, and whether it runs on Windows). It
+contacts nothing, writes nothing and runs nothing. For every item with a label:
 
 1. The manager comes from the component key's prefix (`npm`, `pnpm`, `cargo`, `pip`,
    `pipx`, `uv`, `rustup`, `dpkg` for apt, `choco`). Anything else (runtimes, Go
@@ -293,12 +294,15 @@ nothing, writes nothing and runs nothing. For every item with a label:
    A refused action keeps its id and reason but has no command and no policy decision.
    A distro not running at its last listing keeps its action with the precondition that it
    must be running. Rights come from the manager (apt root, Chocolatey administrator), and an
-   npm under `/usr/` is taken to need root; such commands get `sudo` in WSL and Linux, and
-   only a pass-2 manager (npm, pipx, uv; rustup stays plan-only, ADR-029 item 1) with user
-   rights is `executable`.
+   npm under `/usr/` is taken to need root; such commands get `sudo` in WSL and Linux. Only a
+   manager steward runs (npm, pipx, uv; rustup stays plan-only, ADR-029 item 1), with user
+   rights, in an environment `Here::runs_in` accepts (the one steward runs in, or from Windows
+   a WSL distro) is `executable`.
 6. The policy decides the rest: Level 0 is counted, Level 1 is recommended, Level 2 is
-   prepared for approval when executable and otherwise recommended with why, and a block is
-   listed with its rule.
+   prepared for approval when executable (why: "run `steward apply <id> --env <env>`") and
+   otherwise recommended with why (another manager, root rights, or "steward runs actions only
+   in the environment it runs in, or from Windows in a WSL distro"), and a block is listed with
+   its rule.
 
 The action id is the first 12 hex digits of SHA-256 over the environment, the key, the argv,
 the installed and the target version. Each action carries what ADR-029 item 10 discloses: the
@@ -310,8 +314,68 @@ where to type it, the label and its first reason, the risk ("higher" for Update 
 rights, preconditions, the registry contact, that package code runs, what else changes
 (pipx's injected packages, uv's recorded requirement), the manager's offline listing that
 verifies it, the rollback (a reinstall of the installed version when `installed_offered`, none
-for rustup), and the timeout pass 2 will use (10 minutes for npm, pnpm, pipx, uv and pip, 30
+for rustup), and the timeout steward uses (10 minutes for npm, pnpm, pipx, uv and pip, 30
 for rustup, apt and Chocolatey, 60 for cargo).
+
+`actions::reinstalls` (pure; `plan` passes the history and a lookup of stored registry
+answers) lists a reinstall for every action whose newest history row is `verified` while its
+environment's latest scan shows the key at that action's target: same environment, key,
+manager, program and package, installed and target swapped, argv from the manager table with
+the character checks again, and its own id from `action_id`. It is prepared for approval only
+when the policy still gives Level 2 for (environment, manager, package), steward runs there,
+and the registry's stored answer, retrieved within the last 24 hours, lists the old version
+and does not withdraw it; otherwise it is recommended or blocked with why. At Level 0 it is not
+listed.
+
+## Executing actions (`steward_app::apply`)
+
+Discovery stays read-only: the runner that changes things lives in steward-app and implements
+discovery's `Exec`, so every path is tested with fakes. `apply::choose` finds the id among the
+plan's actions and reinstalls and accepts only one prepared for approval; `answers_fresh`
+refuses an action whose judged item's `answered_ms` is missing or older than 24 hours. The CLI
+shows the disclosure, asks (or takes `--yes`), then `apply::run` picks the runners and calls
+`apply::execute`, the core, generic over a listing `Exec` and an action `Exec`, with a clock
+and a `Cancel`. `Spec` is what both kinds of action share (environment, key, manager, program,
+package, installed, target, argv, unix, own-dir-first, timeout). Steps, each recorded with the
+action's full identity:
+
+1. Lock: `actions.lock` in `data_dir()` (machine-wide, never beside `--db`), taken with
+   `File::try_lock`; busy is "another steward action is running" and records nothing. The OS
+   releases it when steward ends, also in a crash.
+2. Recovery: every action whose newest row is `approved` or `started` gets `interrupted`
+   ("steward stopped before the command started; nothing ran", or "... while the command ran;
+   state unknown"). Never retried.
+3. Crash wait: while an action whose newest row is `interrupted` has its `started` time plus
+   its manager's timeout plus 90 s in the future, nothing else starts and nothing is recorded.
+4. `approved`, with "approved on the terminal" or "approved with --yes" (a reinstall adds the
+   original action's id).
+5. Preconditions, each failure `refused` without running anything: for a distro reached
+   through `wsl.exe`, the host's `wsl.exe --list --verbose` lists it as `Running` and
+   `[ -x /usr/bin/timeout ]` succeeds in it; then `langpkg::list` (the scan's own command,
+   own-dir-first script and parser) shows the key at exactly `installed`. A Ctrl+C before the
+   start records `cancelled`.
+6. `started`, then the command. A spawn failure is `failed` ("could not start: ..."), a timeout
+   `interrupted` ("timed out after N s; state unknown"), a non-zero exit `failed` with
+   `CommandOutput::failure()` (exit code and the first output line, at most 120 characters),
+   and exit 0 is `verified` only when the listing shows the key at `target`.
+7. After any run that started, `steward_app::rescan` scans only that environment (`scan_host`
+   for the local one; for a distro, `scan_wsl_distro` with its stored machine id) and diffs it
+   like a scan. A failing scan is reported, not recorded.
+
+Runners (`ActionExec`), all with stdin null, both pipes read line by line (each line cleaned,
+echoed by the CLI to stderr, the first 1 MiB of each pipe kept), and the manager's timeout:
+
+| Where | Command | Stopped by |
+|---|---|---|
+| Windows host | the program by absolute path, argv, `ACTION_ENV`, the empty probe directory, `CREATE_NO_WINDOW` | steward's timer: `taskkill.exe /T /F /PID` by absolute path, then wait |
+| WSL distro from Windows | `wsl.exe -d <distro> --cd / --exec /usr/bin/env ACTION_ENV... /usr/bin/timeout --kill-after=30s <N>s [/bin/sh -c OWN_DIR_FIRST sh <dir>] <program> <args>` (own-dir-first only for npm), `WSL_UTF8=1`, `CREATE_NO_WINDOW` | `timeout` inside the distro (exit 124 or 137 after at least N counts as a timeout); steward's timer at N + 60 s kills `wsl.exe` |
+| Linux, macOS, or the distro steward runs in | the same `/usr/bin/env ...` tail, in `/`, in its own process group | `timeout` where `/usr/bin/timeout` exists (Linux), steward's timer at N + 60 s; without it (macOS) steward's timer at N; the timer kills the process group |
+
+`ACTION_ENV` is discovery's `GUARD_ENV` without `npm_config_offline` and `UV_OFFLINE` (the
+command installs from the registry), plus `UV_PYTHON_DOWNLOADS=never`; a test pins that
+derivation. The child runs off steward's console (`CREATE_NO_WINDOW`, or its own process
+group), so Ctrl+C reaches only steward: the CLI listens for it, cancels before the start, and
+afterwards says when the timeout ends the command.
 
 ## Settings (`steward_app::settings`)
 
@@ -344,7 +408,8 @@ expected findings apart, and `scan` counts only the others.
 `schema_version`, `exported_at`, the machines (hostname and hardware
 summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
-findings, plus every evidence row and every failed attempt. `steward data export` prints it or writes it to `--output`
+findings, plus every evidence row, every failed attempt and the action history in the order it
+was recorded (`actions`). `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
 
 ## Desktop window (`steward-gui`)
@@ -511,7 +576,9 @@ system-package) is inferred from the path only and always shown as inferred.
 ### Language packages (`langpkg.rs`)
 
 Globally installed language packages are listed by the managers the tools
-probe confirmed, in every environment (Windows, macOS, Linux, WSL). Each
+probe confirmed, in every environment (Windows, macOS, Linux, WSL).
+`langpkg::list` runs one npm, pipx or uv install's listing with the same command, script and
+parser, for the checks before and after a maintenance action. Each
 command was shown to work without the network before it was added (ROADMAP
 M2). On unix each command runs through the same own-dir-first script as the
 version probe, so nvm's npm finds its node; on Windows the manager runs
@@ -709,7 +776,7 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`), `expected_findings`, `evidence` and `failed_attempts`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts` and `action_history`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -724,6 +791,7 @@ only.
 | 6 | Empties `evidence`: registry answers now also hold the project's repository, and a 304 would have kept stored ones without it. |
 | 7 | Deletes the `evidence` rows of endoflife.date, which now also say when a release line started. The facts of the other sources did not change, so their answers stay. |
 | 8 | New table `failed_attempts`: one row per question of a check that got no answer (`url`, `ecosystem`, `package`, `version`, the primary key) with `source`, `why` (cleaned, at most 500 bytes), `failed_at` and `asked` (whether the request was sent). A later failure replaces the row, an answer to the question deletes it, and it is deleted 90 days after it failed. |
+| 9 | New table `action_history`: one row per step of a maintenance action (`action_id`, `state` checked against `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`, `at`, `machine`, `environment`, `key`, `manager`, `package`, `installed`, `target`, `argv` as JSON, `exit_code`, `duration_ms`, `detail` cleaned and at most 500 bytes), indexed by `action_id`. Append-only: triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id (which `INSERT OR REPLACE` would otherwise turn into a silent delete). No foreign key, never pruned; `steward data delete` removes it with the file. |
 
 ## Environments
 

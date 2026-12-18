@@ -7,7 +7,8 @@ steward answers "what is installed on this machine, where did it come from,
 and what changed since last time?" It runs locally, stores its history in a
 local SQLite file and needs no account or LLM. It uses the network only when
 you run `steward check`, which shows what it sends first, or `steward update`,
-or press Check online, Check for updates or Install in the window.
+or press Check online, Check for updates or Install in the window. An action you
+approve with `steward apply` runs a package manager, which contacts its registry.
 
 ## Status
 
@@ -19,8 +20,10 @@ check for newer versions and security advisories (see
 [Online check](#online-check)). Nothing updates or removes anything, except that
 steward can replace itself with a newer steward, signed with its key, after you
 said yes ([Updating steward](#updating-steward)). Phase 3 has started: `steward plan`
-prepares updates with their exact commands for you to run, under your policies, and runs
-nothing ([Planning updates](#planning-updates)). See
+prepares updates with their exact commands, under your policies, and runs nothing
+([Planning updates](#planning-updates)); `steward apply` runs one npm, pipx or uv update
+prepared for approval after your yes, and records it in an append-only history
+([Running an action](#running-an-action)). See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -83,6 +86,8 @@ cargo build --release
 ./target/release/steward updates                    # which updates to install, from the stored answers
 ./target/release/steward explain node               # why, with every source
 ./target/release/steward plan                       # the commands that install them; runs nothing
+./target/release/steward apply 1a2b3c4d5e6f         # run one prepared action after your yes
+./target/release/steward history                    # every approval, start and result
 ```
 
 Every command accepts `--json`. Read commands take `--env host` or
@@ -208,7 +213,8 @@ release date; the explanation says so. None of these updates is ever installed.
 
 `steward plan` turns the labelled updates into actions, each with the exact command that
 installs the version its label judged. It contacts nothing, writes nothing and runs nothing:
-you run the commands yourself. steward does not run any action yet.
+you run a recommended command yourself, and `steward apply` runs one prepared for approval
+([Running an action](#running-an-action)).
 
 ```sh
 steward plan --env host --env wsl:Ubuntu-26.04     # actions by status, then what is left out
@@ -222,6 +228,8 @@ before it runs, what it contacts (the registry the manager is configured for, wh
 does not read), that it runs code from the package, how its result is checked, the rollback
 (a reinstall of the installed version when the registry still offers it, or none) and its
 timeout. Its id changes when the command, the installed or the target version changes.
+After a verified update the plan also lists its reinstall: an action of its own, with its own
+id, that installs the version the update replaced.
 
 Planned: npm and pnpm globals, pipx applications, uv tools, stable rustup toolchains,
 `cargo install` crates, pip user packages, apt packages and Chocolatey packages. Runtimes, Go
@@ -263,13 +271,49 @@ gives exactly one of `level` or `block` (with its reason):
 |---|---|
 | 0 | observe only: the action is counted, not listed |
 | 1 | recommend it: run the command yourself (the default) |
-| 2 | prepare it for approval; steward does not run actions yet, and never runs rustup, apt, Chocolatey, cargo, pip or pnpm |
+| 2 | prepare it for approval: `steward apply` runs it after your yes; steward never runs rustup, apt, Chocolatey, cargo, pip or pnpm |
 
 Level 3 is not available yet and is refused. A rule overrides another only when it names
 everything the other names, with the same values, and more. Of the rules that match an action
 and are not overridden, a block beats a level and the lower level beats the higher, so the
 order of the file never matters. In the example, the block for the distro beats the npm rule
 for every environment, and the third rule, which names both, lifts it for npm there.
+
+## Running an action
+
+```sh
+steward apply 1a2b3c4d5e6f --env wsl:Ubuntu-26.04   # shows everything, asks, runs, checks, scans
+steward apply 1a2b3c4d5e6f --yes                    # without asking (needed without a terminal, and with --json)
+steward history                                     # the action history, oldest first
+steward history --json
+```
+
+`steward apply` runs one action from `steward plan` (same `--env` and default) whose status is
+"prepared for approval": Level 2, an npm, pipx or uv package that needs no administrator or
+root rights, in the environment steward runs in (the Windows host, a Linux or macOS host, or the
+distro when steward runs inside WSL) or, from Windows, in a running WSL distro. Anything else
+it refuses with the reason. It also refuses when the answers behind the action are older than
+24 hours (run `steward check` first). It shows everything `steward plan ID` shows, then asks
+`Run this action now? [y/N]`; without a terminal, and with `--json`, it runs nothing unless you
+pass `--yes`.
+
+After a yes it:
+
+1. takes the machine-wide action lock (one action at a time; scans and checks keep working),
+   and refuses while an earlier interrupted command may still run;
+2. checks that a WSL distro is listed and running (it never starts one) and has
+   `/usr/bin/timeout`, and that the manager's own listing still shows the installed version;
+3. runs the exact command by absolute path, as separate arguments, never through a shell, with
+   stdin closed and the manager's timeout (10 minutes). Its output is shown as it comes, each
+   line cleaned, and never stored;
+4. checks the listing again: the action is verified only when the command exited 0 and the
+   listing shows the new version;
+5. scans the environment it changed and shows the changes.
+
+Ctrl+C cancels until the command starts; once it runs, only its timeout stops it. The history
+keeps every approval, start and result with its exit code, duration and, on failure, the
+manager's first error line; it is append-only and never pruned. A verified update offers its
+reinstall in the plan, which you approve on its own id.
 
 ## Updating steward
 
@@ -468,11 +512,14 @@ Override with `--db <path>` or `STEWARD_DB`. On Windows steward also creates
 an empty `probe-cwd` folder in the default data folder above (even when
 `--db` points elsewhere); version probes run there so project files cannot
 change their behaviour. `data delete --yes` removes it if it is empty.
+`steward apply` keeps an empty `actions.lock` file in that same data folder, on every
+platform, so that only one action runs at a time on the machine.
 
 A newer steward upgrades the database file the first time it opens it; an
 older steward refuses a file a newer one has upgraded. The 50 most recent
 scans per environment are kept (`history.scans_per_environment` in the
-settings). To export or delete everything:
+settings); the history of maintenance actions is never pruned. To export or
+delete everything:
 
 ```sh
 steward data export --output steward-export.json   # one JSON document; stdout without --output
@@ -481,8 +528,9 @@ steward data delete --yes
 
 The export holds every environment with its retained scans (components,
 findings, paths) and expected findings, the machine's hostname and hardware
-summary, and the stored answers of online checks with their failed attempts. It
-refuses to overwrite a file unless you pass `--force`.
+summary, the stored answers of online checks with their failed attempts, and the
+history of maintenance actions (`actions`). It refuses to overwrite a file unless
+you pass `--force`. `data delete` deletes the action history with the database.
 `data delete` leaves the settings file and `policies.json` in place. In the window, Settings >
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the

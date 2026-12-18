@@ -8,12 +8,13 @@ use anyhow::Result;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use steward_core::Component;
+use steward_core::evidence::{Facts, Subject};
 use steward_discovery::langpkg::pep503;
 use steward_online::Source;
 use steward_online::parse::package_url;
-use steward_store::Store;
+use steward_store::{ActionEvent, ActionState, Store};
 
-use crate::check::{OPERATING_SYSTEM, RUNTIME};
+use crate::check::{DAY_MS, OPERATING_SYSTEM, RUNTIME};
 use crate::policy::{Decision, Outcome, Policy};
 use crate::updates::{Judged, Label, Updates};
 
@@ -52,9 +53,10 @@ pub enum Risk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
-    /// Level 2, for a manager steward will run after a yes (pass 2).
+    /// Level 2, for a manager steward runs after a yes, in an environment it can run it in.
     PreparedForApproval,
-    /// Level 1, or a manager steward does not run: the user runs it.
+    /// Level 1, a manager steward does not run, or an environment it cannot run it in: the user
+    /// runs it.
     Recommended,
     /// A policy rule blocks it.
     Blocked,
@@ -127,7 +129,7 @@ impl Manager {
         }
     }
 
-    /// Pass 2 runs these after a yes (ADR-029 item 1); the others are only planned. rustup
+    /// steward runs these after a yes (ADR-029 item 1); the others are only planned. rustup
     /// stays plan-only: every Rust toolchain is labelled "Insufficient information".
     pub fn runs_in_pass_2(self) -> bool {
         matches!(self, Self::Npm | Self::Pipx | Self::Uv)
@@ -149,7 +151,7 @@ impl Manager {
         }
     }
 
-    /// How long pass 2 lets it run before it stops it and records it as interrupted.
+    /// How long steward lets it run before it stops it and records it as interrupted.
     pub fn timeout_secs(self) -> u64 {
         match self {
             Self::Npm | Self::Pnpm | Self::Pipx | Self::Uv | Self::Pip => 600,
@@ -183,7 +185,7 @@ impl Manager {
     }
 
     /// The manager's own offline listing that must show the new version.
-    fn listing(self) -> &'static str {
+    pub fn listing(self) -> &'static str {
         match self {
             Self::Npm => "npm ls -g --json --depth=0",
             Self::Pnpm => "pnpm ls -g --json",
@@ -347,8 +349,8 @@ pub struct Action {
     pub reason: Option<String>,
     pub risk: Risk,
     pub rights: Rights,
-    /// steward may run it after a yes once execution exists: a manager of pass 2 that needs
-    /// no administrator or root rights.
+    /// steward may run it after a yes: a manager it runs, with no administrator or root rights,
+    /// in an environment it can run it in.
     pub executable: bool,
     pub preconditions: Vec<String>,
     /// `None` when refused.
@@ -374,11 +376,75 @@ pub struct Group {
     pub names: Vec<String>,
 }
 
+/// A reinstall of the version a verified action replaced: an action of its own, with its own
+/// id, approved on its own.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Reinstall {
+    pub id: String,
+    /// The verified action it goes back from.
+    pub of: String,
+    pub machine: String,
+    pub environment: String,
+    pub key: String,
+    pub manager: Manager,
+    pub package: String,
+    /// What the verified action installed.
+    pub installed: String,
+    /// What it replaced.
+    pub target: String,
+    pub command: Command,
+    pub contacts: String,
+    pub runs_code: String,
+    pub verification: String,
+    pub timeout_secs: u64,
+    pub status: Status,
+    pub why: String,
+}
+
+/// Where steward runs, which decides the environments it runs actions in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Here {
+    /// The environment steward runs in: `host`, or `wsl:<distro>` inside WSL.
+    pub selector: String,
+    /// steward runs on Windows, so it reaches running WSL distros through `wsl.exe`.
+    pub windows: bool,
+}
+
+impl Here {
+    pub fn current() -> Self {
+        Self {
+            selector: steward_discovery::local_selector(),
+            windows: cfg!(windows),
+        }
+    }
+
+    /// `environment` is the one steward runs in.
+    pub fn is_local(&self, environment: &str) -> bool {
+        environment.eq_ignore_ascii_case(&self.selector)
+    }
+
+    /// steward can run an action in `environment`: the one it runs in, or from Windows a WSL
+    /// distro through `wsl.exe`.
+    pub fn runs_in(&self, environment: &str) -> bool {
+        self.is_local(environment) || (self.windows && environment.starts_with("wsl:"))
+    }
+}
+
+const NOT_HERE: &str = "steward runs actions only in the environment it runs in, or from Windows \
+                        in a WSL distro; run it yourself";
+
+/// The why of an action prepared for approval.
+fn apply_hint(id: &str, environment: &str) -> String {
+    format!("run `steward apply {id} --env {environment}`")
+}
+
 #[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Plan {
     /// Environment selectors with the start of the scan they are planned from.
     pub environments: Vec<(String, i64)>,
     pub actions: Vec<Action>,
+    /// Reinstalls of what verified actions replaced, from the action history.
+    pub reinstalls: Vec<Reinstall>,
     /// Actions a Level 0 rule keeps to a count.
     pub observe_only: usize,
     /// Labelled "Wait for further validation".
@@ -400,8 +466,14 @@ pub struct Scanned {
 }
 
 /// Plans from what `steward updates` judged, with each environment's latest scan for program
-/// paths and the WSL state.
-pub fn plan(store: &Store, updates: &Updates, policy: &Policy) -> Result<Plan> {
+/// paths and the WSL state, and the reinstalls the action history allows.
+pub fn plan(
+    store: &Store,
+    updates: &Updates,
+    policy: &Policy,
+    here: &Here,
+    now_ms: i64,
+) -> Result<Plan> {
     let mut scanned = HashMap::new();
     for (selector, _) in &updates.environments {
         let (env, scans) = crate::latest(store, selector, 1)?;
@@ -421,10 +493,129 @@ pub fn plan(store: &Store, updates: &Updates, policy: &Policy) -> Result<Plan> {
             },
         );
     }
+    // The registry's answer from the last 24 hours lists `version` and does not withdraw it.
+    let offered = |c: &Component, version: &str| {
+        let (Some(ecosystem), Some(package)) = (c.ecosystem.as_deref(), c.package_id.as_deref())
+        else {
+            return false;
+        };
+        let Some(url) = Source::registry(ecosystem).and_then(|(s, _)| package_url(s, package))
+        else {
+            return false;
+        };
+        let answer = store.evidence(&url, &Subject::new(ecosystem, package, ""));
+        match answer {
+            Ok(Some(e)) if now_ms - e.retrieved_at_ms < DAY_MS => {
+                matches!(&e.facts, Facts::Releases(r) if r.releases.iter()
+                    .any(|x| x.version == version && x.withdrawn.is_none()))
+            }
+            _ => false,
+        }
+    };
     Ok(Plan {
         environments: updates.environments.clone(),
-        ..actions(&updates.items, &scanned, policy)
+        reinstalls: reinstalls(&store.action_history()?, &scanned, policy, here, offered),
+        ..actions(&updates.items, &scanned, policy, here)
     })
+}
+
+/// The reinstalls of what verified actions replaced: one for each action whose newest history
+/// row is `verified` while its environment's latest scan still shows its target. `offered` says
+/// whether the registry's recent answer lists a version of a scanned component. Pure.
+pub fn reinstalls(
+    history: &[ActionEvent],
+    scanned: &HashMap<String, Scanned>,
+    policy: &Policy,
+    here: &Here,
+    offered: impl Fn(&Component, &str) -> bool,
+) -> Vec<Reinstall> {
+    let mut newest: Vec<&ActionEvent> = Vec::new();
+    for e in history {
+        newest.retain(|n| n.action_id != e.action_id);
+        newest.push(e);
+    }
+    let mut out: Vec<Reinstall> = Vec::new();
+    for e in newest
+        .into_iter()
+        .filter(|e| e.state == ActionState::Verified)
+    {
+        let Some(scan) = scanned.get(&e.environment) else {
+            continue;
+        };
+        let Some(component) = scan.components.iter().find(|c| c.key == e.key) else {
+            continue;
+        };
+        let (Some(manager), Some(program)) = (Manager::from_id(&e.manager), e.argv.first()) else {
+            continue;
+        };
+        if component.version.as_deref() != Some(e.target.as_str()) || !manager.runs_in_pass_2() {
+            continue;
+        }
+        let Ok(args) = argv(manager, program, &e.package, &e.installed) else {
+            continue;
+        };
+        let id = action_id(&e.environment, &e.key, &args, &e.target, &e.installed);
+        let ctx = Context {
+            environment: &e.environment,
+            manager,
+            unix: program.starts_with('/'),
+            rights: Rights::User,
+            machine: &scan.machine,
+        };
+        let d = policy.evaluate(&e.environment, manager, &e.package);
+        let (status, why) = match d.outcome {
+            // Level 0 observes only: nothing to do is listed.
+            Outcome::Level(0) => continue,
+            Outcome::Blocked(reason) => (
+                Status::Blocked,
+                format!("rule {}: {reason}", d.rule.unwrap_or_default()),
+            ),
+            Outcome::Level(l) if l < 2 => (
+                Status::Recommended,
+                format!("the policy gives Level {l}; run it yourself"),
+            ),
+            Outcome::Level(_) if !here.runs_in(&e.environment) => {
+                (Status::Recommended, NOT_HERE.to_string())
+            }
+            Outcome::Level(_) if !offered(component, &e.installed) => (
+                Status::Recommended,
+                format!(
+                    "no answer of the registry from the last 24 hours lists {} as installable; \
+                     run `steward check --env {}` first",
+                    e.installed, e.environment
+                ),
+            ),
+            Outcome::Level(_) => (Status::PreparedForApproval, apply_hint(&id, &e.environment)),
+        };
+        out.retain(|r| r.id != id);
+        out.push(Reinstall {
+            id,
+            of: e.action_id.clone(),
+            machine: scan.machine.clone(),
+            environment: e.environment.clone(),
+            key: e.key.clone(),
+            manager,
+            installed: e.target.clone(),
+            target: e.installed.clone(),
+            command: ctx.command(args),
+            contacts: format!(
+                "{}; steward does not read that configuration",
+                manager.registry()
+            ),
+            runs_code: manager.runs_code().to_string(),
+            verification: format!(
+                "{} shows {} at {}, then a scan",
+                manager.listing(),
+                e.package,
+                e.installed
+            ),
+            timeout_secs: manager.timeout_secs(),
+            status,
+            why,
+            package: e.package.clone(),
+        });
+    }
+    out
 }
 
 /// Why an item is no action.
@@ -435,7 +626,12 @@ enum Skip {
 }
 
 /// The planner over judged items and the scans they came from. Pure.
-pub fn actions(items: &[Judged], scanned: &HashMap<String, Scanned>, policy: &Policy) -> Plan {
+pub fn actions(
+    items: &[Judged],
+    scanned: &HashMap<String, Scanned>,
+    policy: &Policy,
+    here: &Here,
+) -> Plan {
     let mut plan = Plan::default();
     let mut not_proposed: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut no_action: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -444,7 +640,7 @@ pub fn actions(items: &[Judged], scanned: &HashMap<String, Scanned>, policy: &Po
             continue;
         };
         let name = format!("{} {}", i.report.environment, i.report.name);
-        match action(i, label, scanned.get(&i.report.environment), policy) {
+        match action(i, label, scanned.get(&i.report.environment), policy, here) {
             Ok(a) => plan.actions.push(a),
             Err(Skip::NotProposed(why)) => not_proposed.entry(why).or_default().push(name),
             Err(Skip::NoAction(why)) => no_action.entry(why).or_default().push(name),
@@ -641,6 +837,7 @@ fn action(
     label: Label,
     scan: Option<&Scanned>,
     policy: &Policy,
+    here: &Here,
 ) -> Result<Action, Skip> {
     let r = &i.report;
     let Some(manager) = Manager::of_key(&r.key) else {
@@ -753,7 +950,8 @@ fn action(
         _ => {}
     }
 
-    let executable = manager.runs_in_pass_2() && rights == Rights::User;
+    let executable =
+        manager.runs_in_pass_2() && rights == Rights::User && here.runs_in(environment);
     let (status, why, decision) = match refusal {
         Some(why) => (Status::Refused, why, None),
         None => {
@@ -761,18 +959,18 @@ fn action(
             let (status, why) = match &d.outcome {
                 Outcome::Level(0) => return Err(Skip::ObserveOnly),
                 Outcome::Level(1) => (Status::Recommended, "run it yourself".into()),
-                Outcome::Level(_) if executable => (
-                    Status::PreparedForApproval,
-                    "steward does not run actions yet".into(),
-                ),
+                Outcome::Level(_) if executable => {
+                    (Status::PreparedForApproval, apply_hint(&id, environment))
+                }
                 Outcome::Level(_) if !manager.runs_in_pass_2() => (
                     Status::Recommended,
                     format!("steward does not run {}; run it yourself", manager.id()),
                 ),
-                Outcome::Level(_) => (
+                Outcome::Level(_) if rights != Rights::User => (
                     Status::Recommended,
                     "it needs root rights, which steward never asks for; run it yourself".into(),
                 ),
+                Outcome::Level(_) => (Status::Recommended, NOT_HERE.into()),
                 Outcome::Blocked(reason) => (
                     Status::Blocked,
                     format!("rule {}: {reason}", d.rule.unwrap_or_default()),
@@ -975,8 +1173,16 @@ mod tests {
         ])
     }
 
+    /// steward on the Windows host.
+    fn windows() -> Here {
+        Here {
+            selector: HOST.into(),
+            windows: true,
+        }
+    }
+
     fn plan_of(items: &[Judged], policy: &Policy) -> Plan {
-        actions(items, &scans(), policy)
+        actions(items, &scans(), policy, &windows())
     }
 
     fn one(item: Judged, policy: &Policy) -> Action {
@@ -1203,7 +1409,7 @@ mod tests {
         host.components
             .push(component(&key, "1.0.0", Some(NPM_CMD)));
         let hostile = judged(HOST, &key, "-g", Some(Label::SafeToUpdate));
-        let a = actions(&[hostile], &s, &Policy::default())
+        let a = actions(&[hostile], &s, &Policy::default(), &windows())
             .actions
             .remove(0);
         assert_eq!(a.status, Status::Refused);
@@ -1266,7 +1472,7 @@ mod tests {
             ),
         ];
         for (item, why) in cases {
-            let a = actions(&[item], &s, &p).actions.remove(0);
+            let a = actions(&[item], &s, &p, &windows()).actions.remove(0);
             assert_eq!(
                 (a.status, a.why.as_str()),
                 (Status::Refused, why),
@@ -1285,7 +1491,7 @@ mod tests {
         let mut stopped = scans();
         stopped.get_mut(WSL).unwrap().state = Some("Stopped".into());
         let pipx = judged(WSL, "pipx:black", "black", safe);
-        let a = actions(std::slice::from_ref(&pipx), &stopped, &p)
+        let a = actions(std::slice::from_ref(&pipx), &stopped, &p, &windows())
             .actions
             .remove(0);
         assert_eq!(a.status, Status::PreparedForApproval);
@@ -1344,7 +1550,7 @@ mod tests {
             judged(HOST, "rustup:stable-x86_64-pc-windows-msvc", "rust", safe),
             judged(HOST, "rustup:1.80.0-x86_64-pc-windows-msvc", "rust", safe),
         ];
-        let plan = actions(&items, &s, &Policy::default());
+        let plan = actions(&items, &s, &Policy::default(), &windows());
         assert!(plan.actions.is_empty());
         let reasons: Vec<(&str, usize)> = plan
             .no_action
@@ -1359,7 +1565,7 @@ mod tests {
                 ("several uv installs", 1),
             ]
         );
-        let none = actions(&items[..1], &HashMap::new(), &Policy::default());
+        let none = actions(&items[..1], &HashMap::new(), &Policy::default(), &windows());
         assert_eq!(
             none.actions[0].why,
             "steward does not know which uv install listed it"
@@ -1382,7 +1588,9 @@ mod tests {
             )])
         };
         let command = |item: Judged, s: &HashMap<String, Scanned>| {
-            let a = actions(&[item], s, &Policy::default()).actions.remove(0);
+            let a = actions(&[item], s, &Policy::default(), &windows())
+                .actions
+                .remove(0);
             a.command.unwrap()
         };
         let linux = host(
@@ -1438,10 +1646,10 @@ mod tests {
         assert_eq!(a.policy.unwrap().rule, Some(1));
         let a = one(npm(safe), &level(2));
         assert_eq!(
-            (a.status, a.why.as_str(), a.executable),
+            (a.status, a.why.clone(), a.executable),
             (
                 Status::PreparedForApproval,
-                "steward does not run actions yet",
+                format!("run `steward apply {} --env host`", a.id),
                 true
             )
         );
@@ -1539,5 +1747,170 @@ mod tests {
             a.id,
             action_id(HOST, &a.key, &a.command.unwrap().argv, "1.0.0", "1.1.0")
         );
+    }
+
+    #[test]
+    fn steward_prepares_only_what_it_can_run_where_it_runs() {
+        let p = rules(vec![Rule {
+            level: Some(2),
+            ..Rule::default()
+        }]);
+        let safe = Some(Label::SafeToUpdate);
+        let host = npm(Label::SafeToUpdate);
+        let wsl = judged(WSL, "pipx:black", "black", safe);
+        let status = |here: &Here, item: &Judged| {
+            let a = actions(std::slice::from_ref(item), &scans(), &p, here)
+                .actions
+                .remove(0);
+            (a.status, a.executable, a.why)
+        };
+        let not_here = (Status::Recommended, false, NOT_HERE.to_string());
+        let prepared = |item: &Judged| {
+            let a = one(item.clone(), &p);
+            (
+                Status::PreparedForApproval,
+                true,
+                apply_hint(&a.id, &a.environment),
+            )
+        };
+        // From Windows: the host and, through wsl.exe, a WSL distro.
+        assert_eq!(status(&windows(), &host), prepared(&host));
+        assert_eq!(status(&windows(), &wsl), prepared(&wsl));
+        // A Linux or macOS host reaches no WSL distro.
+        let unix_host = Here {
+            selector: HOST.into(),
+            windows: false,
+        };
+        assert_eq!(status(&unix_host, &host), prepared(&host));
+        assert_eq!(status(&unix_host, &wsl), not_here);
+        // Inside a distro steward runs there, and nowhere else.
+        let inside = Here {
+            selector: "wsl:ubuntu-26.04".into(),
+            windows: false,
+        };
+        assert_eq!(status(&inside, &wsl), prepared(&wsl));
+        assert_eq!(status(&inside, &host), not_here);
+        assert!(inside.is_local(WSL) && !windows().is_local(WSL));
+    }
+
+    fn history_row(
+        action: &str,
+        state: ActionState,
+        key: &str,
+        versions: (&str, &str),
+    ) -> ActionEvent {
+        let (manager, program, package) = match key {
+            "pipx:black" => ("pipx", "/usr/bin/pipx", "black"),
+            _ => ("npm", NPM_CMD, "eslint"),
+        };
+        ActionEvent {
+            id: 0,
+            action_id: action.into(),
+            state,
+            at_ms: 1,
+            machine: "pc".into(),
+            environment: if manager == "pipx" { WSL } else { HOST }.into(),
+            key: key.into(),
+            manager: manager.into(),
+            package: package.into(),
+            installed: versions.0.into(),
+            target: versions.1.into(),
+            argv: argv(
+                Manager::from_id(manager).unwrap(),
+                program,
+                package,
+                versions.1,
+            )
+            .unwrap(),
+            exit_code: None,
+            duration_ms: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn a_verified_action_whose_target_is_installed_offers_a_reinstall() {
+        use ActionState::*;
+        let npm_key = format!("npm:{NPM_CMD}:eslint");
+        let history = [
+            history_row("a1", Approved, "pipx:black", ("0.9.0", "1.0.0")),
+            history_row("a1", Started, "pipx:black", ("0.9.0", "1.0.0")),
+            history_row("a1", Verified, "pipx:black", ("0.9.0", "1.0.0")),
+            // Verified once, then approved again and failed: its newest row decides.
+            history_row("a2", Verified, &npm_key, ("0.9.0", "1.0.0")),
+            history_row("a2", Failed, &npm_key, ("0.9.0", "1.0.0")),
+            // The scan shows 1.0.0, not its target.
+            history_row("a3", Verified, &npm_key, ("1.0.0", "2.0.0")),
+        ];
+        let level2 = rules(vec![Rule {
+            level: Some(2),
+            ..Rule::default()
+        }]);
+        let asked = std::cell::RefCell::new(Vec::new());
+        let offered = |c: &Component, v: &str| {
+            asked.borrow_mut().push((c.key.clone(), v.to_string()));
+            true
+        };
+        let r = reinstalls(&history, &scans(), &level2, &windows(), offered);
+        assert_eq!(r.len(), 1, "{r:?}");
+        let r = &r[0];
+        let args = ["/usr/bin/pipx", "install", "--force", "black==0.9.0"];
+        assert_eq!(r.command.argv, args);
+        assert_eq!(
+            (r.installed.as_str(), r.target.as_str()),
+            ("1.0.0", "0.9.0")
+        );
+        let args: Vec<String> = args.map(String::from).to_vec();
+        assert_eq!(r.id, action_id(WSL, "pipx:black", &args, "1.0.0", "0.9.0"));
+        assert_ne!(r.id, "a1");
+        assert_eq!(r.of, "a1");
+        assert_eq!(
+            (r.status, r.why.clone()),
+            (Status::PreparedForApproval, apply_hint(&r.id, WSL))
+        );
+        assert_eq!(
+            asked.into_inner(),
+            [("pipx:black".to_string(), "0.9.0".to_string())]
+        );
+
+        let why = |policy: &Policy, here: &Here, offered: bool| {
+            let r = reinstalls(&history, &scans(), policy, here, |_, _| offered);
+            (r[0].status, r[0].why.clone())
+        };
+        assert_eq!(
+            why(&level2, &windows(), false),
+            (
+                Status::Recommended,
+                "no answer of the registry from the last 24 hours lists 0.9.0 as installable; \
+                 run `steward check --env wsl:Ubuntu-26.04` first"
+                    .to_string()
+            )
+        );
+        assert_eq!(
+            why(&Policy::default(), &windows(), true),
+            (
+                Status::Recommended,
+                "the policy gives Level 1; run it yourself".to_string()
+            )
+        );
+        let linux = Here {
+            selector: HOST.into(),
+            windows: false,
+        };
+        assert_eq!(
+            why(&level2, &linux, true),
+            (Status::Recommended, NOT_HERE.to_string())
+        );
+        let blocked = rules(vec![Rule {
+            manager: Some("pipx".into()),
+            block: Some("frozen".into()),
+            ..Rule::default()
+        }]);
+        assert_eq!(why(&blocked, &windows(), true).0, Status::Blocked);
+        let observe = rules(vec![Rule {
+            level: Some(0),
+            ..Rule::default()
+        }]);
+        assert!(reinstalls(&history, &scans(), &observe, &windows(), |_, _| true).is_empty());
     }
 }

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
-use steward_app::actions;
+use steward_app::actions::{self, Here};
+use steward_app::apply::{self, Cancel, Chosen, Spec};
 use steward_app::check::CheckOptions;
 use steward_app::policy::{self, Policy};
 use steward_app::settings::{self, Settings};
@@ -15,9 +16,9 @@ use steward_app::updates::{Updates, updates};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
 use steward_core::diff::diff;
-use steward_core::text::now_ms;
+use steward_core::text::{format_utc, now_ms};
 use steward_online::http::Https;
-use steward_store::Store;
+use steward_store::{ActionState, Store};
 
 mod output;
 
@@ -136,14 +137,36 @@ enum Command {
     ///
     /// Contacts nothing and writes nothing: it plans from the same labels as `steward updates`,
     /// applies the restrictions no policy can lift, then the rules in policies.json beside the
-    /// settings file (`steward policy path`). steward does not run any action yet.
+    /// settings file (`steward policy path`). It also lists the reinstalls of what verified
+    /// actions replaced. Only `steward apply` runs an action, and only one prepared for approval.
     Plan {
-        /// An action's id from the list: show everything about it.
+        /// An action's or a reinstall's id from the list: show everything about it.
         id: Option<String>,
         /// Environment (repeatable; default: the one steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
     },
+    /// Run one action prepared for approval, after showing everything about it and your yes.
+    ///
+    /// The id comes from `steward plan` and changes with every scan, check or policy change.
+    /// steward runs actions in the environment it runs in, and from Windows in a running WSL
+    /// distro; one at a time. It checks the manager's listing first, runs the exact command by
+    /// absolute path under the manager's timeout, shows its output as it comes without storing
+    /// it, checks the listing again and scans that environment. Ctrl+C cancels until the command
+    /// starts; after that only its timeout stops it. The approval, the start and the result go to
+    /// the action history (`steward history`).
+    Apply {
+        /// The action's or the reinstall's id from `steward plan`.
+        id: String,
+        /// Environment (repeatable; default: the one steward runs in), as for `steward plan`.
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
+        /// Run it without asking. Needed where there is no terminal to ask on, and with --json.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Show the history of maintenance actions, oldest first: every approval, start and result.
+    History,
     /// Locate or show the policy file.
     Policy {
         #[command(subcommand)]
@@ -188,7 +211,8 @@ enum DataCommand {
         #[arg(long, requires = "output")]
         force: bool,
     },
-    /// Delete the database and steward's probe directory. On Windows, deleting the default
+    /// Delete the database (scans, stored answers and the history of maintenance actions) and
+    /// steward's probe directory. On Windows, deleting the default
     /// database also removes the desktop window's notification registration.
     Delete {
         /// Confirm deletion.
@@ -315,16 +339,25 @@ fn main() -> Result<()> {
             let store = open_existing(&db)?;
             let now = now_ms();
             let u = judged(&store, env, &settings, now)?;
-            let plan = actions::plan(&store, &u, &policy)?;
+            let plan = actions::plan(&store, &u, &policy, &Here::current(), now)?;
             match id {
                 Some(id) => {
-                    let a = plan.actions.iter().find(|a| a.id == id).with_context(|| {
-                        format!("no action {id:?} in the plan; see `steward plan`")
-                    })?;
-                    output::print_action(a, cli.json);
+                    match (
+                        plan.actions.iter().find(|a| a.id == id),
+                        plan.reinstalls.iter().find(|r| r.id == id),
+                    ) {
+                        (Some(a), _) => output::print_action(a, cli.json),
+                        (None, Some(r)) => output::print_reinstall(r, cli.json),
+                        (None, None) => bail!("no action {id:?} in the plan; see `steward plan`"),
+                    }
                 }
                 None => output::print_plan(&plan, &path, policy.exists, now, cli.json),
             }
+            Ok(())
+        }
+        Command::Apply { id, env, yes } => apply(&db, &config()?, &id, env, yes, cli.json),
+        Command::History => {
+            output::print_history(&open_existing(&db)?.action_history()?, cli.json);
             Ok(())
         }
         Command::Policy {
@@ -574,6 +607,140 @@ fn self_update(check: bool, yes: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// `steward apply`: finds a prepared action or reinstall in the plan, shows everything about it,
+/// runs it after a yes on the terminal or `--yes`, then scans the environment it changed.
+fn apply(
+    db: &Path,
+    config: &Path,
+    id: &str,
+    envs: Vec<String>,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    let settings = Settings::load(config)?;
+    let policy = Policy::load(&policy::path(config))?;
+    let mut store = open_existing(db)?;
+    let now = now_ms();
+    let u = judged(&store, envs.clone(), &settings, now)?;
+    let here = Here::current();
+    let plan = actions::plan(&store, &u, &policy, &here, now)?;
+    let (spec, disclosure, reinstall_of) = match apply::choose(&plan, id)? {
+        Chosen::Action(a) => {
+            apply::answers_fresh(&u, a, now)?;
+            let spec = Spec::of_action(a).context("the action has no command")?;
+            (spec, output::action_text(a), None)
+        }
+        Chosen::Reinstall(r) => (
+            Spec::of_reinstall(r),
+            output::reinstall_text(r),
+            Some(r.of.clone()),
+        ),
+    };
+    // Shown before anything runs; standard output stays clean for --json.
+    if json {
+        eprint!("{disclosure}");
+    } else {
+        print!("{disclosure}");
+    }
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let how = match consent(yes, json, terminal) {
+        Consent::Given => "approved with --yes",
+        Consent::Refused(why) => bail!("nothing was run: {why}; pass --yes to run action {id}"),
+        Consent::Ask => {
+            if !confirmed(
+                "Run this action now?",
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )? {
+                println!("Nothing was run.");
+                return Ok(());
+            }
+            "approved on the terminal"
+        }
+    };
+    let approval = match &reinstall_of {
+        Some(of) => format!("{how}; reinstall of action {of}"),
+        None => how.to_string(),
+    };
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let cancel = std::sync::Arc::new(Cancel::default());
+    {
+        let _entered = rt.enter();
+        let mut interrupts = interrupts().context("listening for Ctrl+C")?;
+        let cancel = cancel.clone();
+        // At the latest: `timeout`'s own time and steward's backstop after it.
+        let ends_ms = 1000 * i64::try_from(spec.timeout_secs + 60).unwrap_or(i64::MAX / 2000);
+        rt.spawn(async move {
+            while interrupts.recv().await.is_some() {
+                match cancel.request() {
+                    None => eprintln!("Cancelling: the command has not started and will not."),
+                    Some(started) => eprintln!(
+                        "The command cannot be stopped now; its timeout ends it by {} at the latest.",
+                        format_utc(started + ends_ms)
+                    ),
+                }
+            }
+        });
+    }
+    let echo: fn(&str) = |line| eprintln!("    {line}");
+    let outcome = rt.block_on(apply::run(
+        &store,
+        db,
+        &spec,
+        &approval,
+        &here,
+        &cancel,
+        Some(echo),
+    ))?;
+    let scan = outcome.ran.then(|| {
+        let retention = ScanOptions::from_settings(&settings).retention;
+        rt.block_on(steward_app::rescan(
+            &mut store,
+            db,
+            &spec.environment,
+            outcome.distro.as_ref(),
+            retention,
+        ))
+        .map_err(|e| format!("{e:#}"))
+    });
+    // A verified action may be undone by a reinstall of its own.
+    let reinstall =
+        if outcome.state == ActionState::Verified && scan.as_ref().is_some_and(Result::is_ok) {
+            let u = judged(&store, envs, &settings, now_ms())?;
+            let plan = actions::plan(&store, &u, &policy, &here, now_ms())?;
+            plan.reinstalls.into_iter().find(|r| r.of == spec.id)
+        } else {
+            None
+        };
+    output::print_applied(
+        &spec,
+        &outcome,
+        scan.as_ref().map(|s| s.as_ref().map_err(Clone::clone)),
+        reinstall.as_ref(),
+        json,
+    );
+    if outcome.state != ActionState::Verified {
+        bail!(
+            "action {id} ended {}; see `steward history`",
+            outcome.state.as_str()
+        );
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
+    tokio::signal::windows::ctrl_c()
+}
+
+#[cfg(unix)]
+fn interrupts() -> std::io::Result<tokio::signal::unix::Signal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+}
+
 #[derive(Debug, PartialEq)]
 enum Consent {
     Given,
@@ -648,7 +815,8 @@ fn export(db: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()>
 fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
     if !yes {
         bail!(
-            "this deletes {} and its history; re-run with --yes to confirm",
+            "this deletes {} with its scan history, its stored answers and the history of \
+             maintenance actions; re-run with --yes to confirm",
             db.display()
         );
     }

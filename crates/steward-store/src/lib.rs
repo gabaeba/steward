@@ -146,6 +146,38 @@ CREATE TABLE failed_attempts (
     PRIMARY KEY (url, ecosystem, package, version)
 );
 "#,
+    // v9 (Phase 3, pass 2): the history of maintenance actions (ADR-029 item 9). Append-only and
+    // never pruned; no foreign key, since retention prunes scans and environments.
+    r#"
+CREATE TABLE action_history (
+    id INTEGER PRIMARY KEY,
+    action_id TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN
+        ('approved','cancelled','refused','started','verified','failed','interrupted')),
+    at INTEGER NOT NULL,
+    machine TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    key TEXT NOT NULL,
+    manager TEXT NOT NULL,
+    package TEXT NOT NULL,
+    installed TEXT NOT NULL,
+    target TEXT NOT NULL,
+    argv TEXT NOT NULL,
+    exit_code INTEGER,
+    duration_ms INTEGER,
+    detail TEXT
+);
+CREATE INDEX action_history_action ON action_history (action_id);
+CREATE TRIGGER action_history_no_update BEFORE UPDATE ON action_history
+BEGIN SELECT RAISE(ABORT, 'the action history is append-only'); END;
+CREATE TRIGGER action_history_no_delete BEFORE DELETE ON action_history
+BEGIN SELECT RAISE(ABORT, 'the action history is append-only'); END;
+-- INSERT OR REPLACE deletes the conflicting row without firing delete triggers (recursive
+-- triggers are off), so an insert onto an existing id is refused too.
+CREATE TRIGGER action_history_no_replace BEFORE INSERT ON action_history
+WHEN EXISTS (SELECT 1 FROM action_history WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'the action history is append-only'); END;
+"#,
 ];
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
@@ -189,6 +221,71 @@ pub struct FailedAttempt {
     /// The request was sent. False when the check had already given up on the source or used
     /// its share of requests.
     pub asked: bool,
+}
+
+/// Where an action stands. Every approval ends in one of the last five states, or stays open
+/// until recovery marks it interrupted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionState {
+    Approved,
+    Cancelled,
+    Refused,
+    Started,
+    Verified,
+    Failed,
+    Interrupted,
+}
+
+impl ActionState {
+    pub const ALL: [Self; 7] = [
+        Self::Approved,
+        Self::Cancelled,
+        Self::Refused,
+        Self::Started,
+        Self::Verified,
+        Self::Failed,
+        Self::Interrupted,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approved => "approved",
+            Self::Cancelled => "cancelled",
+            Self::Refused => "refused",
+            Self::Started => "started",
+            Self::Verified => "verified",
+            Self::Failed => "failed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+}
+
+/// One row of the action history: the action's full identity, its state and when.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionEvent {
+    /// Assigned by the store; ignored by [`Store::record_action`].
+    pub id: i64,
+    pub action_id: String,
+    pub state: ActionState,
+    pub at_ms: i64,
+    pub machine: String,
+    /// The selector: `host` or `wsl:<distro>`.
+    pub environment: String,
+    pub key: String,
+    pub manager: String,
+    pub package: String,
+    pub installed: String,
+    pub target: String,
+    /// The exact command.
+    pub argv: Vec<String>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<i64>,
+    /// Cleaned and cut to 500 bytes when stored.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -608,6 +705,104 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Appends one row to the action history and returns its id. The detail is cleaned and cut
+    /// like a failed attempt's reason.
+    pub fn record_action(&self, e: &ActionEvent) -> Result<i64> {
+        let detail = e.detail.as_deref().map(|d| {
+            let d = steward_core::text::clean(d);
+            d[..d.floor_char_boundary(MAX_WHY)].to_string()
+        });
+        self.conn.execute(
+            "INSERT INTO action_history (action_id, state, at, machine, environment, key, manager,
+                package, installed, target, argv, exit_code, duration_ms, detail)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                e.action_id,
+                e.state.as_str(),
+                e.at_ms,
+                e.machine,
+                e.environment,
+                e.key,
+                e.manager,
+                e.package,
+                e.installed,
+                e.target,
+                serde_json::to_string(&e.argv)?,
+                e.exit_code,
+                e.duration_ms,
+                detail,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every row of the action history, in the order it was recorded.
+    pub fn action_history(&self) -> Result<Vec<ActionEvent>> {
+        self.actions(&format!("{SELECT_ACTION} ORDER BY id"))
+    }
+
+    /// The newest row of every action that was approved or started and has no later row: what a
+    /// steward that stopped left open.
+    pub fn unfinished_actions(&self) -> Result<Vec<ActionEvent>> {
+        self.actions(&format!(
+            "{SELECT_ACTION} h WHERE state IN ('approved', 'started')
+             AND id = (SELECT MAX(id) FROM action_history WHERE action_id = h.action_id)
+             ORDER BY id"
+        ))
+    }
+
+    fn actions(&self, sql: &str) -> Result<Vec<ActionEvent>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                (
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, String>(6)?,
+                    r.get::<_, String>(7)?,
+                ),
+                (
+                    r.get::<_, String>(8)?,
+                    r.get::<_, String>(9)?,
+                    r.get::<_, String>(10)?,
+                    r.get::<_, String>(11)?,
+                    r.get::<_, Option<i32>>(12)?,
+                    r.get::<_, Option<i64>>(13)?,
+                    r.get::<_, Option<String>>(14)?,
+                ),
+            ))
+        })?;
+        rows.map(|row| {
+            let (
+                (id, action_id, state, at_ms, machine, environment, key, manager),
+                (package, installed, target, argv, exit_code, duration_ms, detail),
+            ) = row?;
+            Ok(ActionEvent {
+                id,
+                action_id,
+                state: ActionState::parse(&state)
+                    .ok_or_else(|| StoreError::Corrupt(format!("action state {state:?}")))?,
+                at_ms,
+                machine,
+                environment,
+                key,
+                manager,
+                package,
+                installed,
+                target,
+                argv: serde_json::from_str(&argv)?,
+                exit_code,
+                duration_ms,
+                detail,
+            })
+        })
+        .collect()
+    }
+
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
@@ -658,6 +853,9 @@ impl Store {
 
 const SELECT_EVIDENCE: &str = "SELECT id, source, kind, url, ecosystem, package, version, facts,
     text, http_status, content_sha256, etag, last_modified, retrieved_at, expires_at FROM evidence";
+
+const SELECT_ACTION: &str = "SELECT id, action_id, state, at, machine, environment, key, manager,
+    package, installed, target, argv, exit_code, duration_ms, detail FROM action_history";
 
 const SELECT_FAILED: &str = "SELECT source, url, ecosystem, package, version, why, failed_at, asked
     FROM failed_attempts";
@@ -783,7 +981,8 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     }
 }
 
-fn create_private_dir(dir: &Path) -> std::io::Result<()> {
+/// Creates `dir` and its parents, private to the user (mode 0700) on unix.
+pub fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -812,10 +1011,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 8,
+                    found: 9,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 8 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 9 > {supported}, got {other:?}"),
             }
         }
     }

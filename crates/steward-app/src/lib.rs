@@ -12,9 +12,10 @@ use steward_core::{EnvKind, Environment, Finding, OsInfo, ScanReport};
 use steward_discovery::exec::{HostExec, WslExec};
 use steward_discovery::wsl::{self, Disposition, WslDistro};
 use steward_discovery::{scan_host, scan_wsl_distro};
-use steward_store::{EnvironmentSummary, Store, StoredScan, is_expected};
+use steward_store::{ActionEvent, EnvironmentSummary, Store, StoredScan, is_expected};
 
 pub mod actions;
+pub mod apply;
 pub mod check;
 pub mod policy;
 mod products;
@@ -145,6 +146,34 @@ pub async fn scan(db: &Path, opts: &ScanOptions) -> Result<ScanResult> {
         plan,
         total_ms: started.elapsed().as_millis(),
     })
+}
+
+/// Scans the one environment an action changed, saves the scan and diffs it with the previous
+/// one: the environment steward runs in (`distro` is `None`), or the WSL distro `selector` names,
+/// as listed before the action ran. Must run on a multi-thread tokio runtime.
+pub async fn rescan(
+    store: &mut Store,
+    db: &Path,
+    selector: &str,
+    distro: Option<&WslDistro>,
+    retention: usize,
+) -> Result<ScanOutcome> {
+    store.set_retention(retention);
+    let cwd = probe_dir(db)?;
+    let Some(d) = distro else {
+        let host = scan_host(&HostExec::new(cwd)).await;
+        store.save_machine(&host.machine)?;
+        for d in host.wsl_distros.iter().flatten() {
+            store.save_environment(&wsl::environment(&host.machine.id, d))?;
+        }
+        return record(store, host.report);
+    };
+    let known = store
+        .find_environment(selector)?
+        .with_context(|| format!("unknown environment {selector:?}"))?;
+    let env = wsl::environment(&known.machine_id, d);
+    let report = scan_wsl_distro(&WslExec::new(&d.name, cwd), env, d.vhdx_bytes).await;
+    record(store, report)
 }
 
 fn record(store: &mut Store, report: ScanReport) -> Result<ScanOutcome> {
@@ -305,7 +334,8 @@ fn delete_registration(key: &str) -> Result<Option<String>> {
 
 /// Everything the store holds as one JSON document: machines, for every environment its
 /// summary, its retained scans (newest first, with components and findings) and its
-/// expected findings, and the stored answers of online sources and their failed attempts.
+/// expected findings, the stored answers of online sources and their failed attempts, and the
+/// action history in the order it was recorded.
 pub fn export(store: &Store) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
@@ -375,6 +405,7 @@ pub fn export(store: &Store) -> Result<Value> {
             })
         })
         .collect();
+    let actions: Vec<Value> = store.action_history()?.iter().map(action_json).collect();
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
@@ -383,7 +414,29 @@ pub fn export(store: &Store) -> Result<Value> {
         "environments": environments,
         "evidence": evidence,
         "failed_attempts": failed,
+        "actions": actions,
     }))
+}
+
+/// One row of the action history as JSON, for the export and `steward history --json`.
+pub fn action_json(e: &ActionEvent) -> Value {
+    json!({
+        "id": e.id,
+        "action_id": e.action_id,
+        "state": e.state.as_str(),
+        "at": format_utc(e.at_ms),
+        "machine": e.machine,
+        "environment": e.environment,
+        "key": e.key,
+        "manager": e.manager,
+        "package": e.package,
+        "installed": e.installed,
+        "target": e.target,
+        "argv": e.argv,
+        "exit_code": e.exit_code,
+        "duration_ms": e.duration_ms,
+        "detail": e.detail,
+    })
 }
 
 #[cfg(test)]
@@ -495,8 +548,56 @@ mod tests {
                 asked: false,
             }])
             .unwrap();
+        let row = |state, at_ms| ActionEvent {
+            id: 0,
+            action_id: "0123456789ab".into(),
+            state,
+            at_ms,
+            machine: "box".into(),
+            environment: "host".into(),
+            key: "npm:C:\\n\\npm.cmd:semver".into(),
+            manager: "npm".into(),
+            package: "semver".into(),
+            installed: "7.6.2".into(),
+            target: "7.6.3".into(),
+            argv: vec!["C:\\n\\npm.cmd".into(), "install".into()],
+            exit_code: None,
+            duration_ms: None,
+            detail: None,
+        };
+        use steward_store::ActionState::{Approved, Refused};
+        store.record_action(&row(Approved, 0)).unwrap();
+        store
+            .record_action(&ActionEvent {
+                detail: Some("semver is at 7.6.3, not 7.6.2".into()),
+                ..row(Refused, 1000)
+            })
+            .unwrap();
         let doc = export(&store).unwrap();
-        assert_eq!(doc["schema_version"], 8);
+        assert_eq!(doc["schema_version"], 9);
+        let actions = doc["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 2);
+        assert_eq!(
+            actions[1],
+            json!({
+                "id": actions[1]["id"],
+                "action_id": "0123456789ab",
+                "state": "refused",
+                "at": "1970-01-01T00:00:01Z",
+                "machine": "box",
+                "environment": "host",
+                "key": "npm:C:\\n\\npm.cmd:semver",
+                "manager": "npm",
+                "package": "semver",
+                "installed": "7.6.2",
+                "target": "7.6.3",
+                "argv": ["C:\\n\\npm.cmd", "install"],
+                "exit_code": null,
+                "duration_ms": null,
+                "detail": "semver is at 7.6.3, not 7.6.2",
+            })
+        );
+        assert_eq!(actions[0]["state"], "approved", "in the order recorded");
         assert_eq!(
             doc["failed_attempts"],
             json!([{
