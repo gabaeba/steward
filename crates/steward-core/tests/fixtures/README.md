@@ -9,7 +9,7 @@ Inputs for the pure functions in `steward-core`, kept byte-exact
 | Path | Provenance |
 |---|---|
 | `versions/` | synthesized: version ordering lists, one per scheme; see `versions/README.md` |
-| `wslconf/wslconfig-owner.ini` | recorded: the development PC's `%USERPROFILE%\.wslconfig` on Windows 11, with its comments |
+| `wslconf/wslconfig-recorded.ini` | recorded: the development PC's `%USERPROFILE%\.wslconfig` on Windows 11, with its comments |
 | `wslconf/wsl.conf-ubuntu` | recorded: `/etc/wsl.conf` of Ubuntu 26.04 on WSL2, user name scrubbed |
 | `wslconf/wslconfig-issues.ini` | synthesized: one `.wslconfig` example of every issue kind |
 | `wslconf/wsl.conf-issues` | synthesized: invalid values, an unknown key and a `.wslconfig` section in `wsl.conf` |

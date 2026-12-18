@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn recorded_files_have_no_issues() {
-        let host = check(File::WslConfig, &fixture("wslconfig-owner.ini"));
+        let host = check(File::WslConfig, &fixture("wslconfig-recorded.ini"));
         assert_eq!(
             host,
             Checked {
