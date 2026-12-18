@@ -1,0 +1,207 @@
+name: Release
+
+# A push to beta publishes its version as a GitHub pre-release; a push to main publishes a
+# stable release or, when its commit is already a published beta, makes that beta stable without
+# building again. Tests run inside the build jobs, only when something is published. Nothing
+# runs on development, feature branches or pull requests (Actions minutes are limited). See
+# docs/RELEASING.md.
+on:
+  push:
+    branches: [main, beta]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  plan:
+    name: Plan
+    # A manual run on any other branch publishes nothing.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      channel: ${{ steps.plan.outputs.channel }}
+      since: ${{ steps.plan.outputs.since }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Plan the release
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: [plan]
+    # A beta made stable keeps the archives it was published with.
+    if: needs.plan.outputs.action == 'publish'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            timeout: 60
+          - name: Windows
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            timeout: 60
+          - name: macOS
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            timeout: 45
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.target }}
+          cache-on-failure: true
+      - name: Install GPUI's libraries and the aarch64 cross compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          # libc6-dev-arm64-cross is only a recommendation of the compiler package; without it
+          # bundled SQLite compiles against the host's x86_64 headers.
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          rustup target add aarch64-unknown-linux-gnu
+      - name: Install Apple's Metal toolchain (steward-gui)
+        # GPUI compiles its shaders with `metal`, which Xcode 26 ships apart. GitHub's image usually has it.
+        if: runner.os == 'macOS'
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked --release --target "$TARGET"
+      - name: Build
+        run: cargo build --workspace --locked --release --target "$TARGET"
+      - name: Build for aarch64-unknown-linux-gnu
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        # steward-gui would need arm64 builds of GPUI's system libraries (ADR-023).
+        run: cargo build --workspace --exclude steward-gui --locked --release --target aarch64-unknown-linux-gnu
+      - name: Supply chain (cargo deny)
+        if: runner.os == 'Linux'
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check
+      - name: Package
+        run: |
+          cargo run -p xtask --locked -- package --target "$TARGET" --out dist
+          if [ "$RUNNER_OS" = Linux ]; then
+            cargo run -p xtask --locked -- package --target aarch64-unknown-linux-gnu --out dist
+          fi
+      - name: Upload the archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: steward-${{ matrix.target }}-${{ github.sha }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  release:
+    name: Release
+    needs: [plan, build]
+    # A promotion runs without builds; a publication only after every build succeeded.
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+      (needs.plan.outputs.action == 'promote' ||
+      (needs.plan.outputs.action == 'publish' && needs.build.result == 'success')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    # Releases change one run at a time, for main and beta alike.
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install --no-self-update
+      - name: Plan again
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # Another run may have published this version meanwhile. A release is never replaced.
+        run: cargo run -p xtask --locked -- plan --repo "$GITHUB_REPOSITORY" --branch "$GITHUB_REF_NAME"
+      - name: Download the archives
+        if: steps.plan.outputs.action == 'publish'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: steward-*-${{ github.sha }}
+          merge-multiple: true
+          path: release
+      - name: Check the archives and write SHA256SUMS
+        if: steps.plan.outputs.action == 'publish'
+        run: |
+          cargo run -p xtask --locked -- check-assets --dir release
+          (cd release && sha256sum -- * > SHA256SUMS)
+          cat release/SHA256SUMS
+      - name: Tag the built commit
+        # A retry after a failed release creation finds the tag already at this commit.
+        if: steps.plan.outputs.action == 'publish' && steps.plan.outputs.tagged != 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "v$VERSION" -m "steward $VERSION" "$GITHUB_SHA"
+          git push origin "refs/tags/v$VERSION"
+      - name: Publish the release
+        if: steps.plan.outputs.action == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          CHANNEL: ${{ steps.plan.outputs.channel }}
+          SINCE: ${{ steps.plan.outputs.since }}
+        # A beta's notes are its own section; a stable release's list every version since the
+        # stable release before it. With assets, gh publishes only after every upload finished.
+        run: |
+          cargo run -p xtask --locked -- notes ${SINCE:+--since "$SINCE"} > notes.md
+          if [ "$CHANNEL" = beta ]; then kind=(--prerelease --latest=false); else kind=(--latest); fi
+          gh release create "v$VERSION" release/* --verify-tag --title "steward $VERSION" --notes-file notes.md "${kind[@]}"
+      - name: Make the beta the stable release
+        if: steps.plan.outputs.action == 'promote'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          SINCE: ${{ steps.plan.outputs.since }}
+        # The beta's archives stay as they are; its notes now list every version since the
+        # stable release before it.
+        run: |
+          cargo run -p xtask --locked -- notes --since "$SINCE" > notes.md
+          gh release edit "v$VERSION" --prerelease=false --latest --notes-file notes.md

@@ -169,6 +169,12 @@ only on Linux, cross-target steps folded into existing jobs (`x86_64-apple-darwi
 is `cargo check` only, `aarch64-unknown-linux-gnu` is a full cross build),
 advisories in a separate small Linux job.
 
+Changed on 2026-12-17 by ADR-026: the hosted jobs run only when a version is published, and
+each OS's tests run inside its build job. Estimated per published version: Linux about $0.18,
+Windows $0.30, macOS $1.24, plan and release $0.01, about $1.73 in all; a promotion about
+$0.01. The `x86_64-apple-darwin` check moved to the local release checklist, and `cargo deny`
+into the Linux build job (`RELEASING.md`, "Cost").
+
 ## ADR-015: development and main, CI on main only
 
 Decided by the owner on 2026-12-16 to save Actions minutes. `development` is the
@@ -188,6 +194,12 @@ renamed it `development` (on GitHub with its history). The same day the
 owner made `main` the GitHub default branch, with the rule that all
 development still targets `development`: work starts from it and pull
 requests use it as their base (AGENTS.md, "Branches, CI and releases").
+
+Changed on 2026-12-17 by ADR-026: `beta` sits between `development` and `main`. A push to
+`beta` publishes a pre-release and a push of `beta` to `main` makes it stable. The workflow
+runs on pushes to `main` and `beta` and tests only when it publishes; nothing runs on
+`development`. A promotion to `beta` bumps the version; `beta` to `main` does not, since it
+releases the same version.
 
 ## ADR-016: No release until the owner accepts a first version
 
@@ -218,6 +230,11 @@ confirmed locally in Ubuntu-26.04 on 2026-12-16, but not yet in CI.
   `development` and promote again with the next patch version.
 - Tags are not signed yet; signing arrives with signed distributions
   (brief section 23).
+- Changed on 2026-12-17 by ADR-026: the release job creates and pushes the annotated tag, at
+  the built commit and only after every build passed, then the release; nobody tags by hand.
+  `cargo run -p xtask -- version <x.y.z>` sets the version and renames `Unreleased`. A
+  version whose build failed is not tagged and may be pushed again; a published one is never
+  replaced.
 
 ## ADR-018: Supply chain, MSRV and dependency updates
 

@@ -93,6 +93,18 @@ holds only while the finding's items stay the same; a new item (another
 duplicate install, another missing PATH entry, a changed version) shows the
 finding again. `health --unexpect <finding-id>` removes the mark.
 
+### Release archives
+
+Releases, once published, carry an archive per platform: Windows x86_64 (`.zip`), Linux
+x86_64 and aarch64 (CLI only) and macOS on Apple silicon (`steward` and `steward.app` for the
+window), each `.tar.gz` for the last three, plus `SHA256SUMS`. The repository is private, so a
+download needs a GitHub sign-in, for example
+`gh release download vX.Y.Z --repo gabaeba/steward --pattern '*-x86_64-pc-windows-msvc.zip'`.
+The binaries are not signed by a publisher (the macOS app only ad hoc), so Windows SmartScreen
+and macOS Gatekeeper ask before the first start of a file a browser downloaded; see
+[docs/RELEASING.md](docs/RELEASING.md), "Getting a release". The Linux binaries need glibc
+2.39 or newer.
+
 ## Online check
 
 `steward check` asks public sources about the packages of the latest scan. It
@@ -357,18 +369,18 @@ Machine identity is stored only as a salted hash.
 - [docs/SECURITY.md](docs/SECURITY.md)
 - [docs/DECISIONS.md](docs/DECISIONS.md)
 - [docs/TESTING.md](docs/TESTING.md)
-- [docs/RELEASING.md](docs/RELEASING.md) (release plan, not built yet)
+- [docs/RELEASING.md](docs/RELEASING.md): branches, the release workflow and checklist
 
 ## Repository notes
 
-`main` is the default branch and holds released versions; all development
+`main` is the default branch and holds stable releases; all development
 happens on `development` and targets it (branch from it, open pull requests
-against it). `main` changes only when `development` is promoted with a
-version bump; nothing has been released yet. Releases are tagged `vX.Y.Z`
-(ADR-017). CI runs only on pushes to `main`, on Linux, Windows and macOS,
-because a private repository pays for CI minutes beyond a monthly allowance,
-macOS ones about ten times the price of Linux. Release builds come from `main`. Details in
-`AGENTS.md`.
+against it). Release candidates go from `development` to `beta`, which
+publishes a GitHub pre-release, and stable releases from `beta` to `main`.
+The release workflow tags `vX.Y.Z` itself and runs only on pushes to `beta`
+and `main`, because a private repository pays for CI minutes beyond a monthly
+allowance, macOS ones about ten times the price of Linux. Details in
+[docs/RELEASING.md](docs/RELEASING.md).
 
 The repository is private on a GitHub Free account, so branch protection is
 not available (the API returns HTTP 403).

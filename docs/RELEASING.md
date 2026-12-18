@@ -1,122 +1,166 @@
 # Releasing
 
-Status: plan, not built yet. The owner asked on 2026-12-17 that promoting `development` to `main`
-and building releases come before any other work, modeled on the owner's agent-studio repository
-and adapted to steward. This file holds what was found there, the proposed design, and the
-decisions the owner has not made yet. It becomes the release documentation once the pipeline
-exists. Until then the rules in `AGENTS.md` ("Branches, CI and releases") and ADR-015 to ADR-017
-apply as they are.
+How steward versions are released. The owner decided the design on 2026-12-17 (ADR-026), after
+their agent-studio repository. The pipeline is built (R1) but has not run on GitHub yet: the
+first run comes with the first push to `beta`.
 
-## What agent-studio does
+## Branches
 
-Read on 2026-12-17 from its `development` branch: `.github/workflows/desktop-build.yml`,
-`scripts/release.ts`, `docs/UPDATES.md` ("Betas", "Publishing a release") and
-`docs/DEVELOPMENT.md`. It is a Tauri app with a Node front end.
+- `development`: all work. Pushes to it start nothing on GitHub.
+- `beta`: release candidates. `git push origin development:beta` publishes the version in
+  `Cargo.toml` as a GitHub pre-release, `vX.Y.Z`.
+- `main`: stable releases. `git push origin beta:main`, with `beta` as it is, makes that same
+  pre-release the stable release without building again.
 
-- Branches: `development` for work, `beta` for release candidates, `main` for stable releases.
-  Each change moves by a plain push, never a force push: `git push origin development:beta`,
-  then `git push origin beta:main`.
-- One workflow runs on pushes to `main` and `beta`, plus by hand on those two branches. Pushes
-  to `development` start nothing hosted.
-- **Plan job** (Linux, 10 min): `release.ts plan` reads the version from the manifests and the
-  releases on GitHub (`gh`), then decides on one of three actions:
-  - **publish:** a new version, from `beta` as a pre-release or from `main` as a stable release;
-  - **promote:** `main` holds exactly the files of a published beta (same git tree as its tag),
-    so that beta becomes the stable release without being built again;
-  - **none:** with the reason as a warning.
-  Versions only go up, and a published release is never replaced.
-- **Build job:** one runner per platform (Windows, Linux, macOS universal), only for
-  **publish**. It builds the installers and signs the update packages with a key held in
-  repository secrets. The job fails with an explanation if the secret is missing.
-- **Release job:** runs only after every build succeeded, one run at a time across branches.
-  It plans again (another run may have published meanwhile) and verifies every signature
-  against the public key. Then it creates the release, with tag `v<version>`, at the built
-  commit with `gh release create`. The notes are the version's `CHANGELOG.md` section, or for a
-  stable release every section since the last stable one.
-- **Version bump:** `npm run release:version -- patch|minor|major|x.y.z` sets the version in
-  every manifest at once and fails when they disagree. It also adds a `CHANGELOG.md` section
-  drafted from commit subjects, edited by hand before committing.
-- **Tests:** hosted runs build and publish but test nothing. The full local pipeline runs on
-  the exact commit that is released, and only affected checks run on ordinary pushes.
-- **Safety details:** actions are pinned by commit SHA, the `contents: write` permission is
-  given only to the release job, a missing tag or a draft release stops the plan with a reason,
-  and installers are kept as workflow artifacts for 30 days.
-- **Not relevant to steward:** the self-updater and its `latest.json` feeds, the signing key for
-  updates, the beta update channel, and the server that installs each stable release.
+Every move is a plain push, never a force push. Versions are plain x.y.z and only go up. A
+published release is never replaced: a fixed candidate gets a new patch number.
 
-## What differs for steward
+## The workflow
 
-- steward is a Cargo workspace with two binaries, `steward` and `steward-gui`, and no updater,
-  so there are no update packages to sign. Windows Authenticode and Apple notarization cost
-  money, which needs the owner's approval first (`AGENTS.md`).
-- The repository is private. Release downloads need a GitHub sign-in, which suits the owner's
-  own machines.
-- macOS cannot be tested on this PC, so CI's test job on macOS is worth its cost. agent-studio
-  drops hosted tests because its local pipeline covers its platforms; steward's does not.
-- `CHANGELOG.md` is written by hand in every commit under `Unreleased` (ADR-017). A release
-  renames that section; nothing is drafted from commit subjects, whose style here is free text.
-- The version lives in one place, `[workspace.package] version` in the root `Cargo.toml`, plus
-  the workspace crates' entries in `Cargo.lock`.
-- Until `main` holds a workflow, GitHub cannot run one by hand (ADR-025). The first promotion
-  brings it, and its push starts the first run.
-- GitHub bills a private repository per minute: Linux $0.006, Windows $0.010, macOS $0.062,
-  with $12 included per month (ADR-014). Today's CI on `main` is three test jobs, one per OS,
-  plus `cargo deny`.
+`.github/workflows/release.yml` runs on pushes to `main` and `beta`, and by hand
+(`workflow_dispatch`), which publishes nothing on another branch. It has three jobs.
 
-## Proposed design
+- **plan** (Linux, 10 min): `cargo run -p xtask --locked -- plan` reads the version, the
+  repository's releases (`gh api`) and the tag `vX.Y.Z` (`git ls-remote`), and decides:
+  - **publish**: a new version, from `beta` as a pre-release, from `main` as the stable release;
+  - **promote**: `main` is at the very commit a published beta was tagged at, so that beta
+    becomes the stable release;
+  - **none**: with the reason as a warning, for example a version that is already published,
+    a version not newer than the published ones, a draft release, or a tag at another commit.
+  A tag without a release at this commit is a run that stopped after tagging: the plan
+  publishes and skips the tag step.
+- **build** (only for publish): one job per OS, each testing before building:
+  - Linux (`ubuntu-24.04`, 60 min): fmt, clippy, `cargo test --release`, the release build,
+    the aarch64 cross build without the window, `cargo deny check`, two archives;
+  - Windows (`windows-latest`, 60 min): clippy, `cargo test --release`, the release build, the
+    zip;
+  - macOS (`macos-latest`, 45 min): clippy, `cargo test --release`, the release build, the
+    archive with `steward.app`.
+  `cargo test --release` compiles the dependencies the release build then reuses. Each job
+  uploads only its archives, kept 7 days.
+- **release** (Linux, 20 min, `contents: write`, one at a time across branches): plans again,
+  since another run may have published meanwhile. To publish it downloads every archive,
+  requires exactly the four (`xtask check-assets`), writes `SHA256SUMS`, creates the annotated
+  tag `git tag -a vX.Y.Z -m "steward X.Y.Z"` at the built commit as `github-actions[bot]`,
+  pushes it, and creates the release with `gh release create --verify-tag`. A beta's notes are
+  its `CHANGELOG.md` section; a stable release's notes list every version since the stable
+  release before it (all of them for the first one). To promote it only edits the release:
+  stable, latest, with those notes.
 
-1. **Branches.** `development` (work) to `beta` (release candidate) to `main` (stable release),
-   by plain pushes, as in agent-studio. A release candidate is what the owner installs on their
-   Mac and Windows machines for the tests planned for the end of Phase 2 (ROADMAP, M8).
-2. **One workflow on pushes to `main` and `beta`.** It replaces today's CI-on-`main` workflow
-   and has four parts:
-   - **Plan:** decides between publish, promote and none, as in agent-studio.
-   - **Gates:** today's jobs (fmt, clippy, test, build, `cargo deny`, the aarch64 cross build,
-     the x86_64 macOS check). They run only when something will be published.
-   - **Build:** one job per target, after the gates pass, with `cargo build --release --locked`.
-   - **Release:** creates `v<version>` at the built commit as a pre-release from `beta`, or as
-     the stable release from `main`. A beta promoted to `main` keeps its files and is not
-     rebuilt or tested again.
-3. **Tag.** The tag is created by the release job, so it exists only when every gate and build
-   passed. This replaces the manual tag of ADR-017 and keeps its rule: a version whose CI failed
-   is never tagged.
-4. **Assets.** Per target, one archive with the binaries, `README.md`, `CHANGELOG.md` and a
-   `SHA256SUMS` file covering every asset:
-   - `.zip` for Windows x86_64 (`steward.exe`, `steward-gui.exe`);
-   - `.tar.gz` for Linux x86_64 (both binaries);
-   - `.tar.gz` for Linux aarch64 (CLI only, since the window needs arm64 builds of GPUI's
-     libraries; ADR-023);
-   - `.tar.gz` for macOS arm64, with `steward` and a minimal, ad-hoc signed
-     `steward.app` for the window. GPUI shows no notification on macOS without an app
-     bundle (ADR-023).
-   No installers yet.
-5. **Version bump.** A small tool sets the version, checks that `Cargo.lock` agrees, renames
-   `Unreleased` to `[X.Y.Z] - YYYY-MM-DD` and opens a new empty `Unreleased`. The same tool
-   prints a version's section as release notes and makes the publish, promote or none decision.
-   It has unit tests for each. Where it lives is a decision below.
-6. **Supply chain.** Actions are pinned by commit SHA, as agent-studio does.
-   `contents: write` is given to the release job only, and release jobs run one at a time.
-7. **Local release checklist** (replaces the steps in `AGENTS.md`):
-   - bump the version on `development`;
-   - run the five gates, the Linux gates with the cross build, the macOS type-check and the
-     MSRV check;
-   - promote to `beta`, and let the owner test the candidate;
-   - promote `beta` to `main`.
+The release job runs only when the plan succeeded and, for publish, when every build did. A
+failed build publishes and tags nothing: fix it on `development` and push to `beta` again,
+with the same version, since none was published.
 
-## Decisions for the owner (not asked yet)
+Actions are pinned by commit SHA with the tag in a comment. Only the release job may write.
+The toolchain is the one `rust-toolchain.toml` pins, installed with
+`rustup toolchain install --no-self-update`.
 
-1. Release candidates through a `beta` branch and GitHub pre-releases, or straight from
-   `development` to `main`?
-2. Assets: archives with a minimal macOS app bundle as proposed, or installers (MSI or NSIS,
-   `.dmg`, `.deb` or AppImage), which need new build tools?
-3. Targets: Windows x86_64, Linux x86_64, Linux aarch64 (CLI only) and macOS arm64. Also macOS
-   x86_64 (Intel Macs)? The brief calls it "where practical"; it adds a build and minutes.
-4. The release job creates the tag (replacing the manual step of ADR-017)?
-5. Hosted tests before each release, including macOS (about ten times Linux's price per
-   minute), or local checks only as in agent-studio?
-6. Where the release tool lives: a Rust `xtask` crate in the workspace, tested by `cargo test`,
-   or a script in another language? The repository has only Rust today.
-7. Which toolchain builds releases: `stable` at the time of the run, or a version pinned with
-   `rust-toolchain.toml`?
+## The release tool
 
-The first version number stays the owner's to name (ADR-016).
+`crates/xtask`, run as `cargo run -p xtask --locked -- <command>`:
+
+| Command | Does |
+|---|---|
+| `version` | Prints the version; fails when `Cargo.toml` and the workspace crates in `Cargo.lock` differ. |
+| `version <x.y.z\|patch\|minor\|major>` | Sets the version in `Cargo.toml` and `Cargo.lock`, and renames `Unreleased` in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD` (UTC) under a new empty `Unreleased`. The new version must be greater, and `Unreleased` must list a change. Every file is prepared before any is written. |
+| `notes [--since <x.y.z>]` | Prints the version's `CHANGELOG.md` section, or every section newer than `<x.y.z>`, newest first. |
+| `plan --repo <owner/name> --branch <name>` | The plan above; writes `action`, `version`, `channel`, `since` and `tagged` to `$GITHUB_OUTPUT` when set. |
+| `package --target <triple> --out <dir>` | Stages and archives one target, then unpacks the archive into a fresh folder and checks its file list, runs the unpacked `steward --version` when the target is the machine's own, and on macOS verifies the app's signature. |
+| `check-assets --dir <dir>` | Requires exactly the version's four archives in `<dir>`. |
+
+## What a release holds
+
+| Asset | Contents |
+|---|---|
+| `steward-X.Y.Z-x86_64-pc-windows-msvc.zip` | `steward.exe`, `steward-gui.exe` |
+| `steward-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `steward`, `steward-gui` |
+| `steward-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | `steward` (the window would need arm64 builds of GPUI's libraries, ADR-023) |
+| `steward-X.Y.Z-aarch64-apple-darwin.tar.gz` | `steward` and `steward.app`, which holds `steward-gui`; GPUI shows notifications on macOS only from an app bundle (ADR-023) |
+| `SHA256SUMS` | the SHA-256 of each archive |
+
+Each archive has one folder, `steward-X.Y.Z-<target>/`, with the binaries, `README.md` and
+`CHANGELOG.md`. `steward.app` is minimal: `Contents/Info.plist` (identifier `steward.gui`, the
+window's id, macOS 11 or later) and `Contents/MacOS/steward-gui`, signed ad hoc. No installers,
+and no Intel Mac build.
+
+The Linux archives are built on Ubuntu 24.04, so they need glibc 2.39 or newer. Built on
+Ubuntu 26.04, `steward` needed glibc 2.39 but `steward-gui` needed 2.43.
+
+## Getting a release
+
+The repository is private, so downloads need a GitHub sign-in. On the owner's machines:
+
+```sh
+gh release download vX.Y.Z --repo gabaeba/steward --pattern '*x86_64-pc-windows-msvc.zip' --pattern SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+The binaries are not signed by a publisher. A file downloaded with a browser carries a mark
+that makes Windows SmartScreen or macOS Gatekeeper ask before the first start. `gh release
+download` is expected not to set it (still to confirm on the Mac). Otherwise clear it once:
+`Unblock-File` on Windows, `xattr -dr com.apple.quarantine steward.app steward` on macOS.
+
+## Signing
+
+Nothing that costs money (the owner's decision, 2026-12-17): macOS ad hoc only, Windows
+unsigned. What was found:
+
+- Apple: Developer ID signing and notarization need the Apple Developer Program, $99 a year.
+- Windows: Microsoft Artifact Signing costs $9.99 a month and is open to individuals only in
+  the USA and Canada; certificates from a CA cost more.
+- SignPath Foundation signs Windows binaries for free, but only for a public repository with an
+  OSI license, and shows "SignPath Foundation" as the publisher. macOS stays paid either way.
+- GitHub artifact attestations need GitHub Enterprise Cloud for a private repository. Sigstore's
+  keyless signing writes the repository's identity to a public log.
+- agent-studio pays nothing either: it is not Authenticode-signed and is ad hoc on macOS. Its
+  updater downloads carry no Mark of the Web, so only the first manual install asks (its
+  `docs/UPDATES.md`, "Security").
+
+## Cost
+
+GitHub bills this private repository per minute (ADR-014): Linux $0.006, Windows $0.010, macOS
+$0.062, with $12 included a month, and rounds each job up to whole minutes. Estimates per
+published version: Linux about 30 min ($0.18), Windows about 30 min ($0.30), macOS about 20 min
+($1.24), plan and release $0.01, so about $1.73. A promotion runs only plan and release, about
+$0.01. The anchor measured so far: a cold `cargo build --release --locked --workspace -j 4` in
+WSL on the owner's i7-12700K took 6 min 09 s. Measured times of the local dry runs are in
+`PROGRESS.md`.
+
+## Release checklist
+
+On `development`, when the owner asks for a release and names its version (ADR-016):
+
+1. `cargo update` as its own commit, after reading what changed (ADR-018).
+2. `cargo run -p xtask --locked -- version <x.y.z>`; read the renamed section of
+   `CHANGELOG.md`, update `docs/PROGRESS.md`, and commit.
+3. Run the five gates, the Linux gates with the aarch64 cross build, and the macOS type-check
+   for `aarch64-apple-darwin` and `x86_64-apple-darwin` (`TESTING.md`). The toolchain is the
+   pinned one, so no separate MSRV check is needed.
+4. `git push origin development`, then `git push origin development:beta`. The workflow
+   publishes the pre-release. The owner installs and tests it.
+5. A fix goes to `development` with the next patch number, and back to step 3.
+6. `git push origin beta:main`. The workflow makes the pre-release the stable release.
+
+## Local dry run
+
+Everything but the hosted run can be rehearsed locally:
+
+- `cargo run -p xtask --locked -- plan --repo gabaeba/steward --branch beta` (and `main`): only
+  reads GitHub and the remote's tags.
+- `cargo run -p xtask --locked -- notes --since 0.0.0` after a bump, in a throwaway clone.
+- Each build job's commands with `--target` and `xtask package --out dist` on Windows and in
+  WSL (also `--target aarch64-unknown-linux-gnu` there); then `xtask check-assets --dir` on a
+  folder with those archives and a stand-in for the macOS one.
+- The tag step in a throwaway clone, never pushed.
+- `actionlint .github/workflows/release.yml`.
+
+## Before the first release
+
+- `beta` does not exist on GitHub yet; the first `git push origin development:beta` creates it
+  and starts the first run. `main` still holds the bootstrap commit and the old `ci.yml`.
+- Open: GitHub may refuse a push by the workflow's token, the tag included, when the pushed
+  commit's workflow files differ from those of the default branch ("refusing to allow a GitHub
+  App to create or update workflow ... without `workflows` permission"; reported by users, not
+  documented). At the first beta run `main` has `ci.yml` and no `release.yml`, so the tag push
+  could fail after every build. The owner settles this before the first promotion.
+- No release has been made; ADR-016 still holds: the owner names the first version, a 0.x.

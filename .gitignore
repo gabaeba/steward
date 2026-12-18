@@ -1,5 +1,7 @@
 # Build output
 target/
+# Release archives from `cargo run -p xtask -- package --out dist`
+/dist/
 
 # Local data: never commit scan databases or diagnostics
 *.db

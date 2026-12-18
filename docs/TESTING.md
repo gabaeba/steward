@@ -77,7 +77,9 @@ Mac: `cargo clippy --target aarch64-apple-darwin` with `CC_aarch64_apple_darwin`
 `AR_aarch64_apple_darwin` pointing at scripts that only create the files named in their
 arguments, and an empty `shaders.metallib` in the output folder of GPUI's Apple build script,
 which does its work only on a Mac. It proves that steward's Rust code compiles for macOS. It
-does not prove that the C code builds, that anything links, or that it runs.
+does not prove that the C code builds, that anything links, or that it runs. The release
+checklist runs it for `aarch64-apple-darwin` and `x86_64-apple-darwin`; the second is the only
+check of Intel Macs, which have no release build.
 
 ## Opt-in tests
 
@@ -216,22 +218,22 @@ names, hostnames and anything employer-related.
 
 ## CI
 
-CI runs only on pushes to `main`, that is, when `development` is promoted for a
-release (see "Branches, CI and releases" in `AGENTS.md`). It does not run on
-`development`, feature branches or pull requests, so the local gates are the only
-check before a promotion. Starting the workflow by hand
-(`gh workflow run CI --ref development`) works only once `main` contains the workflow file,
-that is, after the first promotion: GitHub looks for it on the default branch. A breakage found by CI is fixed on
-`development` and promoted again.
+CI is the build jobs of `.github/workflows/release.yml` (`RELEASING.md`). They run only when a
+push to `beta` or `main` publishes a new version, never on `development`, feature branches,
+pull requests or a promotion of a beta to `main`, so the local gates are the only check before
+a push to `beta`. A breakage found there publishes nothing; it is fixed on `development` and
+pushed to `beta` again.
 
-`.github/workflows/ci.yml`: fmt (Linux), clippy, test and build on
-ubuntu-latest, windows-latest and macos-latest, with GPUI's libraries
-installed first on Linux (`pkg-config libfontconfig-dev libwayland-dev
-libxkbcommon-dev libxcb1-dev libxkbcommon-x11-dev`); `cargo check` (not
-build) for `x86_64-apple-darwin` on macOS; `aarch64-unknown-linux-gnu` build
-on Linux with `gcc-aarch64-linux-gnu`, without `steward-gui` (it would need
-arm64 builds of GPUI's libraries); `cargo deny check` (advisories, licenses, bans, sources). The CLI smoke test
-runs a real read-only scan on each runner.
+Each build job, on `ubuntu-24.04`, `windows-latest` and `macos-latest`, runs clippy, then
+`cargo test --workspace --locked --release --target <its target>`, then the release build that
+reuses those compiled dependencies, then `xtask package`, which unpacks the archive and runs the
+unpacked `steward --version` on its own OS. The Linux job also runs fmt, installs GPUI's
+libraries first (`pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev
+libxkbcommon-x11-dev`), builds for `aarch64-unknown-linux-gnu` with `gcc-aarch64-linux-gnu`
+without `steward-gui` (it would need arm64 builds of GPUI's libraries), and runs
+`cargo deny check` (advisories, licenses, bans, sources). The CLI smoke test runs a real
+read-only scan on each runner. Intel Macs are not built: the release checklist type-checks
+`x86_64-apple-darwin` and `aarch64-apple-darwin` locally ("macOS type-check from Windows").
 
 ## Supply chain
 

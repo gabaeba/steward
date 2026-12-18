@@ -26,9 +26,10 @@ STEWARD_TEST_WSL_DISTRO=Ubuntu-26.04 cargo test -p steward-cli --release --test 
 ```
 
 All five gates must pass locally before a commit; run them without pipes
-that hide the exit status. CI runs them only on pushes to `main` (see
-"Branches, CI and releases"), on Linux, Windows and macOS, plus `cargo check`
-for `x86_64-apple-darwin` and a cross build for `aarch64-unknown-linux-gnu`.
+that hide the exit status. CI runs them only when a push to `beta` or `main`
+publishes a release (see "Branches, CI and releases"): clippy and the tests in
+release mode on Linux, Windows and macOS, plus fmt, `cargo deny` and a cross
+build for `aarch64-unknown-linux-gnu` on Linux.
 If you move the checkout, run `cargo clean` once: test binaries keep the old
 path to the `steward` binary.
 
@@ -101,7 +102,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - `docs/PRODUCT_BRIEF.md` is the owner's requirements, verbatim. Read the
   sections for a phase before starting it. Change the file only at the
   owner's request. Where a later owner decision in `docs/DECISIONS.md`
-  differs (for example ADR-015, CI on `main` only), the decision wins.
+  differs (for example ADR-026, the release pipeline), the decision wins.
 - Keep `README.md` and `docs/` true to the code in the same change.
 - Add a line under `Unreleased` in `CHANGELOG.md` for every user-visible
   change, in the same commit (ADR-017).
@@ -120,24 +121,24 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   `development` (`gh pr create --base development`, since GitHub proposes
   `main`). Clones check out `main` by default: switch to `development` before
   working.
-- `main` holds released versions only. It changes only by promoting `development`
-  to `main`, and a promotion always bumps the version.
-- Promote only when the owner asks for a release (ADR-016).
-- To release: on `development`, bump `version` under `[workspace.package]` in the
-  root `Cargo.toml`, rename `Unreleased` in `CHANGELOG.md` to the version and
-  date, update `docs/PROGRESS.md`, check `rust-version` (ADR-018), run the
-  five gates locally, then promote `development` to `main` (fast-forward when
-  possible). After CI passes on `main`, tag that commit with an annotated
-  `vX.Y.Z` tag and push the tag (ADR-017). A version whose CI failed is never
-  tagged; fix on `development` and promote the next patch version.
-- CI (`.github/workflows/ci.yml`) runs only on pushes to `main`, because
-  GitHub Actions minutes are limited. It does not run on `development`, feature
-  branches or pull requests. To check `development` before promoting, start the
-  workflow manually (`gh workflow run CI --ref development`); this costs minutes, and works
-  only after the first promotion, because GitHub looks for the workflow on `main`.
-- Release builds are made from `main` only, after CI passes on the promoted
-  commit. Never build or publish a release from `development`.
-- Never commit directly to `main`, never force-push `main` or `development`.
+- Releases go `development` -> `beta` -> `main`, by plain pushes
+  (`git push origin development:beta`, then `git push origin beta:main`).
+  `beta` holds release candidates, published as GitHub pre-releases; `main`
+  holds stable releases only. Promote only when the owner asks for a release
+  and names its version (ADR-016). Follow the checklist in
+  [docs/RELEASING.md](docs/RELEASING.md): bump with
+  `cargo run -p xtask --locked -- version <x.y.z>` on `development`, run the
+  gates, the Linux gates with the cross build and the macOS type-check, then
+  push.
+- The workflow (`.github/workflows/release.yml`) runs only on pushes to `beta`
+  and `main`, because GitHub Actions minutes are limited, and builds and tests
+  only when it publishes. It does not run on `development`, feature branches or
+  pull requests. It creates the tag and the release itself; never tag or
+  publish by hand, and never build a release from `development`.
+- A published version is never replaced: a fixed candidate gets the next patch
+  number.
+- Never commit directly to `beta` or `main`, never force-push `main`, `beta`
+  or `development`.
 
 ## Git
 

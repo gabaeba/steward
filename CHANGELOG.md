@@ -130,6 +130,13 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   also remove the notification registration
   `HKCU\Software\Classes\AppUserModelId\steward.gui` when they delete the default
   database and the key names steward.
+- Release archives on GitHub: Windows x86_64 (`.zip` with `steward.exe` and
+  `steward-gui.exe`), Linux x86_64 (both binaries) and aarch64 (CLI only),
+  and macOS on Apple silicon (`steward` and an ad-hoc signed `steward.app`
+  for the window), each with `README.md` and `CHANGELOG.md`, plus a
+  `SHA256SUMS` file. Candidates are published as pre-releases first. The
+  binaries are not signed by a publisher, and the Linux ones need glibc 2.39
+  or newer.
 
 ### Changed
 
