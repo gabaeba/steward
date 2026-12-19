@@ -1360,7 +1360,11 @@ and `maintain`, `data delete`'s note, the window's rows, Policies lines and Over
 where `approved` passed it) led to `approval_text` taking the whole prepared action. After the
 review's fixes, with six more rules (times in steward's own form, an undone update, only a
 verified run undoing, the whole authorization compared, the approval text's two sources), all
-100 are caught, and so are pass 3's two rules of the approval text.
+100 are caught, and so are pass 3's two rules of the approval text. The earlier passes' rules
+whose code or tests this pass touched ran again on the final code: 29 of `mutate-p3.js` (the
+24-hour rule, reinstalls, the registry's offer, the plan made again after the yes, `resolve`,
+`choose`, `data delete`'s words, the history's order) and 10 of `mutate-p3w.js` (the
+window's plan, `approved`, a reinstall of a reinstall), all caught.
 
 Headless, on a copy of the pass-2 database with its `policies.json` and a temporary
 `--config`: `authorization add` without a terminal wrote nothing; with `--yes` it created
