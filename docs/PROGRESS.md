@@ -1290,6 +1290,29 @@ Release builds, with the window on the second display, in one sitting.
   in `PLATFORM_SUPPORT.md`); the window was started from PowerShell.
 - Not run for real: Cancel, a timeout, a refusal, a failure, an action in WSL from the window.
 
+## Release 0.1.3 and the first real updates (2026-12-19)
+
+Run 50435823264 on `fa64a25` published `v0.1.3` as the latest release 9 min 36 s after the push to
+`main`: plan 14 s; builds Linux 5 min 41 s, Windows 7 min 6 s, macOS 6 min 3 s; sign 49 s;
+verify 47 s; release 29 s. It holds the ten packages, a `.minisig` for each and `latest.json`
+naming 0.1.3 with ten signatures. The 0.1.2 setup downloaded with `gh` matched the SHA-256
+GitHub shows.
+
+The updater's first real updates, with the NSIS setup only (per user; no MSI), on this PC:
+
+- The 0.1.2 setup (`/P /NS`) installed into `%LOCALAPPDATA%\steward` with its `install-kind`
+  marker and added the folder to the user `PATH`. That copy's `steward update --yes` read the
+  feed, named 0.1.3 with its notes and `steward_0.1.3_x64-setup.exe`, downloaded it into
+  `data\updates\0.1.3\`, checked its signature, ran the setup and exited 0; `steward --version`
+  then said 0.1.3.
+- The 0.1.2 setup again, then its window on the second display: Settings, Check for updates and
+  Install steward 0.1.3, pressed through UI Automation. The 0.1.2 window quit 9 s later (exit 0),
+  the setup started the 0.1.3 window 10 s after the press (its sidebar has Actions and Policies),
+  and `steward --version` said 0.1.3.
+- The uninstaller (`/S`) removed the programs, the `PATH` entry and the uninstall entry. It left
+  `data\`, with the downloaded 0.1.3 setup (11.8 MB), which was then deleted by hand. No
+  settings file and no notification key were created.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

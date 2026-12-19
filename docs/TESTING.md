@@ -241,8 +241,8 @@ of each step, the folders it works in, and that nothing is written before the si
 So the steps themselves, on every format and OS, wait for manual runs on real installs: an
 older release installed, a newer one signed with a throwaway key whose public half is built
 into a throwaway build (`RELEASING.md`, "Local dry run"), then `steward update` and the
-window's Install steward X, once per format. None has been done yet
-(`PLATFORM_SUPPORT.md`).
+window's Install steward X, once per format. Done for the NSIS setup only, on 2026-12-19, with
+the real releases 0.1.2 and 0.1.3 (`PROGRESS.md`); the others wait (`PLATFORM_SUPPORT.md`).
 
 ## Online sources
 

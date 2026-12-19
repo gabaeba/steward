@@ -542,6 +542,9 @@ and cannot change a classification or start an action.
   between. This is accepted (confirmed on 2026-12-18): such malware already
   controls the user's account, and the NSIS setup, the AppImage, the macOS app
   and the archives install with the user's own rights anyway.
+- Uninstalling the NSIS setup leaves steward's data folder (`%LOCALAPPDATA%\steward\data`), and with it
+  the setup the last update downloaded into `updates\<version>\` (about 12 MB), until it is deleted by hand
+  or by the next update of a reinstalled steward (seen on 2026-12-19).
 - A window started with `--db` or `--config` comes back after an update on the
   default database and settings: the new window starts without arguments.
 - A settings file with `steward` in `check.disabled_sources` is refused as
