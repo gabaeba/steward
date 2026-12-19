@@ -352,7 +352,8 @@ steward runs (npm, pipx or uv), optionally one package, the labels it allows (Sa
 default, Security update recommended when you add it; Update with caution is never allowed) and
 how long it lasts (`--days`, 1 to 90, default 30). It always allows at most a minor-version
 jump: no new major version (for 0.x, a new minor counts as one), no pre-release, never a
-downgrade, never a reinstall. `steward authorization add` shows what it grants and asks
+downgrade, never a reinstall, and never an update it ran and verified before while the latest
+scan still shows the old version (undone, or not scanned since). `steward authorization add` shows what it grants and asks
 "Create this authorization?" (or needs `--yes`); `revoke` takes it away without asking.
 
 They live in `authorizations.json` beside the settings file, read as strictly as

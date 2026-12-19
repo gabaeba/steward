@@ -175,7 +175,8 @@ yourself has those effects, whatever steward checked.
   ahead of the planner's, so a later widening of Level 2 does not widen Level 3; a block, Level
   0 or Level 1 keeps an authorization from applying, and a reinstall is never covered, nor an
   update that already ran and was verified once and was then undone (a reinstall, or a change
-  outside steward, put the old version back): it needs `steward apply` and its own yes. It only
+  outside steward, put the old version back; or no scan succeeded since): it needs `steward apply`
+  and its own yes. It only
   removes the per-action yes: it never prepares an action, and no policy level gives Level 3.
 - The file is parsed strictly, like `policies.json`: an unknown field or value, a bad time, a
   repeated id, more than 90 days or a refused label makes `steward plan`, `apply`, `maintain`,

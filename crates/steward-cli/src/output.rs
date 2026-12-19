@@ -1565,7 +1565,8 @@ pub fn grant_text(a: &Authorization, path: &Path) -> String {
          \x20 Grants: `steward maintain` runs, after one yes for its list and without asking for \
          each action, every action a policy prepared for approval in {env} with {manager}{package}, \
          labelled {labels}, that jumps at most a minor version (no new major version, no \
-         pre-release, never a reinstall), from {created} until {expires}\n\
+         pre-release, never a reinstall, never an update steward verified before whose old version the \
+         latest scan shows), from {created} until {expires}\n\
          \x20 Never: Update with caution, a reinstall, administrator or root rights, or anything \
          a policy did not prepare for approval; steward never runs it by itself\n\
          \x20 Revoke: `steward authorization revoke {id}`, or delete the entry from {path}\n",

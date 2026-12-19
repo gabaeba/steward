@@ -370,8 +370,9 @@ pub struct Action {
     pub policy: Option<Decision>,
     /// The active standing authorization that covers it (Level 3), with the smallest id.
     pub authorization: Option<Authorized>,
-    /// The history has a verified run of this very action, yet the scan shows its old version
-    /// again: a reinstall, or a change outside steward, undid it. No authorization covers it.
+    /// The history has a verified run of this very action, yet the latest scan shows its old
+    /// version: it was undone (a reinstall, a change outside steward), or no scan succeeded since.
+    /// No authorization covers it.
     pub undone: bool,
 }
 

@@ -212,8 +212,9 @@ impl Authorization {
         }
         if a.undone {
             return Err(
-                "it ran and was verified before, and its old version is back (a reinstall or a \
-                 change outside steward): only `steward apply` runs it again"
+                "it ran and was verified before, yet the latest scan shows its old version: it was \
+                 undone, or no scan succeeded since (`steward scan` settles which); only \
+                 `steward apply` runs it again"
                     .into(),
             );
         }
@@ -729,7 +730,7 @@ pub(crate) mod tests {
             ),
             (
                 with(&|a| a.undone = true),
-                "it ran and was verified before, and its old version is back",
+                "it ran and was verified before, yet the latest scan shows its old version",
             ),
             (
                 versions("7.6.3", "8.0.0"),

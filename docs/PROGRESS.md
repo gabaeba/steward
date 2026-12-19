@@ -1326,10 +1326,49 @@ read-only (the Actions rows, the Policies page, the Overview's count). No schema
 `steward data delete` keeps `authorizations.json` and says so.
 
 Built on `development`, not released. No real maintenance run yet: every test uses fake
-runners, temp files and a temp `--config`, and none passes a yes to `steward maintain`. The
-gates on Windows and in WSL, the mutation runs (`mutate-p3a.js`, and `mutate-p3.js` and
-`mutate-p3w.js` with their anchors moved), a review in a fresh context and the real runs are
-pending.
+runners, temp files and a temp `--config`, and none passes a yes to `steward maintain`.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 360 passed, 4 ignored | pass: 362 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+A review in a fresh context, from the task, the decisions and the diff, found no path that runs
+an action without its own yes or outside an active authorization the user started maintenance
+under. It found five smaller defects: an update undone after a verified run (by its reinstall)
+was covered again, so `steward maintain` would redo a rollback; dates that do not exist
+(February 31, second 60) were accepted and rolled over past the time shown; an entry edited
+under its id after the list was shown still let the action run, with the old text recorded, and
+one refusal named the wrong reason; the Ctrl+C text claimed a running command during the scan
+after one; and two writes of the file at the same instant can lose one. The first four were
+fixed with tests, the last is a known limitation (`SECURITY.md`). Its review of the fixes found
+one untrue reason, now worded as it is: a verified action whose scan after it failed also reads
+as undone until a scan succeeds.
+
+Rules of this pass, each broken once in a throwaway copy (each refusal of the file's strict
+parsing, each condition of what an authorization covers with Level 3's own restrictions, the
+minor-version rule and both ends of the time window, the smallest covering id, the plan's mark and
+the disclosure line, `approved`'s check of the authorization, the approval text, `maintain`'s
+list and its stop rule with the order of Cancel and stop, the consent of `authorization add`
+and `maintain`, `data delete`'s note, the window's rows, Policies lines and Overview count):
+93 of the first 94 were caught; the one missed (the history text dropping the authorization
+where `approved` passed it) led to `approval_text` taking the whole prepared action. After the
+review's fixes, with six more rules (times in steward's own form, an undone update, only a
+verified run undoing, the whole authorization compared, the approval text's two sources), all
+100 are caught, and so are pass 3's two rules of the approval text.
+
+Headless, on a copy of the pass-2 database with its `policies.json` and a temporary
+`--config`: `authorization add` without a terminal wrote nothing; with `--yes` it created
+two (host npm `semver` with Security update recommended, Ubuntu-26.04 uv `cowsay`).
+`maintain --dry-run` listed uv `cowsay` 6.0 → 6.1 with its command, disclosure and
+authorization, and named the host `semver` update not covered because it had run verified and
+been reinstalled in pass 2; `maintain` without a terminal ran nothing; the database's SHA-256
+was the same before and after.
 
 ## Local validation on the development PC
 

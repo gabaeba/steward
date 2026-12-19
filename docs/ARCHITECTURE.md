@@ -282,10 +282,9 @@ time (`state`: not yet before `created`, active until `expires`, expired from th
 status (prepared for approval; below Level 2 the reason quotes the policy's decision), then
 Level 3's own checks, kept in code ahead of the planner's so a later widening of Level 2 cannot
 widen Level 3: a manager steward runs, user rights, `executable`; then not `undone` (`plan`
-sets it when the history has a verified run of this very id: the scan showing the old version
-again means a reinstall or a change outside steward undid it, and only `steward apply` runs it
-again); then a label it names, and
-at most a minor-version jump under the manager's scheme (npm SemVer, pipx and uv PEP 440): the
+sets it when the history has a verified run of this very id: the latest scan showing the old
+version means a reinstall or a change outside steward undid it, or that no scan succeeded since,
+and only `steward apply` runs it again); then a label it names, and at most a minor-version jump under the manager's scheme (npm SemVer, pipx and uv PEP 440): the
 target compares greater than the installed version, is not a pre-release, and `is_major` says
 no (Cargo's caret rule, so 0.22 to 0.23 is a major jump). A version that does not parse is not
 covered. `Authorizations::covering` picks, of those that cover an action, the one with the

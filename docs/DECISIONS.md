@@ -1089,8 +1089,9 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    may be prepared; an authorization only removes the per-action yes. A block, Level 0 or Level
    1 keeps an authorization from applying, and `"level": 3` in `policies.json` stays refused,
    pointing to `steward authorization add`. Reinstalls are never covered, nor an update whose
-   very id already ran and was verified while the scan shows its old version again (a reinstall
-   or a change outside steward undid it): only `steward apply` runs it again. After the yes the
+   very id already ran and was verified while the latest scan shows its old version (a reinstall
+   or a change outside steward undid it, or no scan succeeded since): only `steward apply` runs
+   it again. After the yes the
    plan made again must show the same authorization, id and text, on each action, so an entry
    edited under its id stops the run as a revoked one does. Level 3's own
    restrictions (a manager steward runs, user rights, executable) are code of their own, ahead of
