@@ -25,7 +25,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 ### Changed
 
 - A policy rule with `"level": 3` is still refused, now pointing to `steward authorization add`.
-- `steward data delete` says that `authorizations.json` stays.
+- `steward data delete` says that `authorizations.json` stays, and the window's Delete all steward
+  data names both `policies.json` and `authorizations.json` as staying.
 
 ## [0.1.3] - 2026-12-19
 

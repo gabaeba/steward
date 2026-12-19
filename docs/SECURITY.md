@@ -173,7 +173,9 @@ yourself has those effects, whatever steward checked.
   and the update is at most a minor-version jump (no new major version under the caret rule, no
   pre-release, an upgrade, a version that parses). These restrictions are code of their own,
   ahead of the planner's, so a later widening of Level 2 does not widen Level 3; a block, Level
-  0 or Level 1 keeps an authorization from applying, and a reinstall is never covered. It only
+  0 or Level 1 keeps an authorization from applying, and a reinstall is never covered, nor an
+  update that already ran and was verified once and was then undone (a reinstall, or a change
+  outside steward, put the old version back): it needs `steward apply` and its own yes. It only
   removes the per-action yes: it never prepares an action, and no policy level gives Level 3.
 - The file is parsed strictly, like `policies.json`: an unknown field or value, a bad time, a
   repeated id, more than 90 days or a refused label makes `steward plan`, `apply`, `maintain`,
@@ -556,6 +558,10 @@ and cannot change a classification or start an action.
   still lists each action with its authorization and asks before it runs anything.
 - In `steward maintain` the action lock is taken and released per action, so between two actions
   of one run another steward can take it and run an action of its own.
+- `steward authorization add` and `revoke` each read the file, change it and rename a new file
+  over it, without a lock: two of them writing within the same few milliseconds can lose one
+  change, so a revocation could be undone by an add that finished at the same instant. Run them
+  one at a time and check with `steward authorization show`.
 - Creating and revoking an authorization are not recorded in the database: a hand-made entry
   could never be, so only the file's `created` and the approval rows that name an
   authorization say what it allowed.

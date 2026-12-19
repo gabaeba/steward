@@ -210,6 +210,13 @@ impl Authorization {
         if !a.executable {
             return Err("steward cannot run it where it runs".into());
         }
+        if a.undone {
+            return Err(
+                "it ran and was verified before, and its old version is back (a reinstall or a \
+                 change outside steward): only `steward apply` runs it again"
+                    .into(),
+            );
+        }
         if !self.labels.contains(&a.label) {
             return Err(format!(
                 "it is labelled {}, which the authorization does not name",
@@ -229,10 +236,14 @@ impl Authorization {
         if self.id.len() != 12 || !self.id.bytes().all(hex) {
             bail!("id must be 12 lowercase hex digits, not {:?}", self.id);
         }
+        // Only the form steward writes, so a date that does not exist (February 31, second 60)
+        // cannot roll over to a later time than the one shown.
         let time = |name: &str, v: &str| {
-            parse_utc(v).with_context(|| {
-                format!("{name} must be a time in UTC such as 2027-01-18T10:00:00Z, not {v:?}")
-            })
+            parse_utc(v)
+                .filter(|ms| format_utc(*ms) == v)
+                .with_context(|| {
+                    format!("{name} must be a time in UTC such as 2027-01-18T10:00:00Z, not {v:?}")
+                })
         };
         let (created, expires) = (
             time("created", &self.created)?,
@@ -521,6 +532,7 @@ pub(crate) mod tests {
             why: String::new(),
             policy: None,
             authorization: None,
+            undone: false,
         }
     }
 
@@ -568,6 +580,19 @@ pub(crate) mod tests {
             (
                 entry(&set("expires", "soon".into())),
                 "expires must be a time",
+            ),
+            // Dates that do not exist would roll over to a later time than the one shown.
+            (
+                entry(&set("expires", "2027-02-31T00:00:00Z".into())),
+                "expires must be a time",
+            ),
+            (
+                entry(&set("expires", "2027-01-02T23:59:60Z".into())),
+                "expires must be a time",
+            ),
+            (
+                entry(&set("created", "2027-01-01T00:00:00.000Z".into())),
+                "created must be a time",
             ),
             (
                 entry(&set("expires", days(0).into())),
@@ -701,6 +726,10 @@ pub(crate) mod tests {
             (
                 with(&|a| a.status = Status::Blocked),
                 "not prepared for approval: it is blocked",
+            ),
+            (
+                with(&|a| a.undone = true),
+                "it ran and was verified before, and its old version is back",
             ),
             (
                 versions("7.6.3", "8.0.0"),

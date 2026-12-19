@@ -913,10 +913,12 @@ fn maintain(
                         "Cancelling: the command has not started and will not. No further \
                          action starts."
                     ),
+                    // The slot still holds a finished command's Cancel during the scan after it
+                    // and until the next action, so this must stay true when nothing runs.
                     Some(started) => writeln!(
                         err,
-                        "The command cannot be stopped now; its timeout ends it by {} at the \
-                         latest. No further action starts.",
+                        "A started command cannot be stopped; if one still runs, its timeout ends \
+                         it by {} at the latest. No further action starts.",
                         format_utc(apply::ends_by_ms(started, timeout.unwrap_or_default()))
                     ),
                 };

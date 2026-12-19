@@ -370,6 +370,9 @@ pub struct Action {
     pub policy: Option<Decision>,
     /// The active standing authorization that covers it (Level 3), with the smallest id.
     pub authorization: Option<Authorized>,
+    /// The history has a verified run of this very action, yet the scan shows its old version
+    /// again: a reinstall, or a change outside steward, undid it. No authorization covers it.
+    pub undone: bool,
 }
 
 /// Components with the same reason for not being an action.
@@ -518,9 +521,17 @@ pub fn plan(
             _ => false,
         }
     };
+    let history = store.action_history()?;
     let mut planned = actions(&updates.items, &scanned, policy, here);
+    // An id hashes the command and both versions, so a verified run of the same id that the
+    // plan lists again was undone; an authorization must not redo it.
+    for a in &mut planned.actions {
+        a.undone = history
+            .iter()
+            .any(|e| e.action_id == a.id && e.state == ActionState::Verified);
+    }
     crate::authorize::mark(&mut planned.actions, authorizations, now_ms);
-    let mut back = reinstalls(&store.action_history()?, &scanned, policy, here, offered);
+    let mut back = reinstalls(&history, &scanned, policy, here, offered);
     // A reinstall of a reinstall runs the update again, which the plan already lists by its
     // label under the same id.
     back.retain(|r| planned.actions.iter().all(|a| a.id != r.id));
@@ -1056,6 +1067,7 @@ fn action(
         why,
         policy: decision,
         authorization: None,
+        undone: false,
         package,
     })
 }
@@ -2254,14 +2266,33 @@ mod tests {
             };
             u.items[0].verdict.version = Some(target.into());
             let p = super::plan(&store, &u, &level2, &auths, &windows(), NOW).unwrap();
-            (p.actions[0].authorization.clone(), p.reinstalls.len())
+            (p.actions[0].clone(), p.reinstalls.len())
         };
-        assert_eq!(marked("2.0.0"), (None, 0));
+        let (major, n) = marked("2.0.0");
+        assert_eq!((major.authorization, n), (None, 0));
         let covered = Authorized {
             id: "aaaaaaaaaaaa".into(),
             text: eslint.describe(),
         };
-        assert_eq!(marked("1.1.0"), (Some(covered), 1));
+        let (minor, n) = marked("1.1.0");
+        assert_eq!(
+            (minor.authorization, minor.undone, n),
+            (Some(covered), false, 1)
+        );
+
+        // A run of it that failed undid nothing: still covered.
+        let failed = history_row(&minor.id, ActionState::Failed, &key, ("1.0.0", "1.1.0"));
+        store.record_action(&failed).unwrap();
+        assert!(marked("1.1.0").0.authorization.is_some());
+        // Once that very update ran and was verified, the scan showing 1.0.0 again means it was
+        // undone: no authorization redoes it, though `steward apply` still may.
+        let undone = history_row(&minor.id, ActionState::Verified, &key, ("1.0.0", "1.1.0"));
+        store.record_action(&undone).unwrap();
+        let (again, _) = marked("1.1.0");
+        assert_eq!(
+            (again.undone, again.authorization, again.status),
+            (true, None, Status::PreparedForApproval)
+        );
     }
 
     /// The disclosure both front ends show before they ask, in the order of ADR-029 item 10.

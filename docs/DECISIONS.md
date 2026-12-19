@@ -1071,8 +1071,8 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    `policies.json` (`authorize::path`), not as Level 3 rules in `policies.json`: steward never
    rewrites the file edited by hand, and each authorization keeps a stable id for the history.
    An entry has `id` (12 lowercase hex digits, unique in the file; `steward authorization add`
-   makes it from SHA-256 of the content), `created` and `expires` (RFC 3339 in UTC, expires
-   after created and at most 90 days later; 30 by default), `environment` (`host` or
+   makes it from SHA-256 of the content), `created` and `expires` (RFC 3339 in UTC in exactly the form steward
+   writes, so a date that does not exist cannot roll over; expires after created and at most 90 days later; 30 by default), `environment` (`host` or
    `wsl:<distro>`, never `docker-desktop*`), `manager` (npm, pipx or uv, the managers steward
    runs), an optional `package` (the manager's name check) and `labels` (`safe_to_update`,
    `security_update_recommended` or both; `update_with_caution` is refused as the higher risk;
@@ -1088,7 +1088,11 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    uv, user rights, where steward runs) that an active authorization covers. Policies cap what
    may be prepared; an authorization only removes the per-action yes. A block, Level 0 or Level
    1 keeps an authorization from applying, and `"level": 3` in `policies.json` stays refused,
-   pointing to `steward authorization add`. Reinstalls are never covered. Level 3's own
+   pointing to `steward authorization add`. Reinstalls are never covered, nor an update whose
+   very id already ran and was verified while the scan shows its old version again (a reinstall
+   or a change outside steward undid it): only `steward apply` runs it again. After the yes the
+   plan made again must show the same authorization, id and text, on each action, so an entry
+   edited under its id stops the run as a revoked one does. Level 3's own
    restrictions (a manager steward runs, user rights, executable) are code of their own, ahead of
    the planner's, so a later widening of Level 2 cannot widen Level 3. When several cover an
    action, the one with the smallest id names it, so the order of the file never decides.

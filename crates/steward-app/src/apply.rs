@@ -665,17 +665,13 @@ pub fn prepare(plan: &Plan, updates: &Updates, id: &str, now_ms: i64) -> Result<
 
 /// The approval row's detail: the authorization first when one stands in for the yes (the
 /// stored detail is cut to 500 bytes), how the yes was given, and for a reinstall the action it
-/// goes back from.
-pub fn approval_text(
-    how: &str,
-    reinstall_of: Option<&str>,
-    authorization: Option<&Authorized>,
-) -> String {
-    let how = match authorization {
+/// goes back from. It takes the whole of `prepared`, so no caller can leave either out.
+pub fn approval_text(how: &str, prepared: &Prepared) -> String {
+    let how = match &prepared.authorization {
         Some(x) => format!("authorized by {} ({}); {how}", x.id, x.text),
         None => how.to_string(),
     };
-    match reinstall_of {
+    match &prepared.reinstall_of {
         Some(of) => format!("{how}; reinstall of action {of}"),
         None => how,
     }
@@ -1098,23 +1094,33 @@ pub async fn approved(
     let now = now_ms();
     let again = planned(store, now);
     // An authorization stands in for the yes only while it still covers the action.
+    // The whole of it: an entry edited under the same id would make the history record a grant
+    // other than the one in force.
     if let (Some(x), Ok((plan, _))) = (&prepared.authorization, &again) {
         let still = plan.actions.iter().find(|a| a.id == spec.id);
-        if still.and_then(|a| a.authorization.as_ref()).map(|y| &y.id) != Some(&x.id) {
-            bail!(
+        match still.and_then(|a| a.authorization.as_ref()) {
+            Some(y) if y == x => {}
+            None => bail!(
                 "authorization {} no longer covers action {}; nothing was run",
                 x.id,
                 spec.id
-            );
+            ),
+            Some(y) if y.id == x.id => bail!(
+                "authorization {} changed since the list was shown (now: {}); nothing was run",
+                x.id,
+                y.text
+            ),
+            Some(y) => bail!(
+                "action {} is now named by authorization {}, not {} as listed; nothing was run",
+                spec.id,
+                y.id,
+                x.id
+            ),
         }
     }
     let again = again.and_then(|(plan, u)| resolve(&plan, &u, &spec.id, now));
     unchanged(spec, again)?;
-    let approval = approval_text(
-        how,
-        prepared.reinstall_of.as_deref(),
-        prepared.authorization.as_ref(),
-    );
+    let approval = approval_text(how, prepared);
     let outcome = run(store, db, spec, &approval, here, cancel, echo)
         .await
         .map_err(|e| after_run_error(e, cancel.started()))?;
@@ -1850,12 +1856,18 @@ mod tests {
 
     #[test]
     fn the_approval_names_how_and_what_a_reinstall_goes_back_from() {
+        let prepared = |reinstall_of: Option<&str>, authorization| Prepared {
+            spec: spec("host"),
+            disclosure: String::new(),
+            reinstall_of: reinstall_of.map(Into::into),
+            authorization,
+        };
         assert_eq!(
-            approval_text("approved in the window", None, None),
+            approval_text("approved in the window", &prepared(None, None)),
             "approved in the window"
         );
         assert_eq!(
-            approval_text("approved with --yes", Some("0123456789ab"), None),
+            approval_text("approved with --yes", &prepared(Some("0123456789ab"), None)),
             "approved with --yes; reinstall of action 0123456789ab"
         );
         let by = Authorized {
@@ -1863,7 +1875,10 @@ mod tests {
             text: "host npm semver; Safe to update".into(),
         };
         assert_eq!(
-            approval_text("maintenance started on the terminal", None, Some(&by)),
+            approval_text(
+                "maintenance started on the terminal",
+                &prepared(None, Some(by))
+            ),
             "authorized by aaaaaaaaaaaa (host npm semver; Safe to update); maintenance started \
              on the terminal"
         );
@@ -1883,7 +1898,13 @@ mod tests {
             id: long.id.clone(),
             text: long.describe(),
         };
-        let approval = approval_text("maintenance started with --yes", None, Some(&by));
+        let prepared = Prepared {
+            spec: spec("host"),
+            disclosure: String::new(),
+            reinstall_of: None,
+            authorization: Some(by),
+        };
+        let approval = approval_text("maintenance started with --yes", &prepared);
         let r = Runners {
             lock: &s.lock,
             listing: &w.0,
@@ -2522,21 +2543,36 @@ mod tests {
             authorization: Some(by("aaaaaaaaaaaa")),
             ..prepare(&action_plan(), &answers(), "bbbbbbbbbbbb", now).unwrap()
         };
-        let lost =
-            "authorization aaaaaaaaaaaa no longer covers action bbbbbbbbbbbb; nothing was run";
+        let wider = Authorized {
+            text: "host npm (any package)".into(),
+            ..by("aaaaaaaaaaaa")
+        };
         // The command made again differs too, so nothing could reach `run` past a missed check.
         for (now_by, why) in [
-            (None, lost),
-            (Some("cccccccccccc"), lost),
-            // Still covered: on to the check that the command is the same.
             (
-                Some("aaaaaaaaaaaa"),
+                None,
+                "authorization aaaaaaaaaaaa no longer covers action bbbbbbbbbbbb; nothing was run",
+            ),
+            (
+                Some(by("cccccccccccc")),
+                "action bbbbbbbbbbbb is now named by authorization cccccccccccc, not aaaaaaaaaaaa \
+                 as listed; nothing was run",
+            ),
+            // Edited under the same id: the history would record a grant not in force.
+            (
+                Some(wider),
+                "authorization aaaaaaaaaaaa changed since the list was shown (now: host npm (any \
+                 package)); nothing was run",
+            ),
+            // Still covered as listed: on to the check that the command is the same.
+            (
+                Some(by("aaaaaaaaaaaa")),
                 "the plan changed while you were asked",
             ),
         ] {
             let again = || {
                 let mut plan = action_plan();
-                plan.actions[0].authorization = now_by.map(by);
+                plan.actions[0].authorization = now_by.clone();
                 let argv = &mut plan.actions[0].command.as_mut().unwrap().argv;
                 argv.push("--changed".into());
                 plan

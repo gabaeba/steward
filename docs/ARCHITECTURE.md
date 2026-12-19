@@ -267,7 +267,7 @@ resolved settings file (`authorize::path(config)`), like `policies.json`, so `--
 tests isolate it. A missing file means no authorizations. `Authorizations::load` reads it
 strictly: `deny_unknown_fields` on the file and on each entry, a BOM tolerated, and each entry
 checked: `id` 12 lowercase hex digits, unique in the file; `created` and `expires` RFC 3339
-in UTC (`parse_utc`), `expires` after `created` and at most 90 days later; `environment`
+in UTC in exactly the form steward writes (`parse_utc`, then `format_utc` gives the same text, so February 31 or second 60 cannot roll over to a later time than the one shown), `expires` after `created` and at most 90 days later; `environment`
 `host` or `wsl:<valid distro name>`, never a `docker-desktop*` distro; `manager` npm, pipx
 or uv (a `Manager`, so another name is a parse error and rustup or pip is refused); `package`
 optional, through `Manager::accepts`; `labels` not empty, each `safe_to_update` or
@@ -281,7 +281,10 @@ the manager, the package when named (`Manager::same_package`, so PEP 503 for PyP
 time (`state`: not yet before `created`, active until `expires`, expired from then on), the
 status (prepared for approval; below Level 2 the reason quotes the policy's decision), then
 Level 3's own checks, kept in code ahead of the planner's so a later widening of Level 2 cannot
-widen Level 3: a manager steward runs, user rights, `executable`; then a label it names, and
+widen Level 3: a manager steward runs, user rights, `executable`; then not `undone` (`plan`
+sets it when the history has a verified run of this very id: the scan showing the old version
+again means a reinstall or a change outside steward undid it, and only `steward apply` runs it
+again); then a label it names, and
 at most a minor-version jump under the manager's scheme (npm SemVer, pipx and uv PEP 440): the
 target compares greater than the installed version, is not a pre-release, and `is_major` says
 no (Cargo's caret rule, so 0.22 to 0.23 is a major jump). A version that does not parse is not
@@ -382,8 +385,10 @@ terminal's answer or `--yes`; the window's Approve and run), then call `apply::a
 does everything after the yes: it makes the plan again with the caller's `planned` closure (the
 settings, policies and authorizations as they are at that moment), requires, when
 `Prepared::authorization` stands in for the yes (set by `maintain::list` only), that the plan
-made again still shows that authorization's id on the action ("authorization <id> no longer
-covers action <id>; nothing was run", recording nothing), requires the same `Spec` from
+made again still shows that same authorization, id and text, on the action (otherwise one of
+"authorization <id> no longer covers action <id>", "authorization <id> changed since the list
+was shown" or "action <id> is now named by authorization <id>", each "; nothing was run",
+recording nothing), requires the same `Spec` from
 `apply::resolve` (`apply::unchanged`), records the yes as `apply::approval_text` ("authorized
 by <id> (<text>); " first when an authorization stands in, since the stored detail is cut to 500
 bytes, then how it was given, plus "; reinstall of action <id>"), runs `apply::run`, scans the environment when the
