@@ -1260,6 +1260,11 @@ anchor followed the disclosure text into steward-app, one followed Cancel's refu
 and a stale one (a stopped distro's
 precondition, whose condition gained a check with the real runs) was corrected.
 
+Release 0.1.3 prepared on 2026-12-19: `cargo update` took async-io 2.7.0 and kept read-fonts 0.47
+and skrifa 0.50 back, as before; the version was bumped with `xtask version` and its notes
+shortened. It is the first release that runs maintenance actions, and the first update an
+installed 0.1.2 can install by itself.
+
 ### The window on this PC (2026-12-18)
 
 Release builds, with the window on the second display, in one sitting.

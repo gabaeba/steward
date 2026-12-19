@@ -8,37 +8,30 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-19
+
+steward can now run the updates it prepared for approval, after your yes, from the terminal or
+the window.
+
 ### Added
 
-- `steward apply <id>` runs one npm, pipx or uv update that `steward plan` prepared for
-  approval under a Level 2 policy: it shows everything about it, asks, makes sure the plan
-  still holds after your yes, checks the installed version and that the command would not run
-  as root, runs the exact command with a timeout, checks the new version and scans the
-  environment again (a WSL distro only if it is still running). It runs in the environment
-  steward runs in, and from Windows in a running WSL distro.
-- After a verified update, `steward plan` lists a reinstall of the version it replaced, as an
-  action of its own that you approve on its own.
-- `steward history` lists every approval, start and result of a maintenance action, which
-  steward keeps and never changes or prunes.
-- `steward data export` includes the action history under `actions`.
-- The window has an Actions page: the plan of the selected environments as `steward plan` lists
-  it, each action with its command and policy decision, its full disclosure under Review, and
-  under an action prepared for approval an Approve and run button that runs it as
-  `steward apply` does after a yes, with its output as it comes and Cancel until the command
-  starts. Below it, the action history, one line per run, filtered by state.
-- The window has a Policies page that shows `policies.json` as steward reads it, or why it is
-  invalid: the rules, most specific first, and the actions each decides. It never writes the file.
-- The Overview's "Actions awaiting approval?" counts what is prepared for approval per
-  environment, says how many of them cannot run now, and names actions left open or
-  interrupted.
+- `steward apply <id>` runs an npm, pipx or uv update that `steward plan` prepared for approval:
+  it shows everything about it, asks, installs the exact version under a time limit and checks
+  the result, on this computer or, from Windows, in a running WSL distro.
+- After a verified update, `steward plan` offers a reinstall of the previous version, which you
+  approve on its own.
+- `steward history` lists every approval, start and result of an action; steward never changes
+  or removes them, and `steward data export` includes them.
+- The window has an Actions page: the plan, everything about each action, Approve and run for
+  one prepared for approval with its output as it comes, and the history of actions.
+- The window has a read-only Policies page, and the Overview counts the actions awaiting
+  approval.
 
 ### Changed
 
 - The database moves to schema 9; an older steward refuses the upgraded file.
-- An action prepared for approval now says how to run it (`steward apply <id> --env <env>`),
-  and one steward cannot run where it runs says why.
-- While an action runs, the window does not close and refuses to scan, check online, delete
-  data, install a steward update or run a second action.
+- `steward plan` says how to run an action prepared for approval, or why steward cannot run it.
+- While an action runs, the window stays open and starts nothing else.
 
 ## [0.1.2] - 2026-12-18
 
