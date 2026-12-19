@@ -6,6 +6,7 @@ use std::fs::{File, TryLockError};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use steward_store::{ActionEvent, ActionState, Store};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::actions::{Action, Here, Manager, Plan, Reinstall, Status};
+use crate::actions::{self, Action, Here, Manager, Plan, Reinstall, Status};
 use crate::check::DAY_MS;
 use crate::updates::Updates;
 
@@ -82,17 +83,21 @@ enum Place {
 /// Runs a maintenance command: by absolute path, as argv, stdin closed, with [`ACTION_ENV`], off
 /// steward's console, with the manager's timeout. Each output line is cleaned and, with `echo`,
 /// shown as it comes.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ActionExec {
     place: Place,
     secs: u64,
     own_dir_first: bool,
-    echo: Option<fn(&str)>,
+    echo: Option<Echo>,
 }
+
+/// Shows one cleaned output line as it comes: the terminal prints it, the window sends it to
+/// its output box.
+pub type Echo = Arc<dyn Fn(&str) + Send + Sync>;
 
 impl ActionExec {
     /// On the Windows host, in `cwd` (the empty probe directory).
-    pub fn host(cwd: PathBuf, secs: u64, echo: Option<fn(&str)>) -> Self {
+    pub fn host(cwd: PathBuf, secs: u64, echo: Option<Echo>) -> Self {
         Self {
             place: Place::Host { cwd },
             secs,
@@ -104,7 +109,7 @@ impl ActionExec {
     /// On a unix host or inside the distro steward runs in, in `/`. `wrap`: under [`TIMEOUT`]
     /// (Linux, where steward checked that it exists); without it (macOS) only steward's own timer
     /// stops the command.
-    pub fn local(secs: u64, own_dir_first: bool, wrap: bool, echo: Option<fn(&str)>) -> Self {
+    pub fn local(secs: u64, own_dir_first: bool, wrap: bool, echo: Option<Echo>) -> Self {
         Self {
             place: Place::Local { wrap },
             secs,
@@ -119,7 +124,7 @@ impl ActionExec {
         cwd: PathBuf,
         secs: u64,
         own_dir_first: bool,
-        echo: Option<fn(&str)>,
+        echo: Option<Echo>,
     ) -> Self {
         Self {
             place: Place::Wsl {
@@ -202,8 +207,8 @@ impl ActionExec {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         let work = async {
             let (a, b, status) = tokio::join!(
-                pump(stdout, self.echo, &mut out),
-                pump(stderr, self.echo, &mut err),
+                pump(stdout, self.echo.as_ref(), &mut out),
+                pump(stderr, self.echo.as_ref(), &mut err),
                 child.wait()
             );
             a.and(b)
@@ -327,7 +332,7 @@ async fn taskkill(pid: u32) {
 /// [`KEEP`] bytes kept.
 async fn pump(
     pipe: impl AsyncRead + Unpin,
-    echo: Option<fn(&str)>,
+    echo: Option<&Echo>,
     kept: &mut Vec<u8>,
 ) -> std::io::Result<()> {
     let mut r = BufReader::new(pipe);
@@ -428,6 +433,13 @@ pub fn wsl_argv(
     Ok(argv)
 }
 
+/// When a command that started at `started_ms` has ended at the latest: its manager's timeout,
+/// then steward's own backstop.
+pub fn ends_by_ms(started_ms: i64, timeout_secs: u64) -> i64 {
+    let secs = i64::try_from(timeout_secs + BACKSTOP_SECS).unwrap_or(i64::MAX / 2000);
+    started_ms.saturating_add(1000 * secs)
+}
+
 /// Ctrl+C during an action: before the command starts it cancels; once it started, nothing
 /// stops it but its timeout.
 #[derive(Debug, Default)]
@@ -441,6 +453,11 @@ impl Cancel {
     /// on.
     pub fn request(&self) -> Option<i64> {
         self.requested.store(true, Ordering::SeqCst);
+        self.started()
+    }
+
+    /// When the command started; `None` before. Reading it changes nothing.
+    pub fn started(&self) -> Option<i64> {
         match self.started_ms.load(Ordering::SeqCst) {
             0 => None,
             ms => Some(ms),
@@ -609,6 +626,39 @@ pub fn resolve(plan: &Plan, updates: &Updates, id: &str, now_ms: i64) -> Result<
             Spec::of_action(a).context("the action has no command")
         }
         Chosen::Reinstall(r) => Ok(Spec::of_reinstall(r)),
+    }
+}
+
+/// What is shown before the yes and run after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub spec: Spec,
+    /// Everything about the action or the reinstall: what `steward plan <id>` prints.
+    pub disclosure: String,
+    /// For a reinstall, the verified action it goes back from.
+    pub reinstall_of: Option<String>,
+}
+
+/// [`resolve`] and the disclosure of `id`: what both front ends show before they ask.
+pub fn prepare(plan: &Plan, updates: &Updates, id: &str, now_ms: i64) -> Result<Prepared> {
+    let spec = resolve(plan, updates, id, now_ms)?;
+    let (disclosure, reinstall_of) = match choose(plan, id)? {
+        Chosen::Action(a) => (actions::action_text(a), None),
+        Chosen::Reinstall(r) => (actions::reinstall_text(r), Some(r.of.clone())),
+    };
+    Ok(Prepared {
+        spec,
+        disclosure,
+        reinstall_of,
+    })
+}
+
+/// The approval row's detail: how the yes was given, and for a reinstall the action it goes
+/// back from.
+pub fn approval_text(how: &str, reinstall_of: Option<&str>) -> String {
+    match reinstall_of {
+        Some(of) => format!("{how}; reinstall of action {of}"),
+        None => how.to_string(),
     }
 }
 
@@ -927,7 +977,7 @@ pub async fn run(
     approval: &str,
     here: &Here,
     cancel: &Cancel,
-    echo: Option<fn(&str)>,
+    echo: Option<Echo>,
 ) -> Result<Outcome> {
     let lock = crate::data_dir()
         .context("no home directory for the action lock")?
@@ -975,6 +1025,80 @@ pub async fn run(
         wrapped: true,
     };
     execute(store, spec, approval, &r, Some(wsl_distros(cwd))).await
+}
+
+/// What [`approved`] did: how the action ended, the scan after it when the command started, and
+/// the reinstall a verified action offers.
+pub struct Applied {
+    pub outcome: Outcome,
+    /// `None` when the command never started; the error when the scan could not run.
+    pub scan: Option<Result<crate::ScanOutcome, String>>,
+    /// The reinstall a verified action offers, if any; the error when the plan could not be made
+    /// again to look for it.
+    pub reinstall: Result<Option<Reinstall>, String>,
+}
+
+/// An error of [`run`]: once the command's start was reached (`started`), it says so, since the
+/// command may have run and the history keeps it open until the next action's recovery.
+pub fn after_run_error(e: anyhow::Error, started: Option<i64>) -> anyhow::Error {
+    match started {
+        None => e,
+        Some(ms) => e.context(format!(
+            "the command may have run (steward reached its start at {}), but steward could not \
+             record how it ended; the history shows it open until the next action recovers it",
+            format_utc(ms)
+        )),
+    }
+}
+
+/// Everything after the user's yes to `prepared`, for both front ends: the plan made again at
+/// this moment with `planned` (from the settings and policies as they are now) must give the same
+/// command, then [`run`], a scan of the environment it changed when the command started, and the
+/// reinstall a verified action offers. `how` says how the yes was given. An `Err` before the
+/// command's start ran nothing (a changed plan, invalid settings or policies, another action
+/// holding the lock, an interrupted one that may still run; recovery may already have marked
+/// older runs interrupted); an `Err` after it says that the command may have run.
+#[allow(clippy::too_many_arguments)]
+pub async fn approved(
+    store: &mut Store,
+    db: &Path,
+    prepared: &Prepared,
+    how: &str,
+    here: &Here,
+    cancel: &Cancel,
+    echo: Option<Echo>,
+    retention: usize,
+    planned: impl Fn(&Store, i64) -> Result<(Plan, Updates)>,
+) -> Result<Applied> {
+    let spec = &prepared.spec;
+    // A question can stay open for days: the plan made again now must still run the same.
+    let now = now_ms();
+    let again = planned(store, now).and_then(|(plan, u)| resolve(&plan, &u, &spec.id, now));
+    unchanged(spec, again)?;
+    let approval = approval_text(how, prepared.reinstall_of.as_deref());
+    let outcome = run(store, db, spec, &approval, here, cancel, echo)
+        .await
+        .map_err(|e| after_run_error(e, cancel.started()))?;
+    let scan = if outcome.ran {
+        let local = here.is_local(&spec.environment);
+        let scanned = crate::rescan(store, db, &spec.environment, local, retention).await;
+        Some(scanned.map_err(|e| format!("{e:#}")))
+    } else {
+        None
+    };
+    // A verified action may be undone by a reinstall of its own.
+    let reinstall = if outcome.state == ActionState::Verified && matches!(scan, Some(Ok(_))) {
+        planned(store, now_ms())
+            .map(|(plan, _)| plan.reinstalls.into_iter().find(|r| r.of == spec.id))
+            .map_err(|e| format!("{e:#}"))
+    } else {
+        Ok(None)
+    };
+    Ok(Applied {
+        outcome,
+        scan,
+        reinstall,
+    })
 }
 
 #[cfg(test)]
@@ -1109,7 +1233,8 @@ mod tests {
         let mut text = b"added 1 package\r\n\x1b[31mnpm error\x1b[0m code E404\n\n".to_vec();
         text.extend(vec![b'x'; KEEP + 10]);
         let mut kept = Vec::new();
-        pump(&text[..], Some(shown), &mut kept).await.unwrap();
+        let echo: Echo = Arc::new(shown);
+        pump(&text[..], Some(&echo), &mut kept).await.unwrap();
         assert_eq!(kept, text[..KEEP]);
         let lines = SHOWN.lock().unwrap().clone();
         assert_eq!(
@@ -1653,6 +1778,46 @@ mod tests {
         let first = Cancel::default();
         assert_eq!(first.request(), None);
         assert!(!first.start(42));
+        // Reading when it started cancels nothing.
+        let read = Cancel::default();
+        assert_eq!(read.started(), None);
+        assert!(read.start(42), "reading is not a request");
+        assert_eq!(read.started(), Some(42));
+        assert!(!read.requested());
+    }
+
+    #[test]
+    fn a_started_command_ends_by_its_timeout_and_the_backstop() {
+        // npm's 10 minutes, then steward's 60 s backstop.
+        assert_eq!(ends_by_ms(1_000, 600), 1_000 + 660_000);
+        assert_eq!(ends_by_ms(0, 3600), 3_660_000);
+    }
+
+    /// An error once the command's start was reached says the command may have run; one before
+    /// it stays as it is.
+    #[test]
+    fn an_error_after_the_start_says_the_command_may_have_run() {
+        let before = after_run_error(anyhow::anyhow!("another steward action is running"), None);
+        assert_eq!(format!("{before:#}"), "another steward action is running");
+        let after = after_run_error(anyhow::anyhow!("database is locked"), Some(60_000));
+        assert_eq!(
+            format!("{after:#}"),
+            "the command may have run (steward reached its start at 1970-01-01T00:01:00Z), but \
+             steward could not record how it ended; the history shows it open until the next \
+             action recovers it: database is locked"
+        );
+    }
+
+    #[test]
+    fn the_approval_names_how_and_what_a_reinstall_goes_back_from() {
+        assert_eq!(
+            approval_text("approved in the window", None),
+            "approved in the window"
+        );
+        assert_eq!(
+            approval_text("approved with --yes", Some("0123456789ab")),
+            "approved with --yes; reinstall of action 0123456789ab"
+        );
     }
 
     /// Ctrl+C between the checks and the start: the start gate still keeps the command from
@@ -2162,5 +2327,101 @@ mod tests {
             e.to_string(),
             "no stored answer is behind this action; run `steward check --env host` first"
         );
+        // What the window shows on the row instead of Approve and run.
+        let e = prepare(&plan, &no_answers, "bbbbbbbbbbbb", 0).unwrap_err();
+        assert!(e.to_string().starts_with("no stored answer"), "{e}");
+    }
+
+    fn no_updates() -> Updates {
+        Updates {
+            environments: Vec::new(),
+            items: Vec::new(),
+            not_asked: Vec::new(),
+            evidence: Default::default(),
+        }
+    }
+
+    fn reinstall_plan(status: Status) -> Plan {
+        Plan {
+            environments: vec![("host".into(), 0)],
+            reinstalls: vec![reinstall("aaaaaaaaaaaa", status)],
+            ..Plan::default()
+        }
+    }
+
+    /// A reinstall is shown with its own disclosure and remembers what it goes back from.
+    #[test]
+    fn prepare_shows_the_disclosure_of_what_it_runs() {
+        let plan = reinstall_plan(Status::PreparedForApproval);
+        let p = prepare(&plan, &no_updates(), "aaaaaaaaaaaa", 0).unwrap();
+        assert_eq!(p.spec, Spec::of_reinstall(&plan.reinstalls[0]));
+        assert!(
+            p.disclosure
+                .starts_with("Reinstall aaaaaaaaaaaa: host npm semver 7.6.3 → 7.6.2"),
+            "{}",
+            p.disclosure
+        );
+        assert_eq!(p.reinstall_of.as_deref(), Some("0123456789ab"));
+        let e = prepare(
+            &reinstall_plan(Status::Recommended),
+            &no_updates(),
+            "aaaaaaaaaaaa",
+            0,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("is recommended"), "{e}");
+    }
+
+    /// After the yes, a plan that changed or could not be made stops the action before anything
+    /// is recorded or run. Here steward runs nowhere, so nothing could run even if it went on.
+    #[tokio::test]
+    async fn approved_runs_nothing_when_the_plan_made_again_differs() {
+        let mut s = setup();
+        let db = s._dir.path().join("steward.db");
+        let prepared = prepare(
+            &reinstall_plan(Status::PreparedForApproval),
+            &no_updates(),
+            "aaaaaaaaaaaa",
+            0,
+        )
+        .unwrap();
+        let nowhere = Here {
+            selector: "elsewhere".into(),
+            windows: false,
+        };
+        type Planned = dyn Fn(&Store, i64) -> Result<(Plan, Updates)>;
+        let cases: [(&Planned, &str); 3] = [
+            (
+                &|_, _| Ok((reinstall_plan(Status::Blocked), no_updates())),
+                "the plan changed while you were asked; nothing was run: action aaaaaaaaaaaa is \
+                 blocked",
+            ),
+            (
+                &|_, _| Ok((Plan::default(), no_updates())),
+                "the plan changed while you were asked; nothing was run: no action aaaaaaaaaaaa",
+            ),
+            (
+                &|_, _| anyhow::bail!("invalid policy file x"),
+                "the plan changed while you were asked; nothing was run: invalid policy file x",
+            ),
+        ];
+        for (planned, why) in cases {
+            let e = approved(
+                &mut s.store,
+                &db,
+                &prepared,
+                "approved in the window",
+                &nowhere,
+                &Cancel::default(),
+                None,
+                2,
+                planned,
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(e.to_string().starts_with(why), "{e}");
+            assert!(s.store.action_history().unwrap().is_empty(), "{why}");
+        }
     }
 }

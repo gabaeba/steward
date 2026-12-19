@@ -21,12 +21,25 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - `steward history` lists every approval, start and result of a maintenance action, which
   steward keeps and never changes or prunes.
 - `steward data export` includes the action history under `actions`.
+- The window has an Actions page: the plan of the selected environments as `steward plan` lists
+  it, each action with its command and policy decision, its full disclosure under Review, and
+  under an action prepared for approval an Approve and run button that runs it as
+  `steward apply` does after a yes, with its output as it comes and Cancel until the command
+  starts. Below it, the action history, one line per run, filtered by state.
+- The window has a Policies page that shows `policies.json` as steward reads it, or why it is
+  invalid: the rules, most specific first, and the actions each decides. It never writes the file.
+- The Overview's "Actions awaiting approval?" counts what is prepared for approval per
+  environment and names actions left open or interrupted.
 
 ### Changed
 
 - The database moves to schema 9; an older steward refuses the upgraded file.
 - An action prepared for approval now says how to run it (`steward apply <id> --env <env>`),
   and one steward cannot run where it runs says why.
+- `steward apply` no longer fails after a verified action when the plan cannot be made again to
+  look for its reinstall: it prints the result and then why no reinstall is offered.
+- While an action runs, the window does not close and refuses to scan, check online, delete
+  data, install a steward update or run a second action.
 
 ## [0.1.2] - 2026-12-18
 

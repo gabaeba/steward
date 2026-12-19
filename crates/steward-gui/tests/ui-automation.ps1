@@ -12,8 +12,10 @@ section and environment and checks the view followed, marks a finding as expecte
 unmarks it, selects every update group and checks the evidence panel followed, opens Check
 online and cancels it (nothing is sent: the database is unchanged and the window has no TCP
 connection), switches the theme, sets every setting and checks the settings file, searches,
-closes the window and checks the exit code. It never presses Send this list, Check for updates
-or an Install control, and never opens a release-notes link. The settings file turns system notifications off, so no notification is
+opens each action's disclosure on Actions and closes it, selects every history filter, visits
+Policies, closes the window and checks the exit code. It never presses Send this list, Check for
+updates, an Install control or Approve and run (the helper that presses controls refuses any
+name starting with "Approve and run"), and never opens a release-notes link. The settings file turns system notifications off, so no notification is
 shown. It must not take the focus from whoever uses the computer, but on Windows 11 every
 action through UI Automation (Invoke, Toggle, Select) brings steward to the front, while reading
 the tree does not (measured 2026-12-17). So after every action the script checks the foreground
@@ -30,6 +32,11 @@ Copy this database into the temporary folder instead of scanning: a copy of a da
 real check filled has updates with sources and release-notes links. The file itself is never
 opened.
 
+.PARAMETER Policies
+Copy this policy file beside the temporary settings file, as policies.json, so actions prepared
+for approval and their Approve and run controls appear (listed, never pressed). The file itself
+is never opened.
+
 .PARAMETER Dialogs
 Also press Export data and Delete all steward data, whose native dialogs take the focus, and
 cancel them. Only when nobody else is using the computer.
@@ -44,6 +51,7 @@ Display index passed to --display (1 is the second display on the development PC
 param(
     [switch]$NoScan,
     [string]$Database,
+    [string]$Policies,
     [switch]$Dialogs,
     [switch]$AllowFocus,
     [int]$Display = 1
@@ -82,6 +90,7 @@ $proc = $null
 
 # A window run by this script never shows a system notification.
 [System.IO.File]::WriteAllText($config, '{ "notifications": { "enabled": false } }')
+if ($Policies) { Copy-Item -LiteralPath $Policies -Destination (Join-Path $tmp 'policies.json') }
 $hasData = $Database -or -not $NoScan
 
 try {
@@ -123,8 +132,10 @@ try {
         $o = $null
         if ($e.TryGetCurrentPattern($pattern, [ref]$o)) { $o } else { $null }
     }
-    # Activates a control by name through whichever pattern it has.
+    # Activates a control by name through whichever pattern it has. Approve and run is never
+    # pressed: it would run a package manager.
     function Invoke-Named([string]$name) {
+        if ($name.StartsWith('Approve and run')) { Write-Fail "refused to press '$name'"; return $false }
         $e = Find-Named $name
         if (-not $e) { Write-Fail "no control named '$name'"; return $false }
         $sel = Get-Pattern $e ([System.Windows.Automation.SelectionItemPattern]::Pattern)
@@ -176,7 +187,7 @@ try {
     $sections = [ordered]@{
         'Overview' = 'Overview'; 'Environments' = 'Machines and environments'; 'Inventory' = 'Software inventory'
         'Changes' = 'Changes since last scan'; 'Updates' = 'Updates and recommendations'
-        'Health' = 'System health'
+        'Actions' = 'Maintenance actions'; 'Policies' = 'Maintenance policies'; 'Health' = 'System health'
     }
     foreach ($s in $sections.Keys) {
         if (Invoke-Named "Section $s") {
@@ -264,6 +275,32 @@ try {
         else { Write-Fail 'the database changed although nothing was sent' }
         if ((Invoke-Named 'Section Overview') -and (Invoke-Named 'Online checks') -and (Test-Heading 'Updates and recommendations')) { Write-Pass "'Online checks' opens Updates" }
         else { Write-Fail "'Online checks' did not open Updates" }
+
+        # Actions: each disclosure opens and closes; Approve and run is listed, never pressed.
+        Invoke-Named 'Section Actions' | Out-Null
+        Start-Sleep -Milliseconds 800  # entering Actions reads the store and the policy file again
+        Add-Controls
+        $reviews = @($controls.Values | Where-Object { $_.Name -like 'Review action *' } | ForEach-Object Name | Sort-Object)
+        Write-Output "Actions: $($reviews.Count)"
+        $approve = @()
+        foreach ($r in $reviews) {
+            $id = $r.Substring('Review action '.Length)
+            if (-not (Invoke-Named $r)) { continue }
+            $close = "Close action $id"
+            if (Find-Named $close) { Write-Pass "'$r' opened its disclosure" } else { Write-Fail "'$r' showed no '$close'" }
+            if (Find-Named "Approve and run action $id") { $approve += "Approve and run action $id" }
+            Add-Controls
+            Invoke-Named $close | Out-Null
+            if (Find-Named $r) { Write-Pass "'$close' closed it" } else { Write-Fail "'$close' did not bring back '$r'" }
+        }
+        Write-Output "Approve and run controls (listed, never pressed): $($approve.Count)"
+        $approve | ForEach-Object { Write-Output "  note: $_" }
+        foreach ($h in @($controls.Values | Where-Object { $_.Name -like 'History state *' } | ForEach-Object Name)) {
+            if ((Invoke-Named $h) -and (Test-Selected $h)) { Write-Pass "$h selected" } else { Write-Fail "$h did not become selected" }
+        }
+        Invoke-Named 'History state All' | Out-Null
+        if ((Get-FileHash -LiteralPath $db).Hash -eq $hashBefore) { Write-Pass 'the database is unchanged after Actions' }
+        else { Write-Fail 'the database changed on Actions, where nothing was approved' }
     }
 
     if (Invoke-Named 'Settings') {

@@ -1047,6 +1047,155 @@ fn action(
     })
 }
 
+/// `host npm corepack 0.22.0 → 0.37.0`.
+pub fn action_heading(a: &Action) -> String {
+    format!(
+        "{} {} {} {} → {}",
+        a.environment,
+        a.manager.id(),
+        a.package,
+        a.installed,
+        a.target
+    )
+}
+
+/// The label in words, `(higher risk)` for Update with caution.
+pub fn label_words(a: &Action) -> String {
+    match a.risk {
+        Risk::Higher => format!("{} (higher risk)", a.label.text()),
+        Risk::Normal => a.label.text().to_string(),
+    }
+}
+
+/// `wsl:Ubuntu-26.04 npm semver 7.6.3 → 7.6.2 (reinstall)`.
+pub fn reinstall_heading(r: &Reinstall) -> String {
+    format!(
+        "{} {} {} {} → {} (reinstall)",
+        r.environment,
+        r.manager.id(),
+        r.package,
+        r.installed,
+        r.target
+    )
+}
+
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        1 => "1 minute".into(),
+        n => format!("{n} minutes"),
+    }
+}
+
+fn where_line(environment: &str, machine: &str) -> String {
+    // Inside a distro steward runs as whoever started it, like on a host.
+    let inside = Here::current().is_local(environment);
+    let user = if environment.starts_with("wsl:") && !inside {
+        "the distro's default user"
+    } else {
+        "the user steward runs as"
+    };
+    format!("  Where: {environment} on {machine}, as {user}")
+}
+
+fn timeout_line(secs: u64) -> String {
+    format!(
+        "  Timeout: {}; steward then stops the command and records it as interrupted",
+        minutes(secs)
+    )
+}
+
+const AUDIT_LINE: &str = "  Audit history: steward records the approval, the start, and the \
+                          result with exit code, duration and, on failure, the manager's first \
+                          error line (`steward history`)";
+
+/// Everything about one action, in the order of ADR-029 item 10: what `steward plan <id>` prints
+/// and both front ends show before they ask.
+pub fn action_text(a: &Action) -> String {
+    let mut t = vec![
+        format!("Action {}: {}", a.id, action_heading(a)),
+        format!("  Status: {}: {}", a.status.text(), a.why),
+    ];
+    if let Some(d) = &a.policy {
+        t.push(format!("  Policy: {}: {}", d.outcome.text(), d.why));
+    }
+    t.push(where_line(&a.environment, &a.machine));
+    t.push(format!("  Component: {} ({})", a.name, a.key));
+    let rights = match a.rights {
+        Rights::User => "user",
+        Rights::Administrator => "administrator",
+        Rights::Root => "root",
+    };
+    let runs = if a.executable {
+        "steward runs it after your yes"
+    } else {
+        "steward never runs it: you do"
+    };
+    t.push(format!(
+        "  Manager: {}, with {rights} rights; {runs}",
+        a.manager.id()
+    ));
+    t.push(match &a.reason {
+        Some(r) => format!("  Label: {}: {r}", label_words(a)),
+        None => format!("  Label: {}", label_words(a)),
+    });
+    match &a.command {
+        Some(c) => {
+            t.push(format!("  Command, {}:", c.run_in));
+            t.push(format!("    {}", c.line));
+            let program = c.argv.iter().find(|a| *a != "sudo");
+            t.push(format!("  Program: {}", program.map_or("", String::as_str)));
+        }
+        None => t.push("  Command: none".into()),
+    }
+    for p in &a.preconditions {
+        t.push(format!("  Before: {p}"));
+    }
+    t.push(format!("  Contacts: {}", a.contacts));
+    t.push(format!("  Runs code: {}", a.runs_code));
+    for i in &a.impact {
+        t.push(format!("  Impact: {i}"));
+    }
+    t.push(format!("  Verified by: {}", a.verification));
+    t.push(format!("  Rollback: {}", a.rollback.text));
+    if let Some(c) = &a.rollback.command {
+        t.push(format!("    {}", c.line));
+    }
+    t.push(timeout_line(a.timeout_secs));
+    t.push(AUDIT_LINE.into());
+    t.join("\n") + "\n"
+}
+
+/// Everything about one reinstall, as for an action.
+pub fn reinstall_text(r: &Reinstall) -> String {
+    [
+        format!("Reinstall {}: {}", r.id, reinstall_heading(r)),
+        format!("  Status: {}: {}", r.status.text(), r.why),
+        format!(
+            "  What: reinstall {} {}, which verified action {} replaced with {}",
+            r.package, r.target, r.of, r.installed
+        ),
+        where_line(&r.environment, &r.machine),
+        format!(
+            "  Manager: {}, with user rights; {}",
+            r.manager.id(),
+            match r.status {
+                Status::PreparedForApproval => "steward runs it after your yes",
+                _ => "steward does not run it as things stand (see its status)",
+            }
+        ),
+        format!("  Command, {}:", r.command.run_in),
+        format!("    {}", r.command.line),
+        format!("  Before: {} is still at {}", r.package, r.installed),
+        format!("  Contacts: {} (as for any action)", r.contacts),
+        format!("  Runs code: {} (as for any action)", r.runs_code),
+        format!("  Verified by: {}", r.verification),
+        timeout_line(r.timeout_secs),
+        AUDIT_LINE.into(),
+    ]
+    .join("\n")
+        + "\n"
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
@@ -2018,6 +2167,87 @@ mod tests {
             status(NOW, newer_only),
             Status::Recommended,
             "1.0.0 not listed"
+        );
+    }
+
+    /// The disclosure both front ends show before they ask, in the order of ADR-029 item 10.
+    #[test]
+    fn the_disclosure_shows_everything_before_the_yes() {
+        let level2 = rules(vec![Rule {
+            manager: Some("npm".into()),
+            level: Some(2),
+            ..Rule::default()
+        }]);
+        let a = one(npm(Label::UpdateWithCaution), &level2);
+        let npm = r#""C:\Program Files\nodejs\npm.cmd""#;
+        assert_eq!(
+            action_text(&a),
+            format!(
+                "Action {id}: host npm eslint 1.0.0 → 1.1.0\n\
+                 \x20 Status: prepared for approval: run `steward apply {id} --env host`\n\
+                 \x20 Policy: Level 2: rule 1 (manager npm: Level 2) decides\n\
+                 \x20 Where: host on pc, as the user steward runs as\n\
+                 \x20 Component: eslint (npm:{NPM_CMD}:eslint)\n\
+                 \x20 Manager: npm, with user rights; steward runs it after your yes\n\
+                 \x20 Label: Update with caution (higher risk): published 30 days ago\n\
+                 \x20 Command, in a Command Prompt on pc:\n\
+                 \x20   {npm} install --global eslint@1.1.0\n\
+                 \x20 Program: {NPM_CMD}\n\
+                 \x20 Before: eslint is still at 1.0.0\n\
+                 \x20 Contacts: the registry npm is configured for; steward does not read that \
+                 configuration\n\
+                 \x20 Runs code: runs code from this package and its dependencies while installing\n\
+                 \x20 Verified by: npm ls -g --json --depth=0 shows eslint at 1.1.0, then a scan\n\
+                 \x20 Rollback: reinstall 1.0.0\n\
+                 \x20   {npm} install --global eslint@1.0.0\n\
+                 \x20 Timeout: 10 minutes; steward then stops the command and records it as \
+                 interrupted\n\
+                 \x20 Audit history: steward records the approval, the start, and the result \
+                 with exit code, duration and, on failure, the manager's first error line \
+                 (`steward history`)\n",
+                id = a.id
+            )
+        );
+
+        let history = [history_row(
+            "a1",
+            ActionState::Verified,
+            &format!("npm:{NPM_CMD}:eslint"),
+            ("1.0.0", "1.1.0"),
+        )];
+        let mut scanned = scans();
+        scanned.get_mut(HOST).unwrap().components[0].version = Some("1.1.0".into());
+        let r = &reinstalls(
+            &history,
+            &scanned,
+            &Policy::default(),
+            &windows(),
+            |_, _| true,
+        )[0];
+        assert_eq!(
+            reinstall_text(r),
+            format!(
+                "Reinstall {id}: host npm eslint 1.1.0 → 1.0.0 (reinstall)\n\
+                 \x20 Status: recommended: the policy gives Level 1; run it yourself\n\
+                 \x20 What: reinstall eslint 1.0.0, which verified action a1 replaced with 1.1.0\n\
+                 \x20 Where: host on pc, as the user steward runs as\n\
+                 \x20 Manager: npm, with user rights; steward does not run it as things stand \
+                 (see its status)\n\
+                 \x20 Command, in a Command Prompt on pc:\n\
+                 \x20   {npm} install --global eslint@1.0.0\n\
+                 \x20 Before: eslint is still at 1.1.0\n\
+                 \x20 Contacts: the registry npm is configured for; steward does not read that \
+                 configuration (as for any action)\n\
+                 \x20 Runs code: runs code from this package and its dependencies while \
+                 installing (as for any action)\n\
+                 \x20 Verified by: npm ls -g --json --depth=0 shows eslint at 1.0.0, then a scan\n\
+                 \x20 Timeout: 10 minutes; steward then stops the command and records it as \
+                 interrupted\n\
+                 \x20 Audit history: steward records the approval, the start, and the result \
+                 with exit code, duration and, on failure, the manager's first error line \
+                 (`steward history`)\n",
+                id = r.id
+            )
         );
     }
 }

@@ -19,6 +19,23 @@ pub fn path(config: &Path) -> PathBuf {
     config.with_file_name(FILE_NAME)
 }
 
+/// How rules decide, in words, under the list of rules.
+pub const PRECEDENCE: &str = "A rule overrides another only when it names everything the other \
+                              names, and more. Of the others, a block beats a level and the lower \
+                              level wins. Without a matching rule an action gets Level 1.";
+
+/// `Policies: <path>`, or that the file does not exist and what that means.
+pub fn note(path: &Path, exists: bool) -> String {
+    if exists {
+        format!("Policies: {}", path.display())
+    } else {
+        format!(
+            "Policies: {} does not exist, so every action gets Level 1 (recommend)",
+            path.display()
+        )
+    }
+}
+
 /// One rule. It names any of environment, manager and package (a package needs its manager),
 /// and gives exactly one of a level or a block.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

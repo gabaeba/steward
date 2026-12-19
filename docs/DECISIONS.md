@@ -1018,3 +1018,48 @@ Decided on 2026-12-18, before pass 2:
   `UV_OFFLINE`, plus `UV_PYTHON_DOWNLOADS=never` (uv 0.13.17), so uv cannot download a Python
   from a host the disclosure never names.
 - Pass 2 is not released by itself: the next release comes after pass 3.
+
+Decided on 2026-12-18, before pass 3:
+
+- The window's Actions page runs an action the plan prepared for approval. Review on a row shows
+  its full disclosure (the text `steward plan <id>` and `steward apply` print) and under it an
+  in-window Approve and run button, with no system dialog: pressing it is the yes, recorded as
+  "approved in the window" (a reinstall adds "; reinstall of action <id>", as the CLI does). It
+  runs the same steward-app code as `steward apply` (`apply::approved`): the plan made again after
+  the yes, from the settings and policy files as they are then, refused unless the same command;
+  `apply::run`; a scan of the environment it changed; the reinstall a verified action offers. The
+  output shows each cleaned line as it comes, the last 200 lines, never stored, with the elapsed
+  seconds and, once the command started, when its timeout ends it at the latest. While an action
+  runs the window refuses to close, Scan now, Check online (listing or sending), Delete all
+  steward data, Install steward X and a second action; Approve and run is refused while a scan,
+  an online check (listed or running), a deletion or an update install runs or is open. Cancel
+  works until the command starts (recorded `cancelled`); afterwards the window says the command
+  cannot be stopped and when its timeout ends it. Every such guard is one call into the window's
+  model (`model::refused`), so each is unit-tested. `apply::approved` fails before the command's
+  start, running nothing, for a busy lock, the wait for an interrupted command, a changed plan or
+  invalid settings or policies; a failure after the start (a row that could not be recorded) says
+  that the command may have run and that the history keeps it open until the next action's
+  recovery. The window shows either as "Not completed" with the error. A verified action whose
+  plan cannot be made again to look for its reinstall stays verified; the CLI and the window say
+  that no reinstall is offered and why.
+- The Policies page is read-only: the file's path, whether it exists, the strict parse error
+  naming the file and the rule when it is invalid, every rule in precedence order with the
+  actions it decides, the precedence explanation and the default level. Each action on the
+  Actions page shows its policy decision and why. Nothing in the window writes `policies.json`;
+  entering Actions or Policies reads it again, since it is edited by hand and nothing polls.
+- The action history is a section of the Actions page: one line per run (an id recurs, so each
+  approval starts a new run of its id), newest first, with its states in order, the exit code,
+  the duration and the failure line, filtered by the environment selector and by the run's
+  newest state (All, Verified, Failed, Interrupted, Refused, Cancelled, Open).
+- The Overview's "Actions awaiting approval?" counts the actions and reinstalls prepared for
+  approval in the selected environments, per environment, and opens Actions. It also names
+  actions left open (running in another steward, or left by one that stopped; only while the
+  window runs none of its own) and interrupted actions whose environment has not been scanned
+  since (their state is unknown until the next scan). No new system notification of any kind.
+- The window's run path is first tried on this PC in one sitting, after all headless work: the
+  UI Automation script with `-AllowFocus` (no `-Dialogs`) and screenshots, on a copy of the pass-2
+  database with a copy of its `policies.json`. The script lists every Approve and run control and
+  never presses one.
+- After pass 3: release 0.1.3 (asked again before the push to `main`), then the updater's first
+  real Windows update with the per-user NSIS setup only (0.1.2 to 0.1.3 with `steward update`, and
+  again with the window's Install steward 0.1.3). No MSI.

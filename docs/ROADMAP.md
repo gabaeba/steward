@@ -379,7 +379,7 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 |---|---|---|
 | 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | released in 0.1.2 (2026-12-18) |
 | 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx and uv tool updates as the user (rustup stays plan-only, ADR-029 item 1), with verification, locking and recovery, in the environment steward runs in and from Windows in running WSL distros; reinstalls as actions of their own | built on `development` (not released: the next release comes after pass 3); real runs with throwaway packages verified on the Windows host, in WSL from Windows and with a Linux build inside WSL (2026-12-18) |
-| 3 | The window's Actions and Policies pages | planned |
+| 3 | The window's Actions and Policies pages | built on `development` (not released); the window's run path (Approve and run) has not run for real yet: the UI Automation sitting on this PC comes first, before release 0.1.3 |
 | 4 | Level 3 standing authorizations | later, after real runs of pass 2 |
 
 A fresh-context review of everything that executes comes before the release that ships it.

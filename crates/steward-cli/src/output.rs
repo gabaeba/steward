@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
-use steward_app::actions::{self, Action, Group, Reinstall, Rights, Risk, Status};
+use steward_app::actions::{
+    self, Action, Group, Reinstall, Status, action_heading, action_text, label_words,
+    reinstall_heading, reinstall_text,
+};
 use steward_app::apply::{Outcome, Spec};
 use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
@@ -1162,36 +1165,6 @@ pub fn print_config_path(path: &Path, json: bool) {
     }
 }
 
-fn policy_note(path: &Path, exists: bool) -> String {
-    if exists {
-        format!("Policies: {}", path.display())
-    } else {
-        format!(
-            "Policies: {} does not exist, so every action gets Level 1 (recommend)",
-            path.display()
-        )
-    }
-}
-
-/// `npm corepack 0.22.0 → 0.37.0`.
-fn action_heading(a: &Action) -> String {
-    format!(
-        "{} {} {} {} → {}",
-        a.environment,
-        a.manager.id(),
-        a.package,
-        a.installed,
-        a.target
-    )
-}
-
-fn label_words(a: &Action) -> String {
-    match a.risk {
-        Risk::Higher => format!("{} (higher risk)", a.label.text()),
-        Risk::Normal => a.label.text().to_string(),
-    }
-}
-
 /// `3 (no action type for runtimes: 2; several uv installs: 1)`.
 fn groups_text(groups: &[Group]) -> String {
     let n: usize = groups.iter().map(|g| g.names.len()).sum();
@@ -1238,7 +1211,7 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
             ago(now_ms - *scanned)
         );
     }
-    println!("{}", policy_note(path, exists));
+    println!("{}", policy::note(path, exists));
     for status in Status::ALL {
         let listed: Vec<&Action> = plan.actions.iter().filter(|a| a.status == status).collect();
         if listed.is_empty() {
@@ -1290,25 +1263,6 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
     );
 }
 
-/// `wsl:Ubuntu-26.04 npm semver 7.6.3 → 7.6.2 (reinstall)`.
-fn reinstall_heading(r: &Reinstall) -> String {
-    format!(
-        "{} {} {} {} → {} (reinstall)",
-        r.environment,
-        r.manager.id(),
-        r.package,
-        r.installed,
-        r.target
-    )
-}
-
-fn minutes(secs: u64) -> String {
-    match secs / 60 {
-        1 => "1 minute".into(),
-        n => format!("{n} minutes"),
-    }
-}
-
 pub fn print_action(a: &Action, json: bool) {
     if json {
         print_json(&json!({ "action": a }));
@@ -1317,121 +1271,12 @@ pub fn print_action(a: &Action, json: bool) {
     }
 }
 
-fn where_line(environment: &str, machine: &str) -> String {
-    // Inside a distro steward runs as whoever started it, like on a host.
-    let inside = steward_app::actions::Here::current().is_local(environment);
-    let user = if environment.starts_with("wsl:") && !inside {
-        "the distro's default user"
-    } else {
-        "the user steward runs as"
-    };
-    format!("  Where: {environment} on {machine}, as {user}")
-}
-
-fn timeout_line(secs: u64) -> String {
-    format!(
-        "  Timeout: {}; steward then stops the command and records it as interrupted",
-        minutes(secs)
-    )
-}
-
-const AUDIT_LINE: &str = "  Audit history: steward records the approval, the start, and the \
-                          result with exit code, duration and, on failure, the manager's first \
-                          error line (`steward history`)";
-
-/// Everything about one action, in the order of ADR-029 item 10.
-pub fn action_text(a: &Action) -> String {
-    let mut t = vec![
-        format!("Action {}: {}", a.id, action_heading(a)),
-        format!("  Status: {}: {}", a.status.text(), a.why),
-    ];
-    if let Some(d) = &a.policy {
-        t.push(format!("  Policy: {}: {}", d.outcome.text(), d.why));
-    }
-    t.push(where_line(&a.environment, &a.machine));
-    t.push(format!("  Component: {} ({})", a.name, a.key));
-    let rights = match a.rights {
-        Rights::User => "user",
-        Rights::Administrator => "administrator",
-        Rights::Root => "root",
-    };
-    let runs = if a.executable {
-        "steward runs it after your yes"
-    } else {
-        "steward never runs it: you do"
-    };
-    t.push(format!(
-        "  Manager: {}, with {rights} rights; {runs}",
-        a.manager.id()
-    ));
-    t.push(match &a.reason {
-        Some(r) => format!("  Label: {}: {r}", label_words(a)),
-        None => format!("  Label: {}", label_words(a)),
-    });
-    match &a.command {
-        Some(c) => {
-            t.push(format!("  Command, {}:", c.run_in));
-            t.push(format!("    {}", c.line));
-            let program = c.argv.iter().find(|a| *a != "sudo");
-            t.push(format!("  Program: {}", program.map_or("", String::as_str)));
-        }
-        None => t.push("  Command: none".into()),
-    }
-    for p in &a.preconditions {
-        t.push(format!("  Before: {p}"));
-    }
-    t.push(format!("  Contacts: {}", a.contacts));
-    t.push(format!("  Runs code: {}", a.runs_code));
-    for i in &a.impact {
-        t.push(format!("  Impact: {i}"));
-    }
-    t.push(format!("  Verified by: {}", a.verification));
-    t.push(format!("  Rollback: {}", a.rollback.text));
-    if let Some(c) = &a.rollback.command {
-        t.push(format!("    {}", c.line));
-    }
-    t.push(timeout_line(a.timeout_secs));
-    t.push(AUDIT_LINE.into());
-    t.join("\n") + "\n"
-}
-
 pub fn print_reinstall(r: &Reinstall, json: bool) {
     if json {
         print_json(&json!({ "reinstall": r }));
     } else {
         print!("{}", reinstall_text(r));
     }
-}
-
-/// Everything about one reinstall, as for an action.
-pub fn reinstall_text(r: &Reinstall) -> String {
-    [
-        format!("Reinstall {}: {}", r.id, reinstall_heading(r)),
-        format!("  Status: {}: {}", r.status.text(), r.why),
-        format!(
-            "  What: reinstall {} {}, which verified action {} replaced with {}",
-            r.package, r.target, r.of, r.installed
-        ),
-        where_line(&r.environment, &r.machine),
-        format!(
-            "  Manager: {}, with user rights; {}",
-            r.manager.id(),
-            match r.status {
-                Status::PreparedForApproval => "steward runs it after your yes",
-                _ => "steward does not run it as things stand (see its status)",
-            }
-        ),
-        format!("  Command, {}:", r.command.run_in),
-        format!("    {}", r.command.line),
-        format!("  Before: {} is still at {}", r.package, r.installed),
-        format!("  Contacts: {} (as for any action)", r.contacts),
-        format!("  Runs code: {} (as for any action)", r.runs_code),
-        format!("  Verified by: {}", r.verification),
-        timeout_line(r.timeout_secs),
-        AUDIT_LINE.into(),
-    ]
-    .join("\n")
-        + "\n"
 }
 
 /// The action history, oldest row first.
@@ -1568,15 +1413,11 @@ pub fn print_policy(p: &Policy, path: &Path, json: bool) {
         }));
         return;
     }
-    println!("{}", policy_note(path, p.exists));
+    println!("{}", policy::note(path, p.exists));
     for (n, r) in &rules {
         println!("  rule {n} ({}): {}", r.specificity(), r.describe());
     }
-    println!(
-        "A rule overrides another only when it names everything the other names, and more. \
-         Of the others, a block beats a level and the lower level wins. Without a matching \
-         rule an action gets Level 1."
-    );
+    println!("{}", policy::PRECEDENCE);
 }
 
 #[cfg(test)]

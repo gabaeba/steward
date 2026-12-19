@@ -1,12 +1,17 @@
 //! What the window shows, without GPUI: the data read from the store, the environment
 //! selection, the overview answers, the attention list, inventory filtering and sorting,
-//! the change groups, the updates and what a check is about, and the settings changes behind
-//! the controls. Unit-tested.
+//! the change groups, the updates and what a check is about, the actions, policies and action
+//! history, what may start while something else runs, and the settings changes behind the
+//! controls. Unit-tested.
 
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use steward_app::actions::{self, Group, Here, Plan, Status};
+use steward_app::apply::{self, Applied, Prepared, Spec};
 use steward_app::check::{CheckOptions, CheckReport};
+use steward_app::policy::{self, Policy};
 use steward_app::settings::{
     MAX_WAIT_DAYS, OpenOn, Settings, Stopped, UpdateSettings, WslScan, WslSettings,
 };
@@ -20,6 +25,7 @@ use steward_core::{
     ScanReport, Severity,
 };
 use steward_discovery::wsl::Disposition;
+use steward_store::{ActionEvent, ActionState, Store};
 
 /// One environment as the store holds it.
 pub struct EnvData {
@@ -63,12 +69,79 @@ pub struct Data {
     /// The updates of every environment the store can answer for ([`checkable`]), or why they
     /// could not be judged.
     pub updates: std::result::Result<Updates, String>,
+    /// `policies.json` beside the settings file, or why it is invalid (naming the file).
+    pub policy: std::result::Result<Policy, String>,
+    /// The plan of the same environments ([`planned`]), or why steward refuses to plan.
+    pub plan: std::result::Result<Plan, String>,
+    /// For each action and reinstall prepared for approval, by id, what Approve and run would
+    /// run, or why it cannot.
+    pub prepared: HashMap<String, std::result::Result<Prepared, String>>,
+    /// The action history, oldest row first.
+    pub history: Vec<ActionEvent>,
+    /// The newest row of each action left `approved` or `started`.
+    pub unfinished: Vec<ActionEvent>,
+}
+
+impl Data {
+    /// This window's action `id` ended: Approve and run is no longer offered for it, and its
+    /// rows no longer count as open, until the next read of the store says otherwise.
+    pub fn finished(&mut self, id: &str) {
+        self.prepared.remove(id);
+        self.unfinished.retain(|e| e.action_id != id);
+    }
+}
+
+/// The plan at `now_ms` of the environments `selectors` names, from the settings and policy
+/// files beside `config` as they are at that moment, for a steward running `here`: the window
+/// makes both the plan it shows and the plan after Approve and run this way. Invalid settings or
+/// policies refuse it.
+pub fn planned(
+    store: &Store,
+    config: &Path,
+    selectors: &[String],
+    here: &Here,
+    now_ms: i64,
+) -> Result<(Plan, Updates)> {
+    let settings = Settings::load(config)?;
+    let policy = Policy::load(&policy::path(config))?;
+    let opts = CheckOptions::from_settings(&settings, false);
+    let u = steward_app::updates::updates(store, selectors, &opts, &settings.updates, now_ms)?;
+    let plan = actions::plan(store, &u, &policy, here, now_ms)?;
+    Ok((plan, u))
+}
+
+/// What Approve and run would run for each action and reinstall prepared for approval.
+fn prepared_of(
+    plan: &Plan,
+    u: &Updates,
+    now_ms: i64,
+) -> HashMap<String, std::result::Result<Prepared, String>> {
+    let prepared = Status::PreparedForApproval;
+    let ids = plan
+        .actions
+        .iter()
+        .filter(|a| a.status == prepared)
+        .map(|a| &a.id);
+    let ids = ids.chain(
+        plan.reinstalls
+            .iter()
+            .filter(|r| r.status == prepared)
+            .map(|r| &r.id),
+    );
+    ids.map(|id| {
+        let p = apply::prepare(plan, u, id, now_ms).map_err(|e| format!("{e:#}"));
+        (id.clone(), p)
+    })
+    .collect()
 }
 
 /// Reads everything the window shows. `None` when there is no database yet. `opts` and
-/// `periods` come from the settings: the labels depend on them.
+/// `periods` come from the settings: the labels depend on them. `config` is the settings file,
+/// beside which `policies.json` lives; `here`, where steward runs, decides what it can run.
 pub fn load(
     db: &Path,
+    config: &Path,
+    here: &Here,
     opts: &CheckOptions,
     periods: &UpdateSettings,
     now_ms: i64,
@@ -107,6 +180,19 @@ pub fn load(
     let selectors = checkable(&envs, &Selection::All).selectors;
     let updates = steward_app::updates::updates(&store, &selectors, opts, periods, now_ms)
         .map_err(|e| format!("{e:#}"));
+    let policy = Policy::load(&policy::path(config)).map_err(|e| format!("{e:#}"));
+    let (plan, prepared) = match planned(&store, config, &selectors, here, now_ms) {
+        Ok((plan, u)) => {
+            let prepared = prepared_of(&plan, &u, now_ms);
+            (Ok(plan), prepared)
+        }
+        Err(e) => (
+            Err(format!("steward refuses to plan: {e:#}")),
+            HashMap::new(),
+        ),
+    };
+    let history = store.action_history()?;
+    let unfinished = store.unfinished_actions()?;
     let db_bytes = ["", "-wal"]
         .iter()
         .filter_map(|suffix| {
@@ -120,6 +206,11 @@ pub fn load(
         envs,
         db_bytes,
         updates,
+        policy,
+        plan,
+        prepared,
+        history,
+        unfinished,
     }))
 }
 
@@ -144,17 +235,21 @@ pub enum Page {
     Inventory,
     Changes,
     Updates,
+    Actions,
+    Policies,
     Health,
     Settings,
 }
 
 impl Page {
-    pub const SECTIONS: [Page; 6] = [
+    pub const SECTIONS: [Page; 8] = [
         Page::Overview,
         Page::Environments,
         Page::Inventory,
         Page::Changes,
         Page::Updates,
+        Page::Actions,
+        Page::Policies,
         Page::Health,
     ];
 
@@ -166,6 +261,8 @@ impl Page {
             Page::Inventory => "Inventory",
             Page::Changes => "Changes",
             Page::Updates => "Updates",
+            Page::Actions => "Actions",
+            Page::Policies => "Policies",
             Page::Health => "Health",
             Page::Settings => "Settings",
         }
@@ -179,10 +276,23 @@ impl Page {
             Page::Inventory => "Software inventory",
             Page::Changes => "Changes since last scan",
             Page::Updates => "Updates and recommendations",
+            Page::Actions => "Maintenance actions",
+            Page::Policies => "Maintenance policies",
             Page::Health => "System health",
             Page::Settings => "Settings",
         }
     }
+
+    /// Read again on entering it: `policies.json` is edited by hand, and nothing polls.
+    pub fn reloads(self) -> bool {
+        matches!(self, Page::Actions | Page::Policies)
+    }
+}
+
+/// Whether entering `page` reads the store again: not while a deletion runs, which a reader
+/// holding the database open could make fail.
+pub fn reload_on_entry(page: Page, b: &Busy) -> bool {
+    page.reloads() && !b.deleting
 }
 
 /// Which environments the views show: all of them or one, by selector.
@@ -700,13 +810,130 @@ pub fn overview(envs: &[&EnvData], updates: Option<&Updates>) -> Vec<Answer> {
         "Performance history arrives in Phase 4",
         None,
     ));
-    out.push(answer(
-        "Actions awaiting approval?",
-        "None",
-        "Actions and approvals arrive in Phase 3",
-        None,
-    ));
     out
+}
+
+/// "Actions awaiting approval?": the actions and reinstalls prepared for approval in `envs`,
+/// per environment, then `notes` ([`action_notes`]). Opens Actions.
+pub fn awaiting(
+    plan: &std::result::Result<Plan, String>,
+    prepared: &HashMap<String, std::result::Result<Prepared, String>>,
+    notes: &[String],
+    envs: &[&EnvData],
+) -> Answer {
+    const QUESTION: &str = "Actions awaiting approval?";
+    let plan = match plan {
+        Ok(p) => p,
+        Err(e) => return answer(QUESTION, "Not planned", e, Some(Page::Actions)),
+    };
+    let prepared_status = Status::PreparedForApproval;
+    let per_env: Vec<(String, usize)> = envs
+        .iter()
+        .map(|e| {
+            let sel = e.env.selector();
+            let actions = plan.actions.iter().filter(|a| a.status == prepared_status);
+            let n = actions.filter(|a| a.environment == sel).count()
+                + plan
+                    .reinstalls
+                    .iter()
+                    .filter(|r| r.status == prepared_status && r.environment == sel)
+                    .count();
+            (env_title(e), n)
+        })
+        .filter(|(_, n)| *n > 0)
+        .collect();
+    let total: usize = per_env.iter().map(|(_, n)| n).sum();
+    // Of those, the ones `prepare` refused, such as on answers older than 24 hours.
+    let selected = |env: &str| envs.iter().any(|e| e.env.selector() == env);
+    let ids = plan
+        .actions
+        .iter()
+        .filter(|a| a.status == prepared_status && selected(&a.environment))
+        .map(|a| &a.id)
+        .chain(
+            plan.reinstalls
+                .iter()
+                .filter(|r| r.status == prepared_status && selected(&r.environment))
+                .map(|r| &r.id),
+        );
+    let blocked = ids
+        .filter(|id| matches!(prepared.get(*id), Some(Err(_))))
+        .count();
+    let mut evidence = if total == 0 {
+        "Nothing is prepared for approval".to_string()
+    } else {
+        let parts: Vec<String> = per_env.iter().map(|(e, n)| format!("{e}: {n}")).collect();
+        parts.join("; ")
+    };
+    if blocked > 0 {
+        evidence.push_str(&format!(". {blocked} cannot run now; see Actions"));
+    }
+    for n in notes {
+        evidence.push_str(&format!(". {n}"));
+    }
+    let text = if total == 0 {
+        "None".to_string()
+    } else {
+        plural(total, "action", "actions")
+    };
+    answer(QUESTION, &text, &evidence, Some(Page::Actions))
+}
+
+/// Actions in `envs` whose state the history leaves in doubt: open ones (newest row `approved`
+/// or `started`), named only while this window runs no action of its own, and interrupted ones
+/// whose environment was not scanned since.
+pub fn action_notes(
+    history: &[ActionEvent],
+    unfinished: &[ActionEvent],
+    acting: bool,
+    envs: &[&EnvData],
+) -> Vec<String> {
+    let selected = |env: &str| {
+        envs.iter()
+            .find(|e| e.env.selector().eq_ignore_ascii_case(env))
+    };
+    let what = |e: &ActionEvent, d: &EnvData| {
+        format!(
+            "{} ({} {} → {}, {})",
+            e.action_id,
+            e.package,
+            e.installed,
+            e.target,
+            env_title(d)
+        )
+    };
+    let mut notes = Vec::new();
+    if !acting {
+        for e in unfinished {
+            if let Some(d) = selected(&e.environment) {
+                notes.push(format!(
+                    "{}: open: running in another steward, or left by one that stopped",
+                    what(e, d)
+                ));
+            }
+        }
+    }
+    let mut newest: Vec<&ActionEvent> = Vec::new();
+    for e in history {
+        newest.retain(|n| n.action_id != e.action_id);
+        newest.push(e);
+    }
+    for e in newest
+        .into_iter()
+        .filter(|e| e.state == ActionState::Interrupted)
+    {
+        let Some(d) = selected(&e.environment) else {
+            continue;
+        };
+        let scanned = d.latest.as_ref().map(|r| r.started_at_ms);
+        if scanned.is_none_or(|ms| e.at_ms > ms) {
+            notes.push(format!(
+                "{}: interrupted; its state is unknown until the next scan",
+                what(e, d)
+            ));
+        }
+    }
+    notes
 }
 
 /// One line of "Needs your attention".
@@ -1509,17 +1736,468 @@ pub fn install_effect(kind: Kind) -> &'static str {
     }
 }
 
-/// Why Install cannot start now: a scan, an online check or a deletion is running or open.
-pub fn install_refused(scanning: bool, check_open: bool, deleting: bool) -> Option<&'static str> {
-    if scanning {
-        Some("Wait for the scan to finish before installing.")
-    } else if check_open {
-        Some("Wait for the online check to finish, or close its list, before installing.")
-    } else if deleting {
-        Some("Wait for the deletion to finish before installing.")
-    } else {
-        None
+/// What runs or is open in the window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Busy {
+    pub scanning: bool,
+    /// An online check is being listed, is listed, or runs.
+    pub check_open: bool,
+    pub deleting: bool,
+    /// steward's own update installs.
+    pub updating: bool,
+    /// An approved action runs.
+    pub acting: bool,
+}
+
+/// What the user can start, or closing the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Scan,
+    /// Check online, and Send this list.
+    Check,
+    Delete,
+    Install,
+    /// Approve and run.
+    Action,
+    Close,
+}
+
+/// Why `op` cannot start now, or `None`. While an action runs nothing else starts and the
+/// window stays open; an action starts only when nothing else runs or is open.
+pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
+    use Op::*;
+    Some(match op {
+        Scan if b.acting => "Wait for the action to finish before scanning.",
+        Scan if b.scanning => "A scan is already running.",
+        Scan if b.check_open => {
+            "Wait for the online check to finish, or close its list, before scanning."
+        }
+        Scan if b.deleting => "Wait for the deletion to finish before scanning.",
+        Scan if b.updating => "Wait for the update to finish before scanning.",
+        Check if b.acting => "Wait for the action to finish before checking online.",
+        Check if b.scanning => "Wait for the scan to finish before checking online.",
+        Check if b.deleting => "Wait for the deletion to finish before checking online.",
+        Check if b.updating => "Wait for the update to finish before checking online.",
+        Delete if b.acting => "Wait for the action to finish before deleting data.",
+        Delete if b.scanning => "Wait for the scan to finish before deleting data.",
+        Delete if b.check_open => {
+            "Wait for the online check to finish, or close its list, before deleting data."
+        }
+        Delete if b.deleting => "The deletion is already running.",
+        Delete if b.updating => "Wait for the update to finish before deleting data.",
+        Install if b.acting => "Wait for the action to finish before installing.",
+        Install if b.scanning => "Wait for the scan to finish before installing.",
+        Install if b.check_open => {
+            "Wait for the online check to finish, or close its list, before installing."
+        }
+        Install if b.deleting => "Wait for the deletion to finish before installing.",
+        Action if b.acting => "An action is running; steward runs one at a time.",
+        Action if b.scanning => "Wait for the scan to finish before running an action.",
+        Action if b.check_open => {
+            "Wait for the online check to finish, or close its list, before running an action."
+        }
+        Action if b.deleting => "Wait for the deletion to finish before running an action.",
+        Action if b.updating => "Wait for the update to finish before running an action.",
+        Close if b.updating => {
+            "Wait for the update to finish: closing steward now could leave it half replaced."
+        }
+        Close if b.acting => {
+            "Wait for the action to finish: closing steward now would leave it open in the \
+             history until the next action."
+        }
+        _ => return None,
+    })
+}
+
+/// Why the window cannot close now. `started`: when the action's command started, and its
+/// manager's timeout; once it started, the text also says when the timeout ends it.
+pub fn close_refused(b: &Busy, started: Option<(i64, u64)>) -> Option<String> {
+    let why = refused(Op::Close, b)?;
+    Some(match started.filter(|_| b.acting && !b.updating) {
+        Some((ms, secs)) => format!("{why} {}", cancel_text(Some(ms), secs)),
+        None => why.to_string(),
+    })
+}
+
+/// What Cancel does: before the command starts, it will not start; once it started (`started_ms`),
+/// nothing stops it but its timeout.
+pub fn cancel_text(started_ms: Option<i64>, timeout_secs: u64) -> String {
+    match started_ms {
+        None => "Cancelling: the command has not started and will not.".into(),
+        Some(ms) => format!(
+            "The command cannot be stopped now; its timeout ends it by {} at the latest.",
+            utc(apply::ends_by_ms(ms, timeout_secs))
+        ),
     }
+}
+
+/// Why Approve and run cannot run an action now: it is not prepared any more, its disclosure is
+/// not the one open (`open`), its preparation failed (answers older than 24 hours, an unknown
+/// id), or something else runs or is open.
+pub fn approve_refused(
+    prepared: Option<&std::result::Result<Prepared, String>>,
+    open: bool,
+    b: &Busy,
+) -> Option<String> {
+    match prepared {
+        None => Some("It is no longer prepared for approval.".into()),
+        Some(_) if !open => Some("Open its disclosure with Review first.".into()),
+        Some(Err(why)) => Some(format!("steward will not run it now: {why}")),
+        Some(Ok(_)) => refused(Op::Action, b).map(str::to_string),
+    }
+}
+
+/// How the action history records a yes given with Approve and run.
+pub const APPROVED_HERE: &str = "approved in the window";
+
+/// Output lines kept on screen while an action runs; older ones scroll away, and none is stored.
+pub const MAX_OUTPUT_LINES: usize = 200;
+
+/// Appends one cleaned output line, keeping the last [`MAX_OUTPUT_LINES`].
+pub fn push_line(lines: &mut VecDeque<String>, line: String) {
+    if lines.len() >= MAX_OUTPUT_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(line);
+}
+
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// The result panel after Approve and run, as `steward apply` ends: how the action ended, the
+/// scan after it or why there was none, and the reinstall a verified action offers. An `Err`
+/// means nothing was run.
+pub fn applied_lines(spec: &Spec, result: &std::result::Result<Applied, String>) -> Vec<String> {
+    let a = match result {
+        Ok(a) => a,
+        Err(why) => return vec![format!("Not completed: {why}")],
+    };
+    let o = &a.outcome;
+    let took = o.duration_ms.map_or(String::new(), |ms| {
+        format!(" after {:.1} s", ms as f64 / 1000.0)
+    });
+    let mut lines = vec![match o.state {
+        ActionState::Verified => format!(
+            "Verified{took}: {} shows {} at {}.",
+            spec.manager.listing(),
+            spec.package,
+            spec.target
+        ),
+        state => format!(
+            "{}{took}: {}",
+            capitalized(state.as_str()),
+            o.detail.as_deref().unwrap_or_default()
+        ),
+    }];
+    let env = &spec.environment;
+    lines.push(match &a.scan {
+        Some(Ok(s)) => match &s.changes {
+            Some(c) if c.is_empty() => format!("{env}: scanned again, no changes."),
+            Some(c) => format!(
+                "{env}: scanned again, {}.",
+                plural(change_count(c), "change", "changes")
+            ),
+            None => format!("{env}: scanned for the first time, nothing to compare."),
+        },
+        Some(Err(e)) => format!("{env}: {e}"),
+        None => format!("{env}: not scanned, since the command did not start."),
+    });
+    match &a.reinstall {
+        Ok(Some(r)) => lines.push(match r.status {
+            Status::PreparedForApproval => format!(
+                "To go back to {}: reinstall {} under Actions, with its own approval.",
+                r.target, r.id
+            ),
+            s => format!("Reinstall {}: {}: {}", r.id, s.text(), r.why),
+        }),
+        Ok(None) => {}
+        Err(why) => lines.push(format!(
+            "No reinstall is offered: steward could not plan again: {why}"
+        )),
+    }
+    lines
+}
+
+/// One row of the Actions page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActionRow {
+    pub id: String,
+    pub heading: String,
+    /// The label in words for an action, the status for a reinstall.
+    pub label: String,
+    /// The command to run, or why there is none.
+    pub line: String,
+    /// `Policy: <outcome>: <why>`; `None` for a refused action and a reinstall.
+    pub policy: Option<String>,
+    /// Prepared for approval: its panel offers Approve and run.
+    pub prepared: bool,
+}
+
+/// The plan's actions in the environments `selectors` names, grouped as `steward plan` lists
+/// them, then the reinstalls; empty groups left out.
+pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Vec<ActionRow>)> {
+    let picked = |env: &str| selectors.iter().any(|s| s == env);
+    let mut out: Vec<(&'static str, Vec<ActionRow>)> = Status::ALL
+        .into_iter()
+        .map(|status| {
+            let rows = plan
+                .actions
+                .iter()
+                .filter(|a| a.status == status && picked(&a.environment))
+                .map(|a| ActionRow {
+                    id: a.id.clone(),
+                    heading: actions::action_heading(a),
+                    label: actions::label_words(a),
+                    line: match (&a.command, status) {
+                        (Some(c), Status::PreparedForApproval | Status::Recommended) => {
+                            c.line.clone()
+                        }
+                        _ => a.why.clone(),
+                    },
+                    policy: a
+                        .policy
+                        .as_ref()
+                        .map(|d| format!("Policy: {}: {}", d.outcome.text(), d.why)),
+                    prepared: status == Status::PreparedForApproval,
+                })
+                .collect();
+            let heading = match status {
+                Status::PreparedForApproval => "Prepared for approval",
+                Status::Recommended => "Recommended: run it yourself",
+                Status::Blocked => "Blocked by a policy",
+                Status::Refused => "Refused",
+            };
+            (heading, rows)
+        })
+        .collect();
+    let reinstalls = plan
+        .reinstalls
+        .iter()
+        .filter(|r| picked(&r.environment))
+        .map(|r| ActionRow {
+            id: r.id.clone(),
+            heading: actions::reinstall_heading(r),
+            label: capitalized(r.status.text()),
+            line: r.why.clone(),
+            policy: None,
+            prepared: r.status == Status::PreparedForApproval,
+        })
+        .collect();
+    out.push(("Reinstalls of what verified actions replaced", reinstalls));
+    out.retain(|(_, rows)| !rows.is_empty());
+    out
+}
+
+/// Everything about the action or reinstall `id`, as `steward plan <id>` prints it.
+pub fn disclosure(plan: &Plan, id: &str) -> Option<String> {
+    match plan.actions.iter().find(|a| a.id == id) {
+        Some(a) => Some(actions::action_text(a)),
+        None => plan
+            .reinstalls
+            .iter()
+            .find(|r| r.id == id)
+            .map(actions::reinstall_text),
+    }
+}
+
+/// What the plan counts without listing, in `sel`: not proposed, no action, observe only.
+pub fn plan_counts(plan: &Plan, sel: &Selection) -> Vec<String> {
+    let mine = |name: &&String| match sel {
+        Selection::All => true,
+        Selection::Env(s) => name.starts_with(&format!("{s} ")),
+    };
+    let count = |title: &str, groups: &[Group]| {
+        let parts: Vec<(String, usize)> = groups
+            .iter()
+            .map(|g| (g.reason.clone(), g.names.iter().filter(mine).count()))
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        let n: usize = parts.iter().map(|(_, n)| n).sum();
+        let parts: Vec<String> = parts.iter().map(|(r, n)| format!("{r}: {n}")).collect();
+        (n > 0).then(|| format!("{title}: {n} ({})", parts.join("; ")))
+    };
+    let mut out: Vec<String> = [
+        count("Not proposed", &plan.not_proposed),
+        count("No action", &plan.no_action),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if plan.observe_only > 0 {
+        let all = match sel {
+            Selection::All => "",
+            Selection::Env(_) => " in all environments",
+        };
+        out.push(format!(
+            "Observe only (Level 0){all}: {}",
+            plan.observe_only
+        ));
+    }
+    out
+}
+
+/// Which runs the history section shows: all, or those whose newest row has one state, or the
+/// open ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryFilter {
+    All,
+    Verified,
+    Failed,
+    Interrupted,
+    Refused,
+    Cancelled,
+    /// Newest row `approved` or `started`.
+    Open,
+}
+
+impl HistoryFilter {
+    pub const ALL: [Self; 7] = [
+        Self::All,
+        Self::Verified,
+        Self::Failed,
+        Self::Interrupted,
+        Self::Refused,
+        Self::Cancelled,
+        Self::Open,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Verified => "Verified",
+            Self::Failed => "Failed",
+            Self::Interrupted => "Interrupted",
+            Self::Refused => "Refused",
+            Self::Cancelled => "Cancelled",
+            Self::Open => "Open",
+        }
+    }
+
+    fn matches(self, newest: ActionState) -> bool {
+        use ActionState as S;
+        match self {
+            Self::All => true,
+            Self::Verified => newest == S::Verified,
+            Self::Failed => newest == S::Failed,
+            Self::Interrupted => newest == S::Interrupted,
+            Self::Refused => newest == S::Refused,
+            Self::Cancelled => newest == S::Cancelled,
+            Self::Open => matches!(newest, S::Approved | S::Started),
+        }
+    }
+}
+
+/// One run of an action: an approval and the rows after it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryLine {
+    pub action_id: String,
+    pub environment: String,
+    /// `npm semver 7.6.2 → 7.6.3`.
+    pub title: String,
+    /// Its states in order, with when.
+    pub states: Vec<(ActionState, i64)>,
+    pub exit_code: Option<i32>,
+    pub duration_ms: Option<i64>,
+    /// The newest detail: the failure line, why it was refused or cancelled, or how it was
+    /// approved.
+    pub detail: Option<String>,
+}
+
+impl HistoryLine {
+    /// `approved 2026-12-18 10:04 UTC, started …, verified …; exit 0; 3.2 s; detail`.
+    pub fn text(&self) -> String {
+        let states: Vec<String> = self
+            .states
+            .iter()
+            .map(|(s, ms)| format!("{} {}", s.as_str(), utc(*ms)))
+            .collect();
+        let mut parts = vec![states.join(", ")];
+        if let Some(code) = self.exit_code {
+            parts.push(format!("exit {code}"));
+        }
+        if let Some(ms) = self.duration_ms {
+            parts.push(format!("{:.1} s", ms as f64 / 1000.0));
+        }
+        parts.extend(self.detail.clone());
+        parts.join("; ")
+    }
+}
+
+/// The action history as runs, newest first: rows in the order they were recorded, each
+/// `approved` row starting a new run of its action id, later rows of that id joining its
+/// current run (an id recurs: a refused action tried again, an update undone and made again).
+/// Only runs in the environments `selectors` names whose newest row `filter` matches.
+pub fn history_lines(
+    events: &[ActionEvent],
+    selectors: &[String],
+    filter: HistoryFilter,
+) -> Vec<HistoryLine> {
+    let mut runs: Vec<Vec<&ActionEvent>> = Vec::new();
+    for e in events {
+        let current = runs.iter().rposition(|r| r[0].action_id == e.action_id);
+        match current {
+            Some(i) if e.state != ActionState::Approved => runs[i].push(e),
+            _ => runs.push(vec![e]),
+        }
+    }
+    runs.into_iter()
+        .rev()
+        .filter(|r| {
+            selectors
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case(&r[0].environment))
+        })
+        .filter_map(|r| {
+            let (first, last) = (r.first()?, r.last()?);
+            filter.matches(last.state).then(|| HistoryLine {
+                action_id: first.action_id.clone(),
+                environment: first.environment.clone(),
+                title: format!(
+                    "{} {} {} → {}",
+                    first.manager, first.package, first.installed, first.target
+                ),
+                states: r.iter().map(|e| (e.state, e.at_ms)).collect(),
+                exit_code: r.iter().rev().find_map(|e| e.exit_code),
+                duration_ms: r.iter().rev().find_map(|e| e.duration_ms),
+                detail: r.iter().rev().find_map(|e| e.detail.clone()),
+            })
+        })
+        .collect()
+}
+
+/// One rule of the Policies page and the actions it decides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RuleLine {
+    /// `rule 2 (environment + manager): environment host, manager npm: Level 2`.
+    pub text: String,
+    /// `<id> <heading>` of each action of the plan this rule decides.
+    pub actions: Vec<String>,
+}
+
+/// The rules in precedence order with the actions each decides, and how many actions no rule
+/// matched (they get Level 1).
+pub fn policy_rules(policy: &Policy, plan: Option<&Plan>) -> (Vec<RuleLine>, usize) {
+    let decided = plan.map_or(&[][..], |p| &p.actions);
+    let rules = policy
+        .in_precedence_order()
+        .into_iter()
+        .map(|(n, r)| RuleLine {
+            text: format!("rule {n} ({}): {}", r.specificity(), r.describe()),
+            actions: decided
+                .iter()
+                .filter(|a| a.policy.as_ref().is_some_and(|d| d.rule == Some(n)))
+                .map(|a| format!("{} {}", a.id, actions::action_heading(a)))
+                .collect(),
+        })
+        .collect();
+    let unmatched = decided
+        .iter()
+        .filter(|a| a.policy.as_ref().is_some_and(|d| d.rule.is_none()))
+        .count();
+    (rules, unmatched)
 }
 
 /// The settings with the "Exclude names" field's text as `check.exclude`: one entry per line or
@@ -2066,7 +2744,9 @@ mod tests {
         let db = dir.path().join("steward.db");
         const NOW: i64 = 1_797_000_000_000;
         let (opts, periods) = (CheckOptions::default(), UpdateSettings::default());
-        let read = |db: &Path| load(db, &opts, &periods, NOW).unwrap();
+        let config = dir.path().join("config.json");
+        let here = Here::current();
+        let read = |db: &Path| load(db, &config, &here, &opts, &periods, NOW).unwrap();
         assert!(read(&db).is_none(), "no database yet");
         let mut store = steward_store::Store::open(&db).unwrap();
         store
@@ -2100,7 +2780,9 @@ mod tests {
         assert_eq!(last_answer_ms(u), Some(NOW));
         let mut excluding = opts.clone();
         excluding.exclude = vec!["left-pad".into()];
-        let data2 = load(&db, &excluding, &periods, NOW).unwrap().unwrap();
+        let data2 = load(&db, &config, &here, &excluding, &periods, NOW)
+            .unwrap()
+            .unwrap();
         let u2 = data2.updates.unwrap();
         assert!(
             u2.items.iter().all(|i| i.report.package != "left-pad"),
@@ -2638,24 +3320,171 @@ mod tests {
         assert!(running_copy(&Err(update::NOT_FROM_A_RELEASE.into())).ends_with("unavailable"));
     }
 
+    /// One flag of [`Busy`] set, by name.
+    fn busy(flag: &str) -> Busy {
+        let mut b = Busy::default();
+        match flag {
+            "scanning" => b.scanning = true,
+            "check_open" => b.check_open = true,
+            "deleting" => b.deleting = true,
+            "updating" => b.updating = true,
+            "acting" => b.acting = true,
+            _ => {}
+        }
+        b
+    }
+
+    /// While an action runs nothing else starts and the window stays open; an action starts
+    /// only when nothing else runs or is open (decision 1 of pass 3). The older rules stay.
     #[test]
-    fn an_update_waits_for_scans_checks_and_deletions() {
-        assert_eq!(install_refused(false, false, false), None);
-        assert!(
-            install_refused(true, false, false)
-                .unwrap()
-                .contains("scan")
+    fn what_may_start_while_something_else_runs() {
+        use Op::*;
+        let flags = ["scanning", "check_open", "deleting", "updating", "acting"];
+        // For each operation, the flags that refuse it and a word its text has for each.
+        let rules: [(Op, &[(&str, &str)]); 6] = [
+            (
+                Scan,
+                &[
+                    ("scanning", "already"),
+                    ("check_open", "online check"),
+                    ("deleting", "deletion"),
+                    ("updating", "update"),
+                    ("acting", "action"),
+                ],
+            ),
+            (
+                Check,
+                &[
+                    ("scanning", "scan"),
+                    ("deleting", "deletion"),
+                    ("updating", "update"),
+                    ("acting", "action"),
+                ],
+            ),
+            (
+                Delete,
+                &[
+                    ("scanning", "scan"),
+                    ("check_open", "online check"),
+                    ("deleting", "already"),
+                    ("updating", "update"),
+                    ("acting", "action"),
+                ],
+            ),
+            (
+                Install,
+                &[
+                    ("scanning", "scan"),
+                    ("check_open", "online check"),
+                    ("deleting", "deletion"),
+                    ("acting", "action"),
+                ],
+            ),
+            (
+                Action,
+                &[
+                    ("scanning", "scan"),
+                    ("check_open", "online check"),
+                    ("deleting", "deletion"),
+                    ("updating", "update"),
+                    ("acting", "one at a time"),
+                ],
+            ),
+            (
+                Close,
+                &[("updating", "half replaced"), ("acting", "action")],
+            ),
+        ];
+        for (op, refusing) in rules {
+            assert_eq!(
+                refused(op, &Busy::default()),
+                None,
+                "{op:?} with nothing busy"
+            );
+            for flag in flags {
+                let why = refused(op, &busy(flag));
+                match refusing.iter().find(|(f, _)| *f == flag) {
+                    Some((_, word)) => {
+                        let why = why.unwrap_or_else(|| panic!("{op:?} while {flag}"));
+                        assert!(why.contains(word), "{op:?} while {flag}: {why}");
+                    }
+                    None => assert_eq!(why, None, "{op:?} while {flag}"),
+                }
+            }
+        }
+        // The update's texts are kept.
+        assert_eq!(
+            refused(Install, &busy("check_open")),
+            Some("Wait for the online check to finish, or close its list, before installing.")
         );
+        // An action that runs comes first: its text is the one shown.
+        let both = Busy {
+            scanning: true,
+            acting: true,
+            ..Busy::default()
+        };
+        assert!(refused(Scan, &both).unwrap().contains("action"));
+    }
+
+    /// Closing is refused while an action runs; once its command started, the text says when its
+    /// timeout ends it at the latest.
+    #[test]
+    fn the_window_stays_open_while_an_action_runs() {
+        assert_eq!(close_refused(&Busy::default(), None), None);
+        let acting = busy("acting");
+        let before = close_refused(&acting, None).unwrap();
         assert!(
-            install_refused(false, true, false)
-                .unwrap()
-                .contains("online check")
+            before.starts_with("Wait for the action to finish"),
+            "{before}"
         );
+        assert!(!before.contains("timeout"), "{before}");
+        // npm's 600 s and the 60 s backstop after a start at 0.
+        let after = close_refused(&acting, Some((0, 600))).unwrap();
         assert!(
-            install_refused(false, false, true)
-                .unwrap()
-                .contains("deletion")
+            after.ends_with(
+                "The command cannot be stopped now; its timeout ends it by 1970-01-01 00:11 UTC \
+                 at the latest."
+            ),
+            "{after}"
         );
+        // A start only matters while the action runs.
+        assert_eq!(close_refused(&Busy::default(), Some((0, 600))), None);
+        let updating = close_refused(&busy("updating"), Some((0, 600))).unwrap();
+        assert!(updating.contains("half replaced") && !updating.contains("timeout"));
+    }
+
+    /// Cancel stops an action until its command starts, and afterwards says it cannot.
+    #[test]
+    fn cancel_works_only_before_the_command_starts() {
+        assert_eq!(
+            cancel_text(None, 600),
+            "Cancelling: the command has not started and will not."
+        );
+        assert_eq!(
+            cancel_text(Some(60_000), 1800),
+            "The command cannot be stopped now; its timeout ends it by 1970-01-01 00:32 UTC at \
+             the latest."
+        );
+        assert_eq!(APPROVED_HERE, "approved in the window");
+        // Entering Actions or Policies reads the policy file again.
+        let reloading: Vec<Page> = Page::SECTIONS
+            .into_iter()
+            .chain([Page::Settings])
+            .filter(|p| p.reloads())
+            .collect();
+        assert_eq!(reloading, [Page::Actions, Page::Policies]);
+    }
+
+    #[test]
+    fn the_output_box_keeps_the_last_200_lines() {
+        let mut lines = VecDeque::new();
+        for n in 0..=MAX_OUTPUT_LINES {
+            push_line(&mut lines, format!("line {n}"));
+        }
+        assert_eq!(MAX_OUTPUT_LINES, 200);
+        assert_eq!(lines.len(), 200);
+        assert_eq!(lines.front().map(String::as_str), Some("line 1"));
+        assert_eq!(lines.back().map(String::as_str), Some("line 200"));
     }
 
     #[test]
@@ -2683,5 +3512,858 @@ mod tests {
             version: update::INSTALLED.into(),
         });
         assert!(!check_summary(&r).contains("available"));
+    }
+
+    const SEMVER: &str = r"npm:C:\bin\semver.exe:semver";
+
+    /// The plan for semver 7.6.2 on the Windows host under `rules`, with steward running there.
+    fn npm_plan(rules: Vec<policy::Rule>, label: Label) -> Plan {
+        let mut item = judged("host", "semver", "7.6.2", Some(label));
+        item.report.key = SEMVER.into();
+        item.report.ecosystem = "npm".into();
+        let scanned = HashMap::from([(
+            "host".to_string(),
+            actions::Scanned {
+                machine: "pc".into(),
+                state: None,
+                family: Some("windows".into()),
+                components: vec![comp(SEMVER, ComponentKind::Package, "semver", "7.6.2")],
+            },
+        )]);
+        let policy = Policy {
+            rules,
+            exists: true,
+        };
+        let here = Here {
+            selector: "host".into(),
+            windows: true,
+        };
+        actions::actions(&[item], &scanned, &policy, &here)
+    }
+
+    fn level(level: u8) -> policy::Rule {
+        policy::Rule {
+            level: Some(level),
+            ..policy::Rule::default()
+        }
+    }
+
+    fn reinstall_in(env: &str, id: &str, status: Status) -> actions::Reinstall {
+        actions::Reinstall {
+            id: id.into(),
+            of: "0123456789ab".into(),
+            machine: "pc".into(),
+            environment: env.into(),
+            key: SEMVER.into(),
+            manager: actions::Manager::Npm,
+            package: "semver".into(),
+            installed: "7.6.3".into(),
+            target: "7.6.2".into(),
+            command: actions::Command {
+                argv: vec!["npm".into()],
+                line: "npm install --global semver@7.6.2".into(),
+                run_in: String::new(),
+            },
+            contacts: String::new(),
+            runs_code: String::new(),
+            verification: String::new(),
+            timeout_secs: 600,
+            status,
+            why: "run `steward apply` it".into(),
+        }
+    }
+
+    fn row(id: &str, state: ActionState, at_ms: i64, env: &str) -> ActionEvent {
+        ActionEvent {
+            id: 0,
+            action_id: id.into(),
+            state,
+            at_ms,
+            machine: "pc".into(),
+            environment: env.into(),
+            key: SEMVER.into(),
+            manager: "npm".into(),
+            package: "semver".into(),
+            installed: "7.6.2".into(),
+            target: "7.6.3".into(),
+            argv: Vec::new(),
+            exit_code: None,
+            duration_ms: None,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn actions_are_grouped_as_steward_plan_lists_them() {
+        let mut plan = npm_plan(vec![level(2)], Label::UpdateWithCaution);
+        let skip = npm_plan(vec![level(2)], Label::SkipThisRelease);
+        plan.actions.extend(skip.actions);
+        plan.reinstalls = vec![
+            reinstall_in("host", "rrrrrrrrrrrr", Status::Recommended),
+            reinstall_in("wsl:Ubuntu", "ssssssssssss", Status::PreparedForApproval),
+        ];
+        let host = ["host".to_string()];
+        let groups = action_groups(&plan, &host);
+        let headings: Vec<&str> = groups.iter().map(|(h, _)| *h).collect();
+        assert_eq!(
+            headings,
+            [
+                "Prepared for approval",
+                "Refused",
+                "Reinstalls of what verified actions replaced"
+            ]
+        );
+        let a = &groups[0].1[0];
+        assert_eq!(a.heading, "host npm semver 7.6.2 → 7.6.2.1");
+        assert_eq!(a.label, "Update with caution (higher risk)");
+        assert_eq!(a.line, r"C:\bin\semver.exe install --global semver@7.6.2.1");
+        assert_eq!(
+            a.policy.as_deref(),
+            Some("Policy: Level 2: rule 1 (global: Level 2) decides")
+        );
+        assert!(a.prepared);
+        let refused = &groups[1].1[0];
+        assert_eq!(
+            (refused.line.as_str(), &refused.policy, refused.prepared),
+            (
+                "labelled Skip this release: steward never installs such a release",
+                &None,
+                false
+            )
+        );
+        let r = &groups[2].1;
+        assert_eq!(r.len(), 1, "the other reinstall is in another environment");
+        assert_eq!(
+            (r[0].label.as_str(), r[0].prepared, r[0].policy.is_none()),
+            ("Recommended", false, true)
+        );
+        let distro = action_groups(&plan, &["wsl:Ubuntu".to_string()]);
+        assert_eq!(distro.len(), 1);
+        assert!(distro[0].1[0].prepared);
+        assert!(action_groups(&plan, &[]).is_empty());
+
+        assert!(
+            disclosure(&plan, &a.id)
+                .unwrap()
+                .starts_with(&format!("Action {}: host npm semver", a.id))
+        );
+        assert!(
+            disclosure(&plan, "ssssssssssss")
+                .unwrap()
+                .starts_with("Reinstall ssssssssssss:")
+        );
+        assert_eq!(disclosure(&plan, "nope"), None);
+    }
+
+    #[test]
+    fn the_plan_counts_what_it_does_not_list() {
+        let plan = Plan {
+            not_proposed: vec![Group {
+                reason: "waiting".into(),
+                names: vec!["host a".into(), "wsl:Ubuntu b".into()],
+            }],
+            no_action: vec![Group {
+                reason: "no action type for runtimes".into(),
+                names: vec!["wsl:Ubuntu node".into()],
+            }],
+            observe_only: 2,
+            ..Plan::default()
+        };
+        assert_eq!(
+            plan_counts(&plan, &Selection::All),
+            [
+                "Not proposed: 2 (waiting: 2)",
+                "No action: 1 (no action type for runtimes: 1)",
+                "Observe only (Level 0): 2"
+            ]
+        );
+        assert_eq!(
+            plan_counts(&plan, &Selection::Env("host".into())),
+            [
+                "Not proposed: 1 (waiting: 1)",
+                "Observe only (Level 0) in all environments: 2"
+            ]
+        );
+    }
+
+    /// Approve and run is offered only for what `prepare` accepted, and only when nothing else
+    /// runs or is open.
+    #[test]
+    fn approve_needs_a_prepared_action_and_a_free_window() {
+        let plan = npm_plan(vec![level(2)], Label::SafeToUpdate);
+        let reinstall = Plan {
+            reinstalls: vec![reinstall_in(
+                "host",
+                "rrrrrrrrrrrr",
+                Status::PreparedForApproval,
+            )],
+            environments: vec![("host".into(), 0)],
+            ..plan
+        };
+        let ok = apply::prepare(&reinstall, &updates_of(Vec::new()), "rrrrrrrrrrrr", 0)
+            .map_err(|e| e.to_string());
+        assert!(ok.is_ok());
+        assert_eq!(approve_refused(Some(&ok), true, &Busy::default()), None);
+        assert!(
+            approve_refused(Some(&ok), true, &busy("scanning"))
+                .unwrap()
+                .contains("scan")
+        );
+        // Only under the disclosure that is open.
+        assert_eq!(
+            approve_refused(Some(&ok), false, &Busy::default()).as_deref(),
+            Some("Open its disclosure with Review first.")
+        );
+        let old = Err("the answers behind this action are from 2026-12-16".to_string());
+        assert_eq!(
+            approve_refused(Some(&old), true, &Busy::default()).as_deref(),
+            Some("steward will not run it now: the answers behind this action are from 2026-12-16")
+        );
+        assert!(approve_refused(None, true, &Busy::default()).is_some());
+    }
+
+    /// When this window's action ends, its Approve and run and its open row go at once, before
+    /// the store is read again.
+    #[test]
+    fn a_finished_action_is_no_longer_offered_or_open() {
+        let ok = Err::<Prepared, String>("x".into());
+        let mut data = Data {
+            envs: Vec::new(),
+            db_bytes: 0,
+            updates: Err("x".into()),
+            policy: Ok(Policy::default()),
+            plan: Ok(Plan::default()),
+            prepared: HashMap::from([("a".to_string(), ok.clone()), ("b".to_string(), ok)]),
+            history: Vec::new(),
+            unfinished: vec![
+                row("a", ActionState::Started, 1, "host"),
+                row("b", ActionState::Approved, 1, "host"),
+            ],
+        };
+        data.finished("a");
+        assert_eq!(data.prepared.keys().collect::<Vec<_>>(), ["b"]);
+        let open: Vec<&str> = data
+            .unfinished
+            .iter()
+            .map(|e| e.action_id.as_str())
+            .collect();
+        assert_eq!(open, ["b"]);
+    }
+
+    /// Entering Actions or Policies reads the store again, except while a deletion runs.
+    #[test]
+    fn entering_actions_or_policies_reads_again_unless_deleting() {
+        for page in [Page::Actions, Page::Policies] {
+            assert!(reload_on_entry(page, &Busy::default()), "{page:?}");
+            assert!(reload_on_entry(page, &busy("acting")), "{page:?}");
+            assert!(!reload_on_entry(page, &busy("deleting")), "{page:?}");
+        }
+        assert!(!reload_on_entry(Page::Overview, &Busy::default()));
+    }
+
+    fn spec() -> Spec {
+        Spec {
+            id: "0123456789ab".into(),
+            machine: "pc".into(),
+            environment: "host".into(),
+            key: SEMVER.into(),
+            manager: actions::Manager::Npm,
+            program: r"C:\bin\semver.exe".into(),
+            package: "semver".into(),
+            installed: "7.6.2".into(),
+            target: "7.6.3".into(),
+            argv: Vec::new(),
+            unix: false,
+            own_dir_first: false,
+            timeout_secs: 600,
+        }
+    }
+
+    fn outcome(state: ActionState, ms: Option<i64>, detail: Option<&str>) -> apply::Outcome {
+        apply::Outcome {
+            state,
+            exit_code: None,
+            duration_ms: ms,
+            detail: detail.map(str::to_string),
+            ran: ms.is_some(),
+        }
+    }
+
+    #[test]
+    fn the_result_panel_says_how_the_action_ended() {
+        let report = host().latest.unwrap();
+        let mut changed = report.clone();
+        changed.components[0].version = Some("2.56.0".into());
+        let scanned = |r: &ScanReport, changes| steward_app::ScanOutcome {
+            scan_id: 1,
+            report: r.clone(),
+            changes,
+            expected: Vec::new(),
+        };
+        let verified = Applied {
+            outcome: outcome(ActionState::Verified, Some(3200), None),
+            scan: Some(Ok(scanned(&changed, Some(diff(&report, &changed))))),
+            reinstall: Ok(Some(reinstall_in(
+                "host",
+                "rrrrrrrrrrrr",
+                Status::PreparedForApproval,
+            ))),
+        };
+        assert_eq!(
+            applied_lines(&spec(), &Ok(verified)),
+            [
+                "Verified after 3.2 s: npm ls -g --json --depth=0 shows semver at 7.6.3.",
+                "host: scanned again, 1 change.",
+                "To go back to 7.6.2: reinstall rrrrrrrrrrrr under Actions, with its own approval."
+            ]
+        );
+        let failed = Applied {
+            outcome: outcome(
+                ActionState::Failed,
+                Some(1000),
+                Some("exit 1: npm error E404"),
+            ),
+            scan: Some(Err("not scanned: WSL lists no distro X".into())),
+            reinstall: Ok(Some(reinstall_in("host", "rrrrrrrrrrrr", Status::Blocked))),
+        };
+        assert_eq!(
+            applied_lines(&spec(), &Ok(failed)),
+            [
+                "Failed after 1.0 s: exit 1: npm error E404",
+                "host: not scanned: WSL lists no distro X",
+                "Reinstall rrrrrrrrrrrr: blocked: run `steward apply` it"
+            ]
+        );
+        let cancelled = Applied {
+            outcome: outcome(
+                ActionState::Cancelled,
+                None,
+                Some("cancelled before it started"),
+            ),
+            scan: None,
+            reinstall: Ok(None),
+        };
+        assert_eq!(
+            applied_lines(&spec(), &Ok(cancelled)),
+            [
+                "Cancelled: cancelled before it started",
+                "host: not scanned, since the command did not start."
+            ]
+        );
+        let first = Applied {
+            outcome: outcome(ActionState::Verified, Some(0), None),
+            scan: Some(Ok(scanned(&report, None))),
+            reinstall: Ok(None),
+        };
+        assert_eq!(
+            applied_lines(&spec(), &Ok(first))[1],
+            "host: scanned for the first time, nothing to compare."
+        );
+        // A verified action whose plan could not be made again to look for its reinstall.
+        let unplanned = Applied {
+            outcome: outcome(ActionState::Verified, Some(0), None),
+            scan: Some(Ok(scanned(&report, None))),
+            reinstall: Err("invalid policy file p".into()),
+        };
+        assert_eq!(
+            applied_lines(&spec(), &Ok(unplanned))[2],
+            "No reinstall is offered: steward could not plan again: invalid policy file p"
+        );
+        // An error says itself what happened: before the start nothing ran, after it the
+        // command may have.
+        assert_eq!(
+            applied_lines(&spec(), &Err("another steward action is running".into())),
+            ["Not completed: another steward action is running"]
+        );
+        let after = "the command may have run (steward reached its start at x), but steward \
+                     could not record how it ended";
+        assert_eq!(
+            applied_lines(&spec(), &Err(after.into())),
+            [format!("Not completed: {after}")]
+        );
+    }
+
+    /// History lines are runs: an id recurs, and each approval starts a new run of it.
+    #[test]
+    fn the_history_lists_runs_newest_first_and_filters_by_their_newest_state() {
+        use ActionState::*;
+        let with = |mut e: ActionEvent, code: Option<i32>, ms: Option<i64>, detail: &str| {
+            e.exit_code = code;
+            e.duration_ms = ms;
+            e.detail = Some(detail.into());
+            e
+        };
+        let events = [
+            with(
+                row("a", Approved, 60_000, "host"),
+                None,
+                None,
+                "approved with --yes",
+            ),
+            with(
+                row("a", Refused, 120_000, "host"),
+                None,
+                None,
+                "semver is at 7.6.1",
+            ),
+            row("b", Approved, 180_000, "wsl:Ubuntu"),
+            row("b", Started, 240_000, "wsl:Ubuntu"),
+            with(
+                row("b", Verified, 300_000, "wsl:Ubuntu"),
+                Some(0),
+                Some(1000),
+                "ok",
+            ),
+            with(
+                row("a", Approved, 360_000, "host"),
+                None,
+                None,
+                APPROVED_HERE,
+            ),
+            row("a", Started, 420_000, "host"),
+            with(
+                row("a", Failed, 480_000, "host"),
+                Some(1),
+                Some(2000),
+                "exit 1: E404",
+            ),
+            row("c", Approved, 540_000, "host"),
+            with(
+                row("c", Interrupted, 600_000, "host"),
+                None,
+                None,
+                "steward stopped",
+            ),
+            row("d", Approved, 660_000, "host"),
+            row("d", Started, 720_000, "host"),
+            // Another steward's action, then the recovery of d: rows of two runs interleave.
+            row("e", Approved, 780_000, "host"),
+            with(
+                row("d", Interrupted, 840_000, "host"),
+                None,
+                None,
+                "steward stopped while the command ran",
+            ),
+            row("e", Refused, 900_000, "host"),
+            row("f", Approved, 960_000, "host"),
+            row("f", Started, 1_020_000, "host"),
+        ];
+        let both = ["host".to_string(), "wsl:Ubuntu".to_string()];
+        let runs = |sel: &[String], f| -> Vec<(String, Vec<ActionState>)> {
+            history_lines(&events, sel, f)
+                .into_iter()
+                .map(|l| (l.action_id, l.states.iter().map(|s| s.0).collect()))
+                .collect()
+        };
+        let all = runs(&both, HistoryFilter::All);
+        let s = |id: &str, states: &[ActionState]| (id.to_string(), states.to_vec());
+        assert_eq!(
+            all,
+            [
+                s("f", &[Approved, Started]),
+                s("e", &[Approved, Refused]),
+                s("d", &[Approved, Started, Interrupted]),
+                s("c", &[Approved, Interrupted]),
+                s("a", &[Approved, Started, Failed]),
+                s("b", &[Approved, Started, Verified]),
+                s("a", &[Approved, Refused]),
+            ]
+        );
+        assert_eq!(
+            runs(&both, HistoryFilter::Failed),
+            [s("a", &[Approved, Started, Failed])]
+        );
+        assert_eq!(
+            runs(&both, HistoryFilter::Refused),
+            [s("e", &[Approved, Refused]), s("a", &[Approved, Refused])]
+        );
+        assert_eq!(
+            runs(&both, HistoryFilter::Verified),
+            [s("b", &[Approved, Started, Verified])]
+        );
+        assert_eq!(
+            runs(&both, HistoryFilter::Interrupted),
+            [
+                s("d", &[Approved, Started, Interrupted]),
+                s("c", &[Approved, Interrupted])
+            ]
+        );
+        assert_eq!(
+            runs(&both, HistoryFilter::Open),
+            [s("f", &[Approved, Started])]
+        );
+        assert!(runs(&both, HistoryFilter::Cancelled).is_empty());
+        let host_only = runs(&["host".to_string()], HistoryFilter::All);
+        assert!(host_only.iter().all(|(id, _)| id != "b"), "{host_only:?}");
+        assert_eq!(host_only.len(), 6);
+
+        let failed = &history_lines(&events, &both, HistoryFilter::Failed)[0];
+        assert_eq!(
+            (failed.environment.as_str(), failed.title.as_str()),
+            ("host", "npm semver 7.6.2 → 7.6.3")
+        );
+        assert_eq!(
+            failed.text(),
+            "approved 1970-01-01 00:06 UTC, started 1970-01-01 00:07 UTC, failed 1970-01-01 \
+             00:08 UTC; exit 1; 2.0 s; exit 1: E404"
+        );
+        let names: Vec<&str> = HistoryFilter::ALL.iter().map(|f| f.name()).collect();
+        assert_eq!(
+            names,
+            [
+                "All",
+                "Verified",
+                "Failed",
+                "Interrupted",
+                "Refused",
+                "Cancelled",
+                "Open"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_overview_counts_what_awaits_approval_per_environment() {
+        let envs = [host(), wsl("Ubuntu", "Running", true)];
+        let picked = Selection::All.pick(&envs);
+        let mut plan = npm_plan(vec![level(2)], Label::SafeToUpdate);
+        plan.actions
+            .extend(npm_plan(vec![level(1)], Label::SafeToUpdate).actions);
+        plan.reinstalls = vec![
+            reinstall_in("wsl:Ubuntu", "rrrrrrrrrrrr", Status::PreparedForApproval),
+            reinstall_in("wsl:Ubuntu", "ssssssssssss", Status::Recommended),
+        ];
+        let plan = Ok(plan);
+        let none_refused = HashMap::new();
+        let a = awaiting(&plan, &none_refused, &[], &picked);
+        assert_eq!(
+            (a.answer.as_str(), a.evidence.as_str(), a.page),
+            (
+                "2 actions",
+                "Windows host: 1; WSL · Ubuntu: 1",
+                Some(Page::Actions)
+            )
+        );
+        let host_only = Selection::Env("host".into()).pick(&envs);
+        let a = awaiting(&plan, &none_refused, &["x: interrupted".into()], &host_only);
+        assert_eq!(
+            (a.answer.as_str(), a.evidence.as_str()),
+            ("1 action", "Windows host: 1. x: interrupted")
+        );
+        let none = awaiting(&Ok(Plan::default()), &none_refused, &[], &picked);
+        assert_eq!(
+            (none.answer.as_str(), none.evidence.as_str()),
+            ("None", "Nothing is prepared for approval")
+        );
+        let refused = awaiting(
+            &Err("steward refuses to plan: x".into()),
+            &none_refused,
+            &[],
+            &picked,
+        );
+        assert_eq!(
+            (
+                refused.answer.as_str(),
+                refused.evidence.as_str(),
+                refused.page
+            ),
+            (
+                "Not planned",
+                "steward refuses to plan: x",
+                Some(Page::Actions)
+            )
+        );
+        // The count stays; its detail says how many of them cannot run now.
+        // The host's action cannot run now, the distro's reinstall can; a recommended one never
+        // counts.
+        let id = plan.as_ref().unwrap().actions[0].id.clone();
+        let reinstall = Plan {
+            reinstalls: vec![reinstall_in(
+                "host",
+                "rrrrrrrrrrrr",
+                Status::PreparedForApproval,
+            )],
+            environments: vec![("host".into(), 0)],
+            ..Plan::default()
+        };
+        let ready = apply::prepare(&reinstall, &updates_of(Vec::new()), "rrrrrrrrrrrr", 0)
+            .map_err(|e| e.to_string());
+        assert!(ready.is_ok());
+        let old = || Err::<Prepared, String>("old answers".into());
+        let refusing = HashMap::from([
+            (id, old()),
+            ("rrrrrrrrrrrr".to_string(), ready),
+            ("ssssssssssss".to_string(), old()),
+        ]);
+        let a = awaiting(&plan, &refusing, &[], &picked);
+        assert_eq!(
+            (a.answer.as_str(), a.evidence.as_str()),
+            (
+                "2 actions",
+                "Windows host: 1; WSL · Ubuntu: 1. 1 cannot run now; see Actions"
+            )
+        );
+        let a = awaiting(&plan, &refusing, &[], &host_only);
+        assert_eq!(a.evidence, "Windows host: 1. 1 cannot run now; see Actions");
+        let ubuntu = Selection::Env("wsl:Ubuntu".into()).pick(&envs);
+        let a = awaiting(&plan, &refusing, &[], &ubuntu);
+        assert_eq!(
+            a.evidence, "WSL · Ubuntu: 1",
+            "the host's action is not selected"
+        );
+    }
+
+    /// Open actions are named unless this window runs one; an interrupted one until its
+    /// environment is scanned again (both scanned at 1,000,000 here).
+    #[test]
+    fn doubtful_actions_are_named_until_a_scan_or_an_end_settles_them() {
+        use ActionState::*;
+        let envs = [
+            host(),
+            wsl("Ubuntu", "Running", true),
+            wsl("Debian", "Stopped", false),
+        ];
+        let picked = Selection::All.pick(&envs);
+        let history = [
+            row("x", Approved, 5, "host"),
+            row("x", Started, 6, "host"),
+            row("x", Interrupted, 2_000_000, "host"),
+            row("y", Approved, 7, "wsl:Ubuntu"),
+            row("y", Interrupted, 999_999, "wsl:Ubuntu"),
+            row("e", Approved, 8, "wsl:Ubuntu"),
+            row("e", Interrupted, 1_000_000, "wsl:Ubuntu"),
+            row("n", Approved, 9, "wsl:Debian"),
+            row("n", Interrupted, 10, "wsl:Debian"),
+            row("z", Interrupted, 2_000_000, "host"),
+            row("z", Approved, 2_000_001, "host"),
+        ];
+        let unfinished = [row("z", Approved, 2_000_001, "host")];
+        let notes = action_notes(&history, &unfinished, false, &picked);
+        assert_eq!(
+            notes,
+            [
+                "z (semver 7.6.2 → 7.6.3, Windows host): open: running in another steward, or \
+                 left by one that stopped",
+                "x (semver 7.6.2 → 7.6.3, Windows host): interrupted; its state is unknown \
+                 until the next scan",
+                "n (semver 7.6.2 → 7.6.3, WSL · Debian): interrupted; its state is unknown \
+                 until the next scan",
+            ]
+        );
+        let acting = action_notes(&history, &unfinished, true, &picked);
+        assert_eq!(acting.len(), 2, "this window's own action is not in doubt");
+        assert!(acting.iter().all(|n| !n.contains("open")));
+        let ubuntu = Selection::Env("wsl:Ubuntu".into()).pick(&envs);
+        assert!(action_notes(&history, &unfinished, false, &ubuntu).is_empty());
+    }
+
+    #[test]
+    fn each_rule_lists_the_actions_it_decides() {
+        let rules = vec![
+            policy::Rule {
+                manager: Some("npm".into()),
+                level: Some(2),
+                ..policy::Rule::default()
+            },
+            level(1),
+            policy::Rule {
+                environment: Some("host".into()),
+                manager: Some("npm".into()),
+                package: Some("semver".into()),
+                block: Some("pinned".into()),
+                ..policy::Rule::default()
+            },
+        ];
+        let policy = Policy {
+            rules: rules.clone(),
+            exists: true,
+        };
+        let plan = npm_plan(rules, Label::SafeToUpdate);
+        let id = &plan.actions[0].id;
+        let (lines, unmatched) = policy_rules(&policy, Some(&plan));
+        let shown: Vec<(&str, Vec<String>)> = lines
+            .iter()
+            .map(|l| (l.text.as_str(), l.actions.clone()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "rule 3 (environment + manager + package): environment host, manager npm, \
+                     package semver: blocked (pinned)",
+                    vec![format!("{id} host npm semver 7.6.2 → 7.6.2.1")]
+                ),
+                ("rule 1 (manager): manager npm: Level 2", Vec::new()),
+                ("rule 2 (global): global: Level 1", Vec::new()),
+            ]
+        );
+        assert_eq!(unmatched, 0);
+        // Without a matching rule the action gets the default, and is counted.
+        let elsewhere = vec![policy::Rule {
+            environment: Some("wsl:Debian".into()),
+            level: Some(2),
+            ..policy::Rule::default()
+        }];
+        let plan = npm_plan(elsewhere.clone(), Label::SafeToUpdate);
+        let policy = Policy {
+            rules: elsewhere,
+            exists: true,
+        };
+        let (lines, unmatched) = policy_rules(&policy, Some(&plan));
+        assert!(lines[0].actions.is_empty());
+        assert_eq!(unmatched, 1);
+        assert_eq!(policy_rules(&policy, None).1, 0);
+    }
+
+    /// The plan comes from the settings and policy files as they are, beside the settings file;
+    /// an invalid one refuses it, and Approve and run needs answers from the last 24 hours.
+    #[test]
+    fn load_plans_from_the_files_and_prepares_what_it_may_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("steward.db");
+        let config = dir.path().join("config.json");
+        const NOW: i64 = 1_797_000_000_000;
+        let mut store = steward_store::Store::open(&db).unwrap();
+        store
+            .save_machine(&steward_core::Machine {
+                id: "m1".into(),
+                identity_stable: true,
+                hostname: None,
+                hardware: Default::default(),
+            })
+            .unwrap();
+        let mut r = host().latest.unwrap();
+        let mut pad = comp("npm:left-pad", ComponentKind::Package, "left-pad", "1.0.0");
+        pad.ecosystem = Some("npm".into());
+        pad.package_id = Some("left-pad".into());
+        pad.scheme = Some(steward_core::version::Scheme::Semver);
+        r.components = vec![pad];
+        store.save_scan(&r).unwrap();
+        // The registry's releases, and OSV.dev listing no advisory for either version.
+        let osv = |version: &str| Evidence {
+            source: "osv".into(),
+            url: steward_online::parse::OSV_BATCH.into(),
+            subject: Subject::new("npm", "left-pad", version),
+            facts: Facts::Advisories { ids: Vec::new() },
+            ..evidence(NOW)
+        };
+        // The registry also offers 0.9.0, which a verified action replaced with 1.0.0.
+        let mut registry = evidence(NOW);
+        if let Facts::Releases(r) = &mut registry.facts {
+            r.releases.push(Release {
+                version: "0.9.0".into(),
+                published_ms: Some(NOW - 90 * 86_400_000),
+                withdrawn: None,
+            });
+        }
+        store
+            .save_evidence(&[registry, osv("1.0.0"), osv("1.3.0")])
+            .unwrap();
+        let verified = ActionEvent {
+            key: "npm:left-pad".into(),
+            package: "left-pad".into(),
+            installed: "0.9.0".into(),
+            target: "1.0.0".into(),
+            argv: [
+                r"C:\bin\left-pad.exe",
+                "install",
+                "--global",
+                "left-pad@1.0.0",
+            ]
+            .map(String::from)
+            .to_vec(),
+            ..row("fedcba987654", ActionState::Verified, NOW - 1, "host")
+        };
+        store.record_action(&verified).unwrap();
+        store
+            .record_action(&row("0123456789ab", ActionState::Approved, NOW, "host"))
+            .unwrap();
+        drop(store);
+        let (opts, periods) = (CheckOptions::default(), UpdateSettings::default());
+        // steward on the Windows host, wherever the test runs.
+        let here = Here {
+            selector: "host".into(),
+            windows: true,
+        };
+        let read = |now| {
+            load(&db, &config, &here, &opts, &periods, now)
+                .unwrap()
+                .unwrap()
+        };
+
+        // No policy file: Level 1, nothing to run.
+        let data = read(NOW);
+        let plan = data.plan.as_ref().unwrap();
+        assert_eq!(
+            plan.actions[0].status,
+            Status::Recommended,
+            "{}",
+            plan.actions[0].why
+        );
+        assert!(data.prepared.is_empty());
+        assert!(!data.policy.as_ref().unwrap().exists);
+        assert_eq!(data.history.len(), 2);
+        assert_eq!(data.unfinished.len(), 1, "approved and nothing after");
+
+        std::fs::write(
+            dir.path().join("policies.json"),
+            r#"{"rules": [{"level": 2}]}"#,
+        )
+        .unwrap();
+        let data = read(NOW);
+        let a = &data.plan.as_ref().unwrap().actions[0];
+        assert_eq!(a.status, Status::PreparedForApproval);
+        let p = data.prepared[&a.id].as_ref().unwrap();
+        assert_eq!(p.spec.target, "1.3.0");
+        // Where steward runs decides: from elsewhere the host's action is only recommended.
+        let elsewhere = Here {
+            selector: "wsl:Elsewhere".into(),
+            windows: false,
+        };
+        let there = load(&db, &config, &elsewhere, &opts, &periods, NOW)
+            .unwrap()
+            .unwrap();
+        let b = &there.plan.as_ref().unwrap().actions[0];
+        assert_eq!(b.status, Status::Recommended, "{}", b.why);
+        assert!(!there.prepared.contains_key(&b.id));
+        assert!(p.disclosure.starts_with(&format!("Action {}:", a.id)));
+        // The reinstall of what the verified action replaced is prepared too.
+        let r = &data.plan.as_ref().unwrap().reinstalls[0];
+        assert_eq!(r.status, Status::PreparedForApproval);
+        let p = data.prepared[&r.id].as_ref().unwrap();
+        assert_eq!(p.reinstall_of.as_deref(), Some("fedcba987654"));
+        // Two days later the label holds, but the answers are too old to run it on.
+        let later = read(NOW + 2 * 86_400_000);
+        let a = &later.plan.as_ref().unwrap().actions[0];
+        let why = later.prepared[&a.id].as_ref().unwrap_err();
+        assert!(
+            why.starts_with("the answers behind this action are from"),
+            "{why}"
+        );
+
+        // A rule the format does not have: no plan, and both say which file.
+        std::fs::write(
+            dir.path().join("policies.json"),
+            r#"{"rules": [{"levle": 2}]}"#,
+        )
+        .unwrap();
+        let data = read(NOW);
+        assert!(data.policy.as_ref().unwrap_err().contains("policies.json"));
+        let e = data.plan.as_ref().unwrap_err();
+        assert!(
+            e.starts_with("steward refuses to plan: invalid policy file"),
+            "{e}"
+        );
+        assert!(data.prepared.is_empty());
+        assert!(data.updates.is_ok(), "the labels still show");
+
+        std::fs::write(
+            dir.path().join("policies.json"),
+            r#"{"rules": [{"level": 2}]}"#,
+        )
+        .unwrap();
+        std::fs::write(&config, "{ not json").unwrap();
+        let e = read(NOW).plan.unwrap_err();
+        assert!(e.contains("invalid settings file"), "{e}");
     }
 }

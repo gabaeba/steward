@@ -1,9 +1,11 @@
 //! The window: top bar, sidebar and pages. Every user action goes through [`Root::handle`];
 //! what the pages show comes from `model`. Store reads and writes run on GPUI's background
-//! executor and scans, checks and steward's own update on their own threads, so the UI thread
+//! executor and scans, checks, approved actions and steward's own update on their own threads,
+//! so the UI thread
 //! never waits for IO, except for saving the small settings file and reading the install-kind
 //! marker once.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,7 +18,10 @@ use gpui::{
     Toggled, UniformListScrollHandle, Window, WindowAppearance, actions, div, prelude::*, px,
     relative, rgb, uniform_list,
 };
+use steward_app::actions::Here;
+use steward_app::apply::{self, Applied, Cancel, Prepared, Spec};
 use steward_app::check::{self, CheckOptions, CheckReport, Plan};
+use steward_app::policy;
 use steward_app::settings::{HISTORY_RANGE, OpenOn, Settings, Stopped, Theme, UpdateSettings};
 use steward_app::update::{self, Kind, Report};
 use steward_app::updates::{self, Judged, Label, NOT_JUDGED, Updates};
@@ -27,7 +32,9 @@ use steward_online::Source;
 use steward_online::http::Https;
 
 use crate::input::{Changed, TextInput};
-use crate::model::{self, Column, Data, EnvData, Page, Selection, Sort, UpdateRow};
+use crate::model::{
+    self, Busy, Column, Data, EnvData, HistoryFilter, Op, Page, Selection, Sort, UpdateRow,
+};
 
 actions!(steward, [Tab, TabPrev, FocusSearch, ClearSearch]);
 
@@ -141,6 +148,23 @@ enum Msg {
     Notifications,
     CheckForUpdates,
     InstallUpdate,
+    /// Opens the disclosure panel of an action or reinstall, by id.
+    Review(String),
+    /// Closes it.
+    CloseReview(String),
+    /// Approve and run, by id: the yes to what the panel shows.
+    Approve(String),
+    /// Cancels the running action, by id, while its command has not started.
+    CancelAction(String),
+    HistoryState(HistoryFilter),
+}
+
+/// The action that runs after Approve and run.
+struct Acting {
+    id: String,
+    spec: Spec,
+    cancel: Arc<Cancel>,
+    started: Instant,
 }
 
 /// Where Check for updates and Install are.
@@ -236,6 +260,15 @@ pub struct Root {
     last_check: Option<Vec<(String, String)>>,
     /// The update group the evidence panel shows, by accessible name.
     update_sel: Option<String>,
+    /// The action whose disclosure panel is open, by id.
+    review: Option<String>,
+    acting: Option<Acting>,
+    /// The running or last action's output, cleaned, the last `model::MAX_OUTPUT_LINES`; never
+    /// stored.
+    output: VecDeque<String>,
+    /// How the last action ended, until the next one starts.
+    action_result: Option<(String, Vec<String>)>,
+    history_filter: HistoryFilter,
     /// Only the newest store read is shown.
     generation: u64,
     status: Option<String>,
@@ -349,18 +382,15 @@ impl Root {
                     .ok();
             });
         }
-        // Closing the window while it installs would stop the update between its renames.
+        // Closing the window while it installs would stop the update between its renames, and
+        // while an action runs would leave it open in the history.
         let root = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             root.update(cx, |this, cx| {
-                if !this.updating() {
+                let Some(why) = model::close_refused(&this.busy(), this.action_started()) else {
                     return true;
-                }
-                this.status = Some(
-                    "Wait for the update to finish: closing steward now could leave it half \
-                     replaced."
-                        .into(),
-                );
+                };
+                this.status = Some(why);
                 cx.notify();
                 false
             })
@@ -403,6 +433,11 @@ impl Root {
             check: CheckState::Idle,
             last_check: None,
             update_sel: None,
+            review: None,
+            acting: None,
+            output: VecDeque::new(),
+            action_result: None,
+            history_filter: HistoryFilter::All,
             generation: 0,
             status: None,
             error: None,
@@ -514,12 +549,12 @@ impl Root {
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         let generation = self.generation;
-        let db = self.db.clone();
+        let (db, config) = (self.db.clone(), self.config.clone());
         let opts = CheckOptions::from_settings(&self.settings, false);
         let periods = self.settings.updates;
-        let task = cx
-            .background_executor()
-            .spawn(async move { model::load(&db, &opts, &periods, now_ms()) });
+        let task = cx.background_executor().spawn(async move {
+            model::load(&db, &config, &Here::current(), &opts, &periods, now_ms())
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -562,7 +597,12 @@ impl Root {
 
     fn handle(&mut self, msg: Msg, window: &mut Window, cx: &mut Context<Self>) {
         match msg {
-            Msg::Page(p) => self.page = p,
+            Msg::Page(p) => {
+                self.page = p;
+                if model::reload_on_entry(p, &self.busy()) {
+                    self.reload(window, cx);
+                }
+            }
             Msg::Select(s) => {
                 self.settings.last_environment = match &s {
                     Selection::All => None,
@@ -649,6 +689,20 @@ impl Root {
             }
             Msg::CheckForUpdates => self.check_for_updates(window, cx),
             Msg::InstallUpdate => self.install_update(window, cx),
+            Msg::Review(id) => self.review = Some(id),
+            Msg::CloseReview(id) => {
+                if self.review.as_ref() == Some(&id) {
+                    self.review = None;
+                }
+            }
+            Msg::Approve(id) => self.approve(id, window, cx),
+            Msg::CancelAction(id) => {
+                if let Some(a) = self.acting.as_ref().filter(|a| a.id == id) {
+                    let started = a.cancel.request();
+                    self.status = Some(model::cancel_text(started, a.spec.timeout_secs));
+                }
+            }
+            Msg::HistoryState(f) => self.history_filter = f,
         }
         cx.notify();
     }
@@ -659,6 +713,23 @@ impl Root {
 
     fn updating(&self) -> bool {
         matches!(self.self_update, SelfUpdate::Installing { .. })
+    }
+
+    /// What runs or is open, for `model::refused`.
+    fn busy(&self) -> Busy {
+        Busy {
+            scanning: self.scanning.is_some(),
+            check_open: !self.check_idle(),
+            deleting: self.busy,
+            updating: self.updating(),
+            acting: self.acting.is_some(),
+        }
+    }
+
+    /// When the running action's command started, and its timeout.
+    fn action_started(&self) -> Option<(i64, u64)> {
+        let a = self.acting.as_ref()?;
+        Some((a.cancel.started()?, a.spec.timeout_secs))
     }
 
     /// Check for updates: asks steward's feed on its own thread. Pressing it is the request to
@@ -707,9 +778,7 @@ impl Root {
         let Some((feed, kind)) = report.installable() else {
             return;
         };
-        if let Some(why) =
-            model::install_refused(self.scanning.is_some(), !self.check_idle(), self.busy)
-        {
+        if let Some(why) = model::refused(Op::Install, &self.busy()) {
             self.status = Some(why.into());
             return;
         }
@@ -770,7 +839,11 @@ impl Root {
     /// Check online: works out the environments (decided before M7, ADR-023) and the list of what a check
     /// sends, off the UI thread, and shows it. Nothing is sent.
     fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.check_idle() || self.scanning.is_some() || self.busy || self.updating() {
+        if !self.check_idle() {
+            return;
+        }
+        if let Some(why) = model::refused(Op::Check, &self.busy()) {
+            self.status = Some(why.into());
             return;
         }
         self.page = Page::Updates;
@@ -855,6 +928,10 @@ impl Root {
     /// attention, and at most one system notification.
     fn send_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Only a listed check with something to send starts one; any other state stays as it is.
+        if let Some(why) = model::refused(Op::Check, &self.busy()) {
+            self.status = Some(why.into());
+            return;
+        }
         let CheckState::Listed(listed) = &mut self.check else {
             return;
         };
@@ -937,7 +1014,8 @@ impl Root {
     }
 
     fn start_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning.is_some() || self.busy || !self.check_idle() || self.updating() {
+        if let Some(why) = model::refused(Op::Scan, &self.busy()) {
+            self.status = Some(why.into());
             return;
         }
         let mut opts = ScanOptions::from_settings(&self.settings);
@@ -980,6 +1058,74 @@ impl Root {
         })
         .detach();
         self.redraw_while(window, cx, |this| this.scanning.is_some());
+    }
+
+    /// Approve and run: the yes to the action whose disclosure the panel shows. It runs on its
+    /// own `steward-action` thread through `apply::approved`, as `steward apply` runs it after a
+    /// yes, and its output lines come back through a channel. Refused while anything else runs
+    /// or is open, and for an action `prepare` did not accept.
+    fn approve(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        let prepared = self.data.as_ref().and_then(|d| d.prepared.get(&id));
+        // Only the action whose disclosure is open can be approved.
+        let open = self.review.as_deref() == Some(id.as_str());
+        if let Some(why) = model::approve_refused(prepared, open, &self.busy()) {
+            self.status = Some(why);
+            return;
+        }
+        let Some(Ok(prepared)) = prepared.cloned() else {
+            return;
+        };
+        let cancel = Arc::new(Cancel::default());
+        self.acting = Some(Acting {
+            id: id.clone(),
+            spec: prepared.spec.clone(),
+            cancel: cancel.clone(),
+            started: Instant::now(),
+        });
+        self.output.clear();
+        self.action_result = None;
+        self.status = None;
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        cx.spawn_in(window, async move |this, cx| {
+            while let Some(line) = rx.recv().await {
+                let shown = this.update(cx, |this, cx| {
+                    model::push_line(&mut this.output, line);
+                    cx.notify();
+                });
+                if shown.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let work = ActionWork {
+            db: self.db.clone(),
+            config: self.config.clone(),
+            // The environments the window plans for, as `model::load` judges them.
+            selectors: model::checkable(self.envs(), &Selection::All).selectors,
+            retention: self.settings.history.scans_per_environment,
+            cancel,
+        };
+        let spec = prepared.spec.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = run_action(work, prepared, tx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.acting = None;
+                // Until the store is read again, the action is neither offered nor open.
+                if let Some(d) = this.data.as_mut() {
+                    d.finished(&id);
+                }
+                if this.review.as_deref() == Some(id.as_str()) {
+                    this.review = None;
+                }
+                this.action_result = Some((id, model::applied_lines(&spec, &result)));
+                this.reload(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        self.redraw_while(window, cx, |this| this.acting.is_some());
     }
 
     fn set_expected(
@@ -1067,19 +1213,8 @@ impl Root {
     }
 
     fn delete(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning.is_some() {
-            self.status = Some("Wait for the scan to finish before deleting data.".into());
-            return;
-        }
-        if !self.check_idle() {
-            self.status = Some(
-                "Wait for the online check to finish, or close its list, before deleting data."
-                    .into(),
-            );
-            return;
-        }
-        if self.updating() {
-            self.status = Some("Wait for the update to finish before deleting data.".into());
+        if let Some(why) = model::refused(Op::Delete, &self.busy()) {
+            self.status = Some(why.into());
             return;
         }
         let default = steward_app::default_db().ok().as_deref() == Some(self.db.as_path());
@@ -1111,13 +1246,15 @@ impl Root {
                 return;
             }
             let ok = this
-                .update(cx, |this, _| {
-                    let free = this.scanning.is_none()
-                        && !this.busy
-                        && this.check_idle()
-                        && !this.updating();
-                    this.busy = free;
-                    free
+                .update(cx, |this, cx| {
+                    // Something may have started while the prompt was open.
+                    let why = model::refused(Op::Delete, &this.busy());
+                    this.busy = why.is_none();
+                    if let Some(why) = why {
+                        this.status = Some(why.into());
+                        cx.notify();
+                    }
+                    this.busy
                 })
                 .unwrap_or(false);
             if !ok {
@@ -1293,7 +1430,7 @@ impl Root {
             Some(ms) => format!("last answer {}", model::ago(now_ms(), ms)),
             None => "never run".into(),
         };
-        let blocked = !self.check_idle() || self.updating();
+        let blocked = model::refused(Op::Scan, &self.busy()).filter(|_| self.scanning.is_none());
         div()
             .flex()
             .items_center()
@@ -1374,11 +1511,7 @@ impl Root {
                     .when(self.scanning.is_some(), |d| {
                         d.opacity(0.7).aria_description("A scan is running")
                     })
-                    .when(blocked && self.scanning.is_none(), |d| {
-                        d.opacity(0.5).aria_description(
-                            "Unavailable while an online check is open or an update installs",
-                        )
-                    })
+                    .when_some(blocked, |d, why| d.opacity(0.5).aria_description(why))
                     .child(scan_label),
             )
     }
@@ -1447,6 +1580,21 @@ impl Root {
                         .sum(),
                     None => return String::new(),
                 },
+                Page::Actions => match self.data.as_ref().map(|d| &d.plan) {
+                    Some(Ok(plan)) => {
+                        let selectors: Vec<String> =
+                            picked.iter().map(|e| e.env.selector()).collect();
+                        model::action_groups(plan, &selectors)
+                            .iter()
+                            .map(|(_, rows)| rows.len())
+                            .sum()
+                    }
+                    _ => return String::new(),
+                },
+                Page::Policies => match self.data.as_ref().map(|d| &d.policy) {
+                    Some(Ok(p)) => p.rules.len(),
+                    _ => return String::new(),
+                },
             };
             n.to_string()
         };
@@ -1454,8 +1602,6 @@ impl Root {
             ("Development environments", "Phase 4"),
             ("Configuration management", "Phase 4"),
             ("Performance history", "Phase 4"),
-            ("Maintenance policies", "Phase 3"),
-            ("Activity and audit history", "Phase 3"),
         ];
 
         div()
@@ -1552,6 +1698,8 @@ impl Root {
             Page::Inventory => self.inventory(cx),
             Page::Changes => self.changes(cx),
             Page::Updates => self.updates_page(cx),
+            Page::Actions => self.actions_page(cx),
+            Page::Policies => self.policies_page(cx),
             Page::Health | Page::Settings => self.health(cx),
         }
     }
@@ -1587,7 +1735,12 @@ impl Root {
     fn overview(&self, cx: &Context<Self>) -> AnyElement {
         let p = *cx.global::<Palette>();
         let picked = self.selection.pick(self.envs());
-        let answers = model::overview(&picked, self.updates());
+        let mut answers = model::overview(&picked, self.updates());
+        if let Some(d) = &self.data {
+            let notes =
+                model::action_notes(&d.history, &d.unfinished, self.acting.is_some(), &picked);
+            answers.push(model::awaiting(&d.plan, &d.prepared, &notes, &picked));
+        }
         let attention = model::attention(&picked);
         let mut cards = div().flex().flex_wrap().gap_3();
         for (i, a) in answers.into_iter().enumerate() {
@@ -2093,9 +2246,7 @@ impl Root {
             }
             state => {
                 let free = matches!(state, CheckState::Idle)
-                    && self.scanning.is_none()
-                    && !self.busy
-                    && !self.updating()
+                    && model::refused(Op::Check, &self.busy()).is_none()
                     && !c.selectors.is_empty();
                 div().child(
                     self.control("check", Role::Button, "Check online", Msg::Check, cx)
@@ -2107,8 +2258,8 @@ impl Root {
                         .when(free, |d| d.hover(|s| s.opacity(0.9)))
                         .when(!free, |d| {
                             d.opacity(0.5).aria_description(
-                                "Unavailable while a scan, a deletion, an update or another check \
-                                 is open, or with nothing to check",
+                                "Unavailable while a scan, a deletion, an update, an action or \
+                                 another check is open, or with nothing to check",
                             )
                         })
                         .child("Check online"),
@@ -2532,12 +2683,403 @@ impl Root {
                     s.url
                 ))
             }))
+            .child(div().pt_2().text_color(p.muted).child(
+                "Actions lists the update steward can run for you after your yes, or the command \
+                 to run yourself; Policies says what decides which.",
+            ))
+    }
+
+    /// The plan's actions in the selection, as `steward plan` lists them, each with Review; the
+    /// running or last action; the action history.
+    fn actions_page(&self, cx: &Context<Self>) -> AnyElement {
+        let p = *cx.global::<Palette>();
+        let picked = self.selection.pick(self.envs());
+        let selectors: Vec<String> = picked.iter().map(|e| e.env.selector()).collect();
+        let mut page = div().flex().flex_col().gap_4().children(self.run_panel(cx));
+        let Some(d) = &self.data else {
+            return page.into_any_element();
+        };
+        let notes = model::action_notes(&d.history, &d.unfinished, self.acting.is_some(), &picked);
+        if !notes.is_empty() {
+            page = page.child(
+                card(p)
+                    .gap_1()
+                    .border_color(p.warn)
+                    .child(heading2("action-notes", "In doubt"))
+                    .children(notes.into_iter().map(|n| div().child(n))),
+            );
+        }
+        page = match &d.plan {
+            Err(e) => page.child(card(p).border_color(p.danger).child(e.clone())),
+            Ok(plan) => {
+                let groups = model::action_groups(plan, &selectors);
+                let counts = model::plan_counts(plan, &self.selection);
+                let empty = if plan.actions.is_empty()
+                    && plan.reinstalls.is_empty()
+                    && counts.is_empty()
+                {
+                    "Nothing to plan: no update has a label yet. Scan, then press Check online on \
+                     Updates."
+                } else {
+                    "No action in this selection."
+                };
+                let mut list = div().flex().flex_col().gap_2();
+                for (i, (heading, rows)) in groups.iter().enumerate() {
+                    list = list.child(
+                        heading2(("action-group", i), format!("{heading} ({})", rows.len())).pt_2(),
+                    );
+                    for row in rows {
+                        list = list.child(self.action_row(row, plan, d, cx));
+                    }
+                }
+                let note = match &d.policy {
+                    Ok(policy) => policy::note(&policy::path(&self.config), policy.exists),
+                    Err(e) => e.clone(),
+                };
+                page.child(
+                    list.when(groups.is_empty(), |l| {
+                        l.child(div().text_color(p.muted).child(empty))
+                    })
+                    .children(
+                        counts
+                            .into_iter()
+                            .map(|c| div().text_color(p.muted).child(c)),
+                    )
+                    .child(div().pt_1().text_xs().text_color(p.muted).child(format!(
+                        "{note}. steward runs an action only after you press Approve and run \
+                         under its disclosure; it runs npm, pipx and uv with your user rights, \
+                         one at a time, and records every step in the action history."
+                    ))),
+                )
+            }
+        };
+        page.child(self.history_section(&selectors, d, cx))
+            .into_any_element()
+    }
+
+    /// One action or reinstall, with Review and, once opened, its full disclosure and, when it
+    /// is prepared for approval, Approve and run.
+    fn action_row(
+        &self,
+        row: &model::ActionRow,
+        plan: &steward_app::actions::Plan,
+        d: &Data,
+        cx: &Context<Self>,
+    ) -> Div {
+        let p = *cx.global::<Palette>();
+        let id = row.id.clone();
+        let open = self.review.as_ref() == Some(&id);
+        let prepared = row.prepared.then(|| d.prepared.get(&id)).flatten();
+        let mut item = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .p_2()
+            .border_1()
+            .border_color(if open { p.accent } else { p.line })
+            .rounded_md()
             .child(
                 div()
-                    .pt_2()
-                    .text_color(p.muted)
-                    .child("Installing updates arrives in Phase 3."),
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(div().font_family(MONO).text_xs().child(id.clone()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(row.heading.clone()),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(row.label.clone()))
+                    .child(if open {
+                        self.button(
+                            ElementId::Name(format!("close-{id}").into()),
+                            format!("Close action {id}"),
+                            "Close",
+                            Msg::CloseReview(id.clone()),
+                            cx,
+                        )
+                    } else {
+                        self.button(
+                            ElementId::Name(format!("review-{id}").into()),
+                            format!("Review action {id}"),
+                            "Review",
+                            Msg::Review(id.clone()),
+                            cx,
+                        )
+                    }),
             )
+            .child(div().font_family(MONO).text_xs().child(row.line.clone()))
+            .when_some(row.policy.clone(), |d, policy| {
+                d.child(div().text_xs().text_color(p.muted).child(policy))
+            })
+            .when_some(prepared.and_then(|r| r.as_ref().err()), |d, why| {
+                d.child(div().text_xs().text_color(p.danger).child(why.clone()))
+            });
+        if !open {
+            return item;
+        }
+        let text = model::disclosure(plan, &id).unwrap_or_default();
+        item = item.child(
+            div()
+                .id(ElementId::Name(format!("disclosure-{id}").into()))
+                .max_h(px(320.))
+                .overflow_y_scroll()
+                .p_2()
+                .rounded_md()
+                .bg(p.bg)
+                .font_family(MONO)
+                .text_xs()
+                .child(text),
+        );
+        if !row.prepared {
+            return item;
+        }
+        let refused = model::approve_refused(prepared, open, &self.busy());
+        item.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    self.control(
+                        ElementId::Name(format!("approve-{id}").into()),
+                        Role::Button,
+                        format!("Approve and run action {id}"),
+                        Msg::Approve(id.clone()),
+                        cx,
+                    )
+                    .px_4()
+                    .py_1()
+                    .bg(p.accent)
+                    .text_color(p.on_accent)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(refused.is_none(), |d| d.hover(|s| s.opacity(0.9)))
+                    .when_some(refused.clone(), |d, why| d.opacity(0.5).aria_description(why))
+                    .child("Approve and run"),
+                )
+                .child(div().flex_1().min_w(px(240.)).text_xs().text_color(p.muted).child(
+                    refused.unwrap_or_else(|| {
+                        "Pressing it is your yes to exactly this command. steward makes the plan \
+                         again first and runs nothing if it changed."
+                            .into()
+                    }),
+                )),
+        )
+    }
+
+    /// The running action with its elapsed seconds, Cancel until its command starts and its
+    /// live output; afterwards how it ended. Both stay until the next action starts.
+    fn run_panel(&self, cx: &Context<Self>) -> Option<Div> {
+        let p = *cx.global::<Palette>();
+        let (id, status) = match (&self.acting, &self.action_result) {
+            (Some(a), _) => {
+                let mut status = div().flex().flex_wrap().items_center().gap_2().child(
+                    div()
+                        .text_color(p.muted)
+                        .child(format!("Running… {} s", a.started.elapsed().as_secs())),
+                );
+                status = match a.cancel.started() {
+                    None => status.child(self.button(
+                        ElementId::Name(format!("cancel-{}", a.id).into()),
+                        format!("Cancel action {}", a.id),
+                        "Cancel",
+                        Msg::CancelAction(a.id.clone()),
+                        cx,
+                    )),
+                    Some(ms) => status.child(
+                        div()
+                            .text_color(p.muted)
+                            .child(model::cancel_text(Some(ms), a.spec.timeout_secs)),
+                    ),
+                };
+                (a.id.clone(), status)
+            }
+            (None, Some((id, lines))) => (
+                id.clone(),
+                div()
+                    .flex()
+                    .flex_col()
+                    .children(lines.iter().map(|l| div().child(l.clone()))),
+            ),
+            (None, None) => return None,
+        };
+        let text = SharedString::from(format!("Action {id}"));
+        let output: Vec<String> = self.output.iter().cloned().collect();
+        Some(
+            card(p)
+                .gap_2()
+                .border_color(p.accent)
+                .child(heading2("action-run", text))
+                .child(status)
+                .child(
+                    div()
+                        .id("action-output")
+                        .max_h(px(240.))
+                        .overflow_y_scroll()
+                        .p_2()
+                        .rounded_md()
+                        .bg(p.bg)
+                        .font_family(MONO)
+                        .text_xs()
+                        .child(if output.is_empty() {
+                            "No output.".to_string()
+                        } else {
+                            output.join("\n")
+                        }),
+                )
+                .child(div().text_xs().text_color(p.muted).child(format!(
+                    "The last {} lines of the command's output, cleaned; steward does not store \
+                     them.",
+                    model::MAX_OUTPUT_LINES
+                ))),
+        )
+    }
+
+    /// The action history of the selection, one line per run, with a filter by newest state.
+    fn history_section(&self, selectors: &[String], d: &Data, cx: &Context<Self>) -> Div {
+        let p = *cx.global::<Palette>();
+        let lines = model::history_lines(&d.history, selectors, self.history_filter);
+        let filters = HistoryFilter::ALL.iter().fold(
+            div()
+                .flex()
+                .flex_wrap()
+                .border_1()
+                .border_color(p.line)
+                .rounded_lg()
+                .overflow_hidden(),
+            |g, f| {
+                g.child(self.radio(
+                    ElementId::Name(format!("history-{}", f.name()).into()),
+                    format!("History state {}", f.name()),
+                    f.name(),
+                    self.history_filter == *f,
+                    Msg::HistoryState(*f),
+                    cx,
+                ))
+            },
+        );
+        card(p)
+            .gap_2()
+            .child(heading2("action-history", "Action history"))
+            .child(filters)
+            .when(lines.is_empty(), |c| {
+                c.child(div().text_color(p.muted).child("No action recorded here."))
+            })
+            .children(lines.into_iter().map(|l| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .py_1()
+                    .border_t_1()
+                    .border_color(p.line)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(div().font_family(MONO).text_xs().child(l.action_id.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(l.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(p.muted)
+                                    .child(self.env_label(&l.environment)),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(p.muted).child(l.text()))
+            }))
+            .child(div().text_xs().text_color(p.muted).child(
+                "Newest first; one line per run of an action. The history is append-only: \
+                 steward never changes or removes a row.",
+            ))
+    }
+
+    /// `policies.json` as steward reads it: the rules in precedence order and the actions each
+    /// decides. Read-only.
+    fn policies_page(&self, cx: &Context<Self>) -> AnyElement {
+        let p = *cx.global::<Palette>();
+        let Some(d) = &self.data else {
+            return div().into_any_element();
+        };
+        let path = policy::path(&self.config);
+        let mut page = div().flex().flex_col().gap_4();
+        let policy = match &d.policy {
+            Ok(policy) => policy,
+            Err(e) => {
+                return page
+                    .child(
+                        card(p)
+                            .border_color(p.danger)
+                            .gap_2()
+                            .child(e.clone())
+                            .child(div().text_color(p.muted).child(
+                                "steward plans and runs nothing while the policy file is invalid; \
+                             scans, checks and labels keep working.",
+                            )),
+                    )
+                    .into_any_element();
+            }
+        };
+        let (rules, unmatched) = model::policy_rules(policy, d.plan.as_ref().ok());
+        page = page.child(
+            card(p)
+                .gap_1()
+                .child(policy::note(&path, policy.exists))
+                .child(div().text_color(p.muted).child(format!(
+                    "Default level: Level {}. Nothing in this window writes the file; edit it, \
+                     then open this page again.",
+                    policy::DEFAULT_LEVEL
+                ))),
+        );
+        let mut list = card(p)
+            .gap_1()
+            .child(heading2("policy-rules", "Rules, the most specific first"));
+        if rules.is_empty() {
+            list = list.child(div().text_color(p.muted).child("No rules."));
+        }
+        for r in rules {
+            list = list
+                .child(
+                    div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(r.text),
+                )
+                .when(r.actions.is_empty(), |l| {
+                    l.child(
+                        div()
+                            .pl_3()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child("Decides no action of the plan."),
+                    )
+                })
+                .children(
+                    r.actions
+                        .into_iter()
+                        .map(|a| div().pl_3().text_xs().font_family(MONO).child(a)),
+                );
+        }
+        list = list.child(div().pt_2().text_color(p.muted).child(policy::PRECEDENCE));
+        list = match &d.plan {
+            Ok(_) => list.child(div().text_color(p.muted).child(format!(
+                "{} no rule matches, so they get Level {}.",
+                model::plural(unmatched, "action of the plan", "actions of the plan"),
+                policy::DEFAULT_LEVEL
+            ))),
+            Err(e) => list.child(div().text_color(p.danger).child(e.clone())),
+        };
+        page.child(list).into_any_element()
     }
 
     fn health(&self, cx: &Context<Self>) -> AnyElement {
@@ -2989,8 +3531,7 @@ impl Root {
                         .child(text),
                 );
             } else if let Some((name, effect)) = r.install {
-                let refused =
-                    model::install_refused(self.scanning.is_some(), !self.check_idle(), self.busy);
+                let refused = model::refused(Op::Install, &self.busy());
                 steward_updates = steward_updates.child(row(
                     &name,
                     effect,
@@ -3134,6 +3675,50 @@ async fn run_check(
         .context("starting the check thread")?;
     rx.await
         .unwrap_or_else(|_| Err(anyhow!("the check stopped without a result")))
+}
+
+/// What the action thread needs besides the prepared action.
+struct ActionWork {
+    db: PathBuf,
+    config: PathBuf,
+    selectors: Vec<String>,
+    retention: usize,
+    cancel: Arc<Cancel>,
+}
+
+/// Runs an approved action on its own `steward-action` thread with its own multi-thread tokio
+/// runtime and store, through `apply::approved` as `steward apply` does: the plan made again from
+/// the files as they are now, the command, the scan after it. Each cleaned output line goes to
+/// `lines`. `Err`: nothing was run.
+async fn run_action(
+    w: ActionWork,
+    prepared: Prepared,
+    lines: tokio::sync::mpsc::UnboundedSender<String>,
+) -> Result<Applied, String> {
+    let result = on_thread("steward-action", move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let mut store = steward_app::open_existing(&w.db)?;
+        let echo: apply::Echo = Arc::new(move |line| {
+            // The window may be gone; the command runs on regardless.
+            let _ = lines.send(line.to_string());
+        });
+        let (config, selectors, here) = (&w.config, &w.selectors, Here::current());
+        rt.block_on(apply::approved(
+            &mut store,
+            &w.db,
+            &prepared,
+            model::APPROVED_HERE,
+            &here,
+            &w.cancel,
+            Some(echo),
+            w.retention,
+            |store, now| model::planned(store, config, selectors, &here, now),
+        ))
+    })
+    .await;
+    result.map_err(|e| format!("{e:#}"))
 }
 
 /// Runs `work` on a new thread named `name` and returns its result, so a request that waits

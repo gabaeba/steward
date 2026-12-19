@@ -332,11 +332,27 @@ listed.
 Discovery stays read-only: the runner that changes things lives in steward-app and implements
 discovery's `Exec`, so every path is tested with fakes. `apply::choose` finds the id among the
 plan's actions and reinstalls and accepts only one prepared for approval; `answers_fresh`
-refuses an action whose judged item's `answered_ms` is missing or older than 24 hours. The CLI
-shows the disclosure, asks (or takes `--yes`), makes the plan again and requires the same
-`Spec` from `apply::resolve` (`apply::unchanged`), then `apply::run` picks the runners and
-calls `apply::execute`, the core, generic over a listing `Exec` and an `ActionRunner` (an
-`Exec` that can also say whether it would refuse a command), with a clock and a `Cancel`. `Spec` is what both kinds of action share (environment, key, manager, program,
+refuses an action whose judged item's `answered_ms` is missing or older than 24 hours.
+`apply::prepare` is `resolve` plus the disclosure (`actions::action_text` or
+`actions::reinstall_text`, what `steward plan <id>` prints) and, for a reinstall, the action it
+goes back from. Both front ends show that disclosure and get the yes their own way (the
+terminal's answer or `--yes`; the window's Approve and run), then call `apply::approved`, which
+does everything after the yes: it makes the plan again with the caller's `planned` closure (the
+settings and policies as they are at that moment), requires the same `Spec` from
+`apply::resolve` (`apply::unchanged`), records the yes as `apply::approval_text` (how it was
+given, plus "; reinstall of action <id>"), runs `apply::run`, scans the environment when the
+command started, and looks for the reinstall a verified action offers. It returns `Applied`
+(outcome, scan, and the reinstall or the error that kept the plan from being made again to look
+for it). An `Err` before the command's start ran nothing (a changed plan, invalid settings or
+policies, a busy lock, the wait for an interrupted command; recovery may already have marked older
+runs interrupted); one after it (a row that could not be recorded) says that the command may have
+run and that the history keeps it open until the next action's recovery
+(`apply::after_run_error`). Each output line goes to
+an `apply::Echo` (`Arc<dyn Fn(&str) + Send + Sync>`): the CLI prints it to stderr, the window
+sends it through a channel. `apply::run` picks the runners and calls `apply::execute`, the core,
+generic over a listing `Exec` and an `ActionRunner` (an `Exec` that can also say whether it
+would refuse a command), with a clock and a `Cancel` (`Cancel::started` reads when the command
+started; `apply::ends_by_ms` is when its timeout and steward's backstop end it at the latest). `Spec` is what both kinds of action share (environment, key, manager, program,
 package, installed, target, argv, unix, own-dir-first, timeout). Steps, each recorded with the
 action's full identity:
 
@@ -350,8 +366,8 @@ action's full identity:
 3. Crash wait: while an action whose newest row is `interrupted` has its `started` time plus
    its manager's timeout plus 90 s in the future, nothing else starts and nothing is recorded.
    It reads the history of the database in use only: another `--db` does not wait.
-4. `approved`, with "approved on the terminal" or "approved with --yes" (a reinstall adds the
-   original action's id).
+4. `approved`, with "approved on the terminal", "approved with --yes" or "approved in the window"
+   (a reinstall adds the original action's id).
 5. Preconditions, each failure `refused` without running anything: for a distro reached
    through `wsl.exe`, the host's `wsl.exe --list --verbose` lists it as `Running`; for a
    command under `timeout` (a distro, Linux), `[ -x /usr/bin/timeout ]` succeeds; for a unix
@@ -372,7 +388,7 @@ action's full identity:
    nothing is saved and the reason is shown. A failing scan is reported, not recorded.
 
 Runners (`ActionExec`), all with stdin null, both pipes read line by line (each line cleaned,
-echoed by the CLI to stderr, the first 1 MiB of each pipe kept), and the manager's timeout:
+sent to the `Echo`, the first 1 MiB of each pipe kept), and the manager's timeout:
 
 | Where | Command | Stopped by |
 |---|---|---|
@@ -384,7 +400,7 @@ echoed by the CLI to stderr, the first 1 MiB of each pipe kept), and the manager
 command installs from the registry), plus `UV_PYTHON_DOWNLOADS=never`; a test pins that
 derivation. The child runs off steward's console (`CREATE_NO_WINDOW`, or its own process
 group), so Ctrl+C reaches only steward: the CLI listens for it, cancels before the start, and
-afterwards says when the timeout ends the command.
+afterwards says when the timeout ends the command. The window's Cancel does the same.
 
 ## Settings (`steward_app::settings`)
 
@@ -432,9 +448,12 @@ sorting and kind counts, the change groups, the environment cards, the
 mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`, the
 environments a check covers (`checkable`), the update groups by label
 (`label_groups`, with low confidence marked), the attention summary and the
-notification decision, which links may open (`openable`), and the settings fields
-(`with_exclude`, `with_wait`, which validate with `Settings::validate`), and the Updates
-card (`running_copy`, `update_result`, `install_refused`).
+notification decision, which links may open (`openable`), the settings fields
+(`with_exclude`, `with_wait`, which validate with `Settings::validate`), the Updates
+card (`running_copy`, `update_result`), what may start while something else runs
+(`refused`, `close_refused`, `approve_refused`, `cancel_text`), and the actions, policies and
+history (`planned`, `action_groups`, `plan_counts`, `disclosure`, `awaiting`, `action_notes`,
+`history_lines`, `policy_rules`, `push_line`, `applied_lines`).
 
 Threads and data flow:
 
@@ -444,7 +463,7 @@ Threads and data flow:
 - Store reads (`model::load`: every environment, its two latest scans, the
   diff, the expected marks, and `updates::updates` for every environment whose
   latest scan the store can answer for, with the `check.*` and `updates.*`
-  settings), mark/unmark, building a check's plan, export and data deletion run
+  settings, then the policies, the plan and the action history), mark/unmark, building a check's plan, export and data deletion run
   on GPUI's background executor. Results come back to the view through
   `cx.spawn_in`, which updates the view on the UI thread.
 - A scan runs `steward_app::scan` on a new `steward-scan` thread with its
@@ -452,9 +471,9 @@ Threads and data flow:
   through a oneshot channel. Scan now is disabled while it runs and shows
   the elapsed seconds.
 - The window reads the store when it opens and after each scan, mark,
-  unmark, deletion and check, and after a change to the `check.*` or
-  `updates.*` settings, which the labels depend on. Only the newest read is
-  shown. Nothing polls.
+  unmark, deletion, check and action, after a change to the `check.*` or
+  `updates.*` settings, which the labels depend on, and on entering Actions or
+  Policies. Only the newest read is shown. Nothing polls.
 - Check online works out the environments (the selected one, or every one with a
   usable scan, naming those left out), builds `check::plan` on the background
   executor with `CheckOptions::from_settings` and shows `check::disclosure_text`
@@ -475,9 +494,9 @@ Threads and data flow:
   `.deb` notice, or why this copy cannot update itself, or the error). Install steward X runs
   `update::install` on another `steward-update` thread, with a status text and the elapsed
   seconds; when the setup started or the files were replaced and the new window started,
-  the window quits (`cx.quit`). Install is refused while a scan, a check or a deletion runs
-  or is open (`model::install_refused`), and Scan, Check online and Delete are refused while
-  an update installs. After an online check whose `CheckReport::steward` is newer, the
+  the window quits (`cx.quit`). Install is refused while a scan, a check, a deletion or an
+  action runs or is open, and Scan, Check online and Delete are refused while an update
+  installs (`model::refused`). After an online check whose `CheckReport::steward` is newer, the
   status line names it and points to Settings, Updates (`model::check_summary`).
 - While the settings file is invalid, Check online builds no plan and sends
   nothing, as `steward check` refuses: defaults would drop `check.exclude` and
@@ -496,6 +515,33 @@ Threads and data flow:
   and `steward_app::delete_notification_registration` removes that key for both
   front ends when they delete the default database and its `DisplayName` is `steward`. macOS shows no notification
   without an app bundle.
+- Actions: `model::load` also reads `policies.json` beside the settings file
+  (`policy::path`), the action history and the open actions (`Store::unfinished_actions`), and
+  makes the plan with `model::planned`: the settings and policy files as they are at that
+  moment, the environments `checkable` gives, `actions::plan` with `Here::current()`; invalid
+  settings or policies make it "steward refuses to plan" with the file's error. For every action
+  and reinstall prepared for approval it keeps `apply::prepare`'s result by id, so Approve and
+  run is enabled only under the disclosure that is open, when that is `Ok` and
+  `model::refused(Op::Action, ...)` is `None` (`model::approve_refused`); its reason shows
+  otherwise. Entering Actions or Policies reads everything again, except while a deletion runs
+  (`model::reload_on_entry`). `model::load` and `model::planned` take where steward runs
+  (`Here`) from the view. Review opens one
+  row's disclosure, and only a row prepared for approval has Approve and run under it, which
+  carries the action's id. Pressing it starts a `steward-action` thread with its own
+  multi-thread tokio runtime and store, which calls `apply::approved` with "approved in the
+  window" and `model::planned` as the plan after the yes; the `Echo` sends each cleaned line
+  through a `tokio::sync::mpsc::unbounded_channel` to a task on the UI side, which keeps the last
+  200 (`model::push_line`) and redraws. The page shows the elapsed seconds, Cancel until
+  `Cancel::started` is set, and afterwards when the timeout ends the command
+  (`model::cancel_text`). When it ends, `model::applied_lines` makes the result panel (verified
+  with the listing and the version, or the state and its detail; the scan's changes, its error or
+  why nothing was scanned; the reinstall's id, or why none is offered; or "Not completed" with
+  the error, which says itself whether the command started), drops the action from what Approve
+  and run offers and from the open actions, closes its disclosure, and reads the store again. The output and the result stay until the next action starts.
+  While an action runs the window refuses Scan, Check online, Delete, Install steward X, a second
+  action and closing (`model::close_refused`, which names when the timeout ends the command
+  once it started); Approve and run is refused while a scan, a check, a deletion or an update
+  runs or is open.
 - Before a scan, when `wsl.stopped` is `ask` and `wsl.scan` is `selected`,
   each selected distro the store last saw as Stopped gets a native prompt
   ("Start <distro> to scan it?"). Declined distros are left out of the scan;
@@ -503,8 +549,13 @@ Threads and data flow:
 
 Views: Overview, Environments, Inventory (a virtualized `uniform_list`, so
 only the visible rows are built), Changes, Updates (the labelled update groups and
-an evidence panel drawn from `updates::explanation`), Health and Settings, plus an
-empty state when there is no database. The environment selector in the
+an evidence panel drawn from `updates::explanation`), Actions (the plan grouped as `steward
+plan` lists it, each row with its policy decision and Review, the running or last action, the
+doubtful actions and the action history as runs with a state filter), Policies (read-only: the
+file, its error, the rules in precedence order with the actions each decides, the precedence and
+the default level), Health and Settings, plus an empty state when there is no database. The
+Overview's "Actions awaiting approval?" counts what is prepared for approval per environment
+(`model::awaiting`) and names open and interrupted actions (`model::action_notes`). The environment selector in the
 sidebar ("All environments", the host, then the WSL distributions) filters
 every page. Searching switches to Inventory. Light and dark palettes come
 from the approved mockup; "System" follows `window.appearance()` and
@@ -513,7 +564,7 @@ changes with it.
 Accessibility: each control is focusable, in Tab order, with an AccessKit
 role and a unique accessible name ("Section Inventory", "Environment
 wsl:Ubuntu-26.04", "Theme Dark", "Mark tools.multiple_installations as
-expected (host)"). Sections are tabs, environment and option choices are
+expected (host)", "Review action <id>", "Approve and run action <id>", "History state Open"). Sections are tabs, environment and option choices are
 radio buttons, toggles are switches, and the text fields expose their value.
 `crates/steward-gui/tests/ui-automation.ps1` drives them on Windows
 (`docs/TESTING.md`).

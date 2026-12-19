@@ -1206,6 +1206,53 @@ group. Afterwards the four installs were removed, which left the host's npm glob
 globals, pipx's applications and uv's tools as they were before. Not run: a timeout, a refusal or
 a cancel on a real install, Ctrl+C during a real command, macOS.
 
+## Phase 3, pass 3: the window's Actions and Policies pages (2026-12-18)
+
+The window's Actions page (the plan as `steward plan` lists it, Review with the full disclosure,
+Approve and run, Cancel, the live output, the action history as runs with a state filter), its
+Policies page (read-only), the Overview's "Actions awaiting approval?", and the guards: while an
+action runs the window does not close and starts nothing else. The window runs an action through
+the same steward-app code as `steward apply` (`apply::prepare`, `apply::approved`); the
+disclosure text moved from the CLI to steward-app unchanged. The window's run path has not run
+for real: no window was opened while it was built, and no test runs a package manager. The UI
+Automation sitting on this PC comes before release 0.1.3.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 346 passed, 4 ignored | pass: 348 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+The first Linux run failed one test that assumed steward runs on the Windows host; the window's
+model now takes where steward runs as input, as the planner does.
+
+A review in a fresh context, from the task, the decisions and the diff, found no path that runs
+an action without the yes to the command shown, runs one twice, or runs one while a scan, a
+check, a deletion or an update runs or is open. It found two defects, both fixed with tests: the
+window said nothing ran when steward could not record the end of a command that did run (the
+error now says the command may have run), and a failed search for the reinstall after a verified
+action was dropped (the CLI used to exit with that error; both front ends now show the result
+and why no reinstall is offered). Of its smaller points: Approve and run no longer stays enabled
+for the action that just ran, entering Actions or Policies does not read the store during a
+deletion, and the Overview says how many prepared actions cannot run now. Ctrl+C during the plan
+made again after the yes now records `approved` then `cancelled`, as the rule for cancelling
+says, where it used to end steward. Approve and run also needs the action's disclosure open.
+
+97 rules of this pass, each broken once in a throwaway clone (each refusal of what may start
+while something else runs, the close guard, Cancel before and after the start, what disables
+Approve and run, the plan made again after the yes and its check, the approval's words, an error
+after the start, the reinstall's error, the history's runs, filter and order, the Overview's
+count, what cannot run now and the doubtful actions, where steward runs, each rule's actions,
+the output box's 200 lines, the result panel, the moved disclosure text): every rule a run missed
+got a test (rows of two runs that interleave; where steward runs; the two counts of what cannot
+run now), and all 97 are caught. The 217 rules of passes 1 and 2 are all caught, after one
+anchor followed the disclosure text into steward-app and a stale one (a stopped distro's
+precondition, whose condition gained a check with the real runs) was corrected.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

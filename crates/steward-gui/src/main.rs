@@ -1,7 +1,9 @@
 //! `steward-gui`: the desktop window over the same local data as the `steward` CLI.
 //! Reads the store and runs scans through `steward-app`. It contacts public sources only for an
 //! online check, after showing everything the check sends and the user pressing Send this list,
-//! and steward's own releases when the user presses Check for updates or Install.
+//! and steward's own releases when the user presses Check for updates or Install. It runs a
+//! package manager only for an action prepared for approval, after Approve and run, through the
+//! same `steward_app::apply` code as `steward apply`.
 
 use std::path::PathBuf;
 

@@ -8,7 +8,8 @@ and what changed since last time?" It runs locally, stores its history in a
 local SQLite file and needs no account or LLM. It uses the network only when
 you run `steward check`, which shows what it sends first, or `steward update`,
 or press Check online, Check for updates or Install in the window. An action you
-approve with `steward apply` runs a package manager, which contacts its registry.
+approve with `steward apply`, or with Approve and run in the window, runs a package manager,
+which contacts its registry.
 
 ## Status
 
@@ -23,7 +24,8 @@ said yes ([Updating steward](#updating-steward)). Phase 3 has started: `steward 
 prepares updates with their exact commands, under your policies, and runs nothing
 ([Planning updates](#planning-updates)); `steward apply` runs one npm, pipx or uv update
 prepared for approval after your yes, and records it in an append-only history
-([Running an action](#running-an-action)). See
+([Running an action](#running-an-action)); the window shows the same actions, policies and
+history, and runs an action the same way ([Desktop window](#desktop-window)). See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -381,9 +383,9 @@ overview that answers "is my machine healthy, is anything urgent, is
 anything using too many resources, which environment is affected", the
 environments (the host apart from its WSL distros), the inventory with
 filter, sort and search, the changes since the previous scan, health
-findings with "Mark as expected", the updates and their evidence, and the
-settings. It reads the database through the same library as the CLI and runs
-the same scan (Scan now).
+findings with "Mark as expected", the updates and their evidence, the
+maintenance actions and their history, the policies, and the settings. It reads the database
+through the same library as the CLI and runs the same scan (Scan now).
 
 Updates and recommendations shows what `steward updates` and `steward explain`
 show: the updates of the selected environments grouped by label, each with its
@@ -407,6 +409,21 @@ current data after each scan or settings change, and with Settings > Notificatio
 one grouped system notification says the same; it is shown only when something
 needs attention, and a click on it opens Updates. Windows and Linux show it;
 macOS shows none until steward has an app bundle.
+
+Actions shows what `steward plan` shows for the selected environments, grouped the same way, each
+action with its command (or why there is none) and its policy decision. Review opens everything
+`steward plan ID` prints; under an action prepared for approval, Approve and run is your yes to
+exactly that command, and runs it as `steward apply` does after a yes: the plan is made again
+first and nothing runs if it changed, then the same checks, the command with its timeout, the
+check of the new version and a scan of that environment. Its output shows as it comes (the last
+200 lines, never stored) with the elapsed seconds; Cancel works until the command starts, and
+afterwards the window says when its timeout ends it. While an action runs the window does not
+close and starts nothing else, and an action does not start while a scan, an online check, a
+deletion or an update runs or is open. The action history below lists every run, newest first,
+filtered by state, and Overview's "Actions awaiting approval?" counts what is prepared and names
+actions left open or interrupted. Policies shows `policies.json` as steward reads it, or why it is
+invalid: the rules, most specific first, and the actions each decides. The window never writes
+that file; edit it, and Actions and Policies read it again when you open them.
 
 ```sh
 cargo run --release -p steward-gui

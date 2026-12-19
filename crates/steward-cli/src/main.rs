@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use steward_app::actions::{self, Here};
-use steward_app::apply::{self, Cancel, Chosen};
+use steward_app::apply::{self, Cancel};
 use steward_app::check::CheckOptions;
 use steward_app::policy::{self, Policy};
 use steward_app::settings::{self, Settings};
@@ -629,11 +629,8 @@ fn apply(
     };
     let now = now_ms();
     let (plan, u, settings) = planned(&store, now)?;
-    let spec = apply::resolve(&plan, &u, id, now)?;
-    let (disclosure, reinstall_of) = match apply::choose(&plan, id)? {
-        Chosen::Action(a) => (output::action_text(a), None),
-        Chosen::Reinstall(r) => (output::reinstall_text(r), Some(r.of.clone())),
-    };
+    let prepared = apply::prepare(&plan, &u, id, now)?;
+    let disclosure = &prepared.disclosure;
     // Shown before anything runs; standard output stays clean for --json.
     if json {
         eprint!("{disclosure}");
@@ -656,15 +653,6 @@ fn apply(
             "approved on the terminal"
         }
     };
-    // A question can stay open for days: the plan made again now must still run the same.
-    let now = now_ms();
-    let again = planned(&store, now).and_then(|(plan, u, _)| apply::resolve(&plan, &u, id, now));
-    apply::unchanged(&spec, again)?;
-    let approval = match &reinstall_of {
-        Some(of) => format!("{how}; reinstall of action {of}"),
-        None => how.to_string(),
-    };
-
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -673,8 +661,7 @@ fn apply(
         let _entered = rt.enter();
         let mut interrupts = interrupts().context("listening for Ctrl+C")?;
         let cancel = cancel.clone();
-        // At the latest: `timeout`'s own time and steward's backstop after it.
-        let ends_ms = 1000 * i64::try_from(spec.timeout_secs + 60).unwrap_or(i64::MAX / 2000);
+        let timeout = prepared.spec.timeout_secs;
         rt.spawn(async move {
             while interrupts.recv().await.is_some() {
                 // A closed stderr must not end steward while the command runs.
@@ -684,50 +671,46 @@ fn apply(
                     Some(started) => writeln!(
                         err,
                         "The command cannot be stopped now; its timeout ends it by {} at the latest.",
-                        format_utc(started + ends_ms)
+                        format_utc(apply::ends_by_ms(started, timeout))
                     ),
                 };
             }
         });
     }
-    let echo: fn(&str) = |line| {
+    let echo: apply::Echo = std::sync::Arc::new(|line| {
         let _ = writeln!(std::io::stderr().lock(), "    {line}");
-    };
-    let outcome = rt.block_on(apply::run(
-        &store,
+    });
+    let retention = ScanOptions::from_settings(&settings).retention;
+    // The plan made again after the yes, the run, the scan and the reinstall it offers.
+    let applied = rt.block_on(apply::approved(
+        &mut store,
         db,
-        &spec,
-        &approval,
+        &prepared,
+        how,
         &here,
         &cancel,
         Some(echo),
+        retention,
+        |store, now| planned(store, now).map(|(plan, u, _)| (plan, u)),
     ))?;
-    let scan = outcome.ran.then(|| {
-        let retention = ScanOptions::from_settings(&settings).retention;
-        rt.block_on(steward_app::rescan(
-            &mut store,
-            db,
-            &spec.environment,
-            here.is_local(&spec.environment),
-            retention,
-        ))
-        .map_err(|e| format!("{e:#}"))
-    });
-    // A verified action may be undone by a reinstall of its own.
-    let reinstall =
-        if outcome.state == ActionState::Verified && scan.as_ref().is_some_and(Result::is_ok) {
-            let (plan, _, _) = planned(&store, now_ms())?;
-            plan.reinstalls.into_iter().find(|r| r.of == spec.id)
-        } else {
-            None
-        };
+    let (spec, outcome) = (&prepared.spec, &applied.outcome);
     output::print_applied(
-        &spec,
-        &outcome,
-        scan.as_ref().map(|s| s.as_ref().map_err(Clone::clone)),
-        reinstall.as_ref(),
+        spec,
+        outcome,
+        applied
+            .scan
+            .as_ref()
+            .map(|s| s.as_ref().map_err(Clone::clone)),
+        applied.reinstall.as_ref().ok().and_then(Option::as_ref),
         json,
     );
+    // The action stands; only the offer of its reinstall is missing.
+    if let Err(why) = &applied.reinstall {
+        let _ = writeln!(
+            std::io::stderr(),
+            "No reinstall is offered: steward could not plan again: {why}"
+        );
+    }
     if outcome.state != ActionState::Verified {
         bail!(
             "action {id} ended {}; see `steward history`",
