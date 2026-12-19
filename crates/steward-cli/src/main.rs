@@ -8,11 +8,13 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde_json::json;
 use steward_app::actions::{self, Here};
 use steward_app::apply::{self, Cancel};
+use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::CheckOptions;
+use steward_app::maintain;
 use steward_app::policy::{self, Policy};
 use steward_app::settings::{self, Settings};
 use steward_app::update::{self, Latest};
-use steward_app::updates::{Updates, updates};
+use steward_app::updates::{Label, Updates, updates};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
 use steward_core::diff::diff;
@@ -137,8 +139,10 @@ enum Command {
     ///
     /// Contacts nothing and writes nothing: it plans from the same labels as `steward updates`,
     /// applies the restrictions no policy can lift, then the rules in policies.json beside the
-    /// settings file (`steward policy path`). It also lists the reinstalls of what verified
-    /// actions replaced. Only `steward apply` runs an action, and only one prepared for approval.
+    /// settings file (`steward policy path`), and names the standing authorization that covers
+    /// an action (`steward authorization show`). It also lists the reinstalls of what verified
+    /// actions replaced. Only `steward apply` and `steward maintain` run an action, and only
+    /// one prepared for approval.
     Plan {
         /// An action's or a reinstall's id from the list: show everything about it.
         id: Option<String>,
@@ -165,12 +169,45 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Run, after one yes for the list, the actions prepared for approval that a standing
+    /// authorization covers.
+    ///
+    /// Lists each covered action with its exact command and the authorization that covers it, and
+    /// the covered ones it will not run and why; --dry-run stops there, printing every action's
+    /// full disclosure and what each authorization covers. Otherwise it asks "Run these N
+    /// actions now?" (or needs --yes), then runs them one at a time in plan order exactly as
+    /// `steward apply` runs one, after showing each one's disclosure: the plan is made again
+    /// first and must give the same command, still covered by the same authorization. It stops
+    /// at the first action that does not end verified. Ctrl+C cancels the current action until
+    /// its command starts, and no further action starts.
+    Maintain {
+        /// Environment (repeatable; default: the one steward runs in), as for `steward plan`.
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Vec<String>,
+        /// List what would run and stop. Runs and writes nothing.
+        #[arg(long, conflicts_with = "yes")]
+        dry_run: bool,
+        /// Run the list without asking. Needed where there is no terminal to ask on, and with --json.
+        #[arg(long)]
+        yes: bool,
+    },
     /// Show the history of maintenance actions, oldest first: every approval, start and result.
     History,
     /// Locate or show the policy file.
     Policy {
         #[command(subcommand)]
         command: PolicyCommand,
+    },
+    /// Create, show or revoke standing authorizations (Level 3).
+    ///
+    /// An authorization lets `steward maintain` run, without asking for each one, the actions a
+    /// policy prepared for approval in its scope: one environment, npm, pipx or uv, optionally
+    /// one package, the labels it names (Safe to update, Security update recommended) and at
+    /// most a minor-version jump, until it expires (at most 90 days). They live in
+    /// authorizations.json beside the settings file.
+    Authorization {
+        #[command(subcommand)]
+        command: AuthorizationCommand,
     },
     /// Say why a component has its label, with every source.
     Explain {
@@ -213,7 +250,8 @@ enum DataCommand {
     },
     /// Delete the database (scans, stored answers and the history of maintenance actions) and
     /// steward's probe directory. On Windows, deleting the default
-    /// database also removes the desktop window's notification registration.
+    /// database also removes the desktop window's notification registration. The settings,
+    /// policies.json and authorizations.json stay.
     Delete {
         /// Confirm deletion.
         #[arg(long)]
@@ -235,6 +273,54 @@ enum PolicyCommand {
     Path,
     /// Print the rules, the most specific first.
     Show,
+}
+
+#[derive(Subcommand)]
+enum AuthorizationCommand {
+    /// Print the authorization file path and whether it exists.
+    Path,
+    /// Print each authorization with its state and, when there is a database, what it covers.
+    Show,
+    /// Create an authorization, after showing what it grants and your yes.
+    Add {
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
+        #[arg(long, value_enum)]
+        manager: AuthManager,
+        /// Only this package (default: every package of the manager).
+        #[arg(long)]
+        package: Option<String>,
+        /// A label it allows (repeatable; default: safe-to-update).
+        #[arg(long = "label", value_enum)]
+        labels: Vec<AuthLabel>,
+        /// How long it lasts.
+        #[arg(long, default_value_t = authorize::DEFAULT_DAYS,
+              value_parser = clap::value_parser!(u32).range(1..=i64::from(authorize::MAX_DAYS)))]
+        days: u32,
+        /// Create it without asking. Needed where there is no terminal to ask on, and with --json.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Delete an authorization. It only takes permission away, so it does not ask.
+    Revoke {
+        /// Its id from `steward authorization show`.
+        id: String,
+    },
+}
+
+/// The managers an authorization may name: those steward runs.
+#[derive(Clone, Copy, ValueEnum)]
+enum AuthManager {
+    Npm,
+    Pipx,
+    Uv,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum AuthLabel {
+    SafeToUpdate,
+    SecurityUpdateRecommended,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -336,10 +422,12 @@ fn main() -> Result<()> {
             // An invalid policy file stops the plan before anything is read.
             let path = policy::path(&config);
             let policy = Policy::load(&path)?;
+            let auths_path = authorize::path(&config);
+            let auths = Authorizations::load(&auths_path)?;
             let store = open_existing(&db)?;
             let now = now_ms();
             let u = judged(&store, env, &settings, now)?;
-            let plan = actions::plan(&store, &u, &policy, &Here::current(), now)?;
+            let plan = actions::plan(&store, &u, &policy, &auths, &Here::current(), now)?;
             match id {
                 Some(id) => {
                     match (
@@ -351,11 +439,21 @@ fn main() -> Result<()> {
                         (None, None) => bail!("no action {id:?} in the plan; see `steward plan`"),
                     }
                 }
-                None => output::print_plan(&plan, &path, policy.exists, now, cli.json),
+                None => output::print_plan(
+                    &plan,
+                    (&path, policy.exists),
+                    (&auths_path, auths.exists),
+                    now,
+                    cli.json,
+                ),
             }
             Ok(())
         }
         Command::Apply { id, env, yes } => apply(&db, &config()?, &id, env, yes, cli.json),
+        Command::Maintain { env, dry_run, yes } => {
+            maintain(&db, &config()?, env, dry_run, yes, cli.json)
+        }
+        Command::Authorization { command } => authorization(&db, &config()?, command, cli.json),
         Command::History => {
             output::print_history(&open_existing(&db)?.action_history()?, cli.json);
             Ok(())
@@ -385,7 +483,14 @@ fn main() -> Result<()> {
         } => export(&db, output.as_deref(), force, cli.json),
         Command::Data {
             command: DataCommand::Delete { yes },
-        } => delete_data(&db, yes, cli.json),
+        } => {
+            // Kept, and said so: it still lets `steward maintain` run actions.
+            let kept = config()
+                .ok()
+                .map(|c| authorize::path(&c))
+                .filter(|p| p.exists());
+            delete_data(&db, kept.as_deref(), yes, cli.json)
+        }
         Command::Config {
             command: ConfigCommand::Path,
         } => {
@@ -607,6 +712,23 @@ fn self_update(check: bool, yes: bool, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// The plan as it stands at `now`, from the settings, policies and authorizations as they are
+/// then.
+fn planned(
+    store: &Store,
+    config: &Path,
+    envs: &[String],
+    here: &Here,
+    now: i64,
+) -> Result<(actions::Plan, Updates, Settings)> {
+    let settings = Settings::load(config)?;
+    let policy = Policy::load(&policy::path(config))?;
+    let auths = Authorizations::load(&authorize::path(config))?;
+    let u = judged(store, envs.to_vec(), &settings, now)?;
+    let plan = actions::plan(store, &u, &policy, &auths, here, now)?;
+    Ok((plan, u, settings))
+}
+
 /// `steward apply`: finds a prepared action or reinstall in the plan, shows everything about it,
 /// runs it after a yes on the terminal or `--yes`, then scans the environment it changed.
 fn apply(
@@ -619,14 +741,7 @@ fn apply(
 ) -> Result<()> {
     let mut store = open_existing(db)?;
     let here = Here::current();
-    // The plan as it stands at `now`, from the settings and policies as they are then.
-    let planned = |store: &Store, now: i64| -> Result<(actions::Plan, Updates, Settings)> {
-        let settings = Settings::load(config)?;
-        let policy = Policy::load(&policy::path(config))?;
-        let u = judged(store, envs.clone(), &settings, now)?;
-        let plan = actions::plan(store, &u, &policy, &here, now)?;
-        Ok((plan, u, settings))
-    };
+    let planned = |store: &Store, now: i64| planned(store, config, &envs, &here, now);
     let now = now_ms();
     let (plan, u, settings) = planned(&store, now)?;
     let prepared = apply::prepare(&plan, &u, id, now)?;
@@ -720,6 +835,252 @@ fn apply(
     Ok(())
 }
 
+/// `steward maintain`: lists the actions an authorization covers, then, after one yes for the
+/// list, runs them one at a time as `steward apply` runs one, stopping at the first that does not
+/// end verified.
+fn maintain(
+    db: &Path,
+    config: &Path,
+    envs: Vec<String>,
+    dry_run: bool,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    let mut store = open_existing(db)?;
+    let here = Here::current();
+    let now = now_ms();
+    let (plan, u, settings) = planned(&store, config, &envs, &here, now)?;
+    let path = authorize::path(config);
+    let auths = Authorizations::load(&path)?;
+    let listed = maintain::list(&plan, &u, now);
+    if dry_run {
+        output::print_maintain_dry_run(&listed, &plan, &auths, &path, now, json);
+        return Ok(());
+    }
+    // Shown before anything runs; standard output stays clean for --json.
+    let list = output::maintain_text(&listed, &plan, &path, auths.exists);
+    if json {
+        eprint!("{list}");
+    } else {
+        print!("{list}");
+    }
+    let n = listed.run.len();
+    if n == 0 {
+        if json {
+            output::print_maintained(&listed, &plan, &[], &[], true);
+        }
+        return Ok(());
+    }
+    let these = match n {
+        1 => "this action".to_string(),
+        n => format!("these {n} actions"),
+    };
+    let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let how = match consent(yes, json, terminal) {
+        Consent::Given => "maintenance started with --yes",
+        Consent::Refused(why) => bail!("nothing was run: {why}; pass --yes to run {these}"),
+        Consent::Ask => {
+            if !confirmed(
+                &format!("Run {these} now?"),
+                &mut std::io::stdin().lock(),
+                &mut std::io::stderr(),
+            )? {
+                println!("Nothing was run.");
+                return Ok(());
+            }
+            "maintenance started on the terminal"
+        }
+    };
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let slot = std::sync::Arc::new(std::sync::Mutex::new(
+        std::sync::Arc::new(Cancel::default()),
+    ));
+    {
+        let _entered = rt.enter();
+        let mut interrupts = interrupts().context("listening for Ctrl+C")?;
+        let (stop, slot) = (stop.clone(), slot.clone());
+        // Every manager steward runs has its own timeout; the longest is the latest end.
+        let timeout = listed.run.iter().map(|p| p.spec.timeout_secs).max();
+        rt.spawn(async move {
+            while interrupts.recv().await.is_some() {
+                let mut err = std::io::stderr().lock();
+                let _ = match maintain::interrupt(&stop, &slot) {
+                    None => writeln!(
+                        err,
+                        "Cancelling: the command has not started and will not. No further \
+                         action starts."
+                    ),
+                    Some(started) => writeln!(
+                        err,
+                        "The command cannot be stopped now; its timeout ends it by {} at the \
+                         latest. No further action starts.",
+                        format_utc(apply::ends_by_ms(started, timeout.unwrap_or_default()))
+                    ),
+                };
+            }
+        });
+    }
+    let echo: apply::Echo = std::sync::Arc::new(|line| {
+        let _ = writeln!(std::io::stderr().lock(), "    {line}");
+    });
+    let retention = ScanOptions::from_settings(&settings).retention;
+    let ran = maintain::run_all(&listed.run, &stop, &slot, |p, cancel| {
+        if json {
+            eprint!("{}", p.disclosure);
+        } else {
+            print!("{}", p.disclosure);
+        }
+        let applied = rt.block_on(apply::approved(
+            &mut store,
+            db,
+            p,
+            how,
+            &here,
+            cancel,
+            Some(echo.clone()),
+            retention,
+            |store, now| planned(store, config, &envs, &here, now).map(|(plan, u, _)| (plan, u)),
+        ));
+        if !json {
+            output::print_maintained_one(&p.spec, &applied);
+        }
+        applied
+    });
+    output::print_maintained(&listed, &plan, &ran.results, &ran.not_run, json);
+    match ran.results.last() {
+        Some(Err(e)) => bail!("maintenance stopped: {e:#}"),
+        Some(Ok(a)) if a.outcome.state != ActionState::Verified => {
+            let id = &listed.run[ran.results.len() - 1].spec.id;
+            bail!(
+                "maintenance stopped: action {id} ended {}; see `steward history`",
+                a.outcome.state.as_str()
+            )
+        }
+        _ if !ran.not_run.is_empty() => bail!(
+            "maintenance stopped after Ctrl+C; {} not run",
+            plural(ran.not_run.len(), "action was", "actions were")
+        ),
+        _ => Ok(()),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// `steward authorization path|show|add|revoke`.
+fn authorization(
+    db: &Path,
+    config: &Path,
+    command: AuthorizationCommand,
+    json: bool,
+) -> Result<()> {
+    let path = authorize::path(config);
+    // The plan of the scanned environments the authorizations name, which says what each
+    // covers, when there is a database to plan from.
+    let scope = |auths: &Authorizations| -> Option<std::result::Result<actions::Plan, String>> {
+        let plan = || -> Result<actions::Plan> {
+            let store = open_existing(db)?;
+            let envs: Vec<String> = store
+                .environments()?
+                .into_iter()
+                .map(|e| e.environment.selector())
+                .filter(|e| {
+                    auths
+                        .list
+                        .iter()
+                        .any(|a| a.environment.eq_ignore_ascii_case(e))
+                })
+                .collect();
+            if envs.is_empty() {
+                return Ok(actions::Plan::default());
+            }
+            Ok(planned(&store, config, &envs, &Here::current(), now_ms())?.0)
+        };
+        db.exists().then(|| plan().map_err(|e| format!("{e:#}")))
+    };
+    match command {
+        AuthorizationCommand::Path => output::print_authorization_path(&path, json),
+        AuthorizationCommand::Show => {
+            let auths = Authorizations::load(&path)?;
+            output::print_authorizations(&auths, &path, scope(&auths).as_ref(), now_ms(), json);
+        }
+        AuthorizationCommand::Add {
+            env,
+            manager,
+            package,
+            labels,
+            days,
+            yes,
+        } => {
+            // An invalid file is refused before anything is asked.
+            Authorizations::load(&path)?;
+            let manager = match manager {
+                AuthManager::Npm => actions::Manager::Npm,
+                AuthManager::Pipx => actions::Manager::Pipx,
+                AuthManager::Uv => actions::Manager::Uv,
+            };
+            let mut labels: Vec<Label> = labels
+                .into_iter()
+                .map(|l| match l {
+                    AuthLabel::SafeToUpdate => Label::SafeToUpdate,
+                    AuthLabel::SecurityUpdateRecommended => Label::SecurityUpdateRecommended,
+                })
+                .collect();
+            if labels.is_empty() {
+                labels.push(Label::SafeToUpdate);
+            }
+            labels.sort();
+            labels.dedup();
+            let a = Authorization::new(
+                &selector(env),
+                manager,
+                package.as_deref(),
+                &labels,
+                days,
+                now_ms(),
+            )?;
+            let grants = output::grant_text(&a, &path);
+            if json {
+                eprint!("{grants}");
+            } else {
+                print!("{grants}");
+            }
+            let terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+            match consent(yes, json, terminal) {
+                Consent::Given => {}
+                Consent::Refused(why) => {
+                    bail!("nothing was written: {why}; pass --yes to create this authorization")
+                }
+                Consent::Ask => {
+                    if !confirmed(
+                        "Create this authorization?",
+                        &mut std::io::stdin().lock(),
+                        &mut std::io::stderr(),
+                    )? {
+                        println!("Nothing was written.");
+                        return Ok(());
+                    }
+                }
+            }
+            authorize::add(&path, a.clone())?;
+            let added = Authorizations {
+                list: vec![a],
+                exists: true,
+            };
+            output::print_added(&added, &path, scope(&added).as_ref(), now_ms(), json);
+        }
+        AuthorizationCommand::Revoke { id } => {
+            let gone = authorize::revoke(&path, &id)?;
+            output::print_revoked(&gone, &path, json);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
     tokio::signal::windows::ctrl_c()
@@ -801,11 +1162,20 @@ fn export(db: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()>
     Ok(())
 }
 
-fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
+/// `kept`: the authorization file, which deleting the data leaves in place.
+fn delete_data(db: &Path, kept: Option<&Path>, yes: bool, json: bool) -> Result<()> {
+    let keeps = kept.map(|k| {
+        format!(
+            "{} stays: it still lets `steward maintain` run the actions it covers; revoke them \
+             with `steward authorization revoke`",
+            k.display()
+        )
+    });
     if !yes {
+        let keeps = keeps.map(|k| format!("; {k}")).unwrap_or_default();
         bail!(
             "this deletes {} with its scan history, its stored answers and the history of \
-             maintenance actions; re-run with --yes to confirm",
+             maintenance actions{keeps}; re-run with --yes to confirm",
             db.display()
         );
     }
@@ -815,13 +1185,17 @@ fn delete_data(db: &Path, yes: bool, json: bool) -> Result<()> {
         .collect();
     deleted.extend(steward_app::delete_notification_registration(db)?);
     if json {
-        println!("{}", json!({ "deleted": deleted }));
-    } else if deleted.is_empty() {
+        println!("{}", json!({ "deleted": deleted, "kept": kept }));
+        return Ok(());
+    }
+    if deleted.is_empty() {
         println!("Nothing to delete at {}", db.display());
-    } else {
-        for d in deleted {
-            println!("deleted {d}");
-        }
+    }
+    for d in deleted {
+        println!("deleted {d}");
+    }
+    if let Some(k) = keeps {
+        println!("{k}");
     }
     Ok(())
 }

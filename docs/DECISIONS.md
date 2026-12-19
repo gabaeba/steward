@@ -1064,3 +1064,69 @@ Decided on 2026-12-18, before pass 3:
 - After pass 3: release 0.1.3 (asked again before the push to `main`), then the updater's first
   real Windows update with the per-user NSIS setup only (0.1.2 to 0.1.3 with `steward update`, and
   again with the window's Install steward 0.1.3). No MSI.
+
+Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1.4 ships:
+
+1. Where and what. Standing authorizations live in their own file, `authorizations.json` beside
+   `policies.json` (`authorize::path`), not as Level 3 rules in `policies.json`: steward never
+   rewrites the file edited by hand, and each authorization keeps a stable id for the history.
+   An entry has `id` (12 lowercase hex digits, unique in the file; `steward authorization add`
+   makes it from SHA-256 of the content), `created` and `expires` (RFC 3339 in UTC, expires
+   after created and at most 90 days later; 30 by default), `environment` (`host` or
+   `wsl:<distro>`, never `docker-desktop*`), `manager` (npm, pipx or uv, the managers steward
+   runs), an optional `package` (the manager's name check) and `labels` (`safe_to_update`,
+   `security_update_recommended` or both; `update_with_caution` is refused as the higher risk;
+   `add` defaults to Safe to update only). "At most a minor-version jump" is fixed, not a field:
+   under the manager's scheme (npm SemVer, pipx and uv PEP 440) the target must be newer, not a
+   pre-release, and not a new major version as `is_major` says (Cargo's caret rule, so a 0.y.z
+   whose y changes is a major jump); what does not parse is not covered. An expired entry stays
+   in the file and covers nothing; one whose `created` is ahead covers nothing yet. The file is
+   parsed as strictly as `policies.json`: an error names the file and the entry, makes `plan`,
+   `apply`, `maintain`, `authorization add|revoke` and the window's plan refuse, and `add` and
+   `revoke` never rewrite a file they cannot parse. A missing file means no authorizations.
+2. What Level 3 is: an action a policy prepared for approval (Level 2: executable, npm, pipx or
+   uv, user rights, where steward runs) that an active authorization covers. Policies cap what
+   may be prepared; an authorization only removes the per-action yes. A block, Level 0 or Level
+   1 keeps an authorization from applying, and `"level": 3` in `policies.json` stays refused,
+   pointing to `steward authorization add`. Reinstalls are never covered. Level 3's own
+   restrictions (a manager steward runs, user rights, executable) are code of their own, ahead of
+   the planner's, so a later widening of Level 2 cannot widen Level 3. When several cover an
+   action, the one with the smallest id names it, so the order of the file never decides.
+3. Creating and revoking: from the CLI only, `steward authorization path|show|add|revoke`. `add`
+   shows exactly what it grants and asks "Create this authorization?" on a terminal, or needs
+   `--yes` (refused without a terminal; `--json` never asks). `revoke <id>` deletes the entry
+   without asking, since it only takes permission away. The window only reads the file in this
+   pass.
+4. Starting maintenance: `steward maintain [--env ...] [--dry-run] [--yes]`, with the same `--env`
+   default as `plan` and `apply`. It lists every covered action with its id, heading, label,
+   exact command and authorization, and the covered ones it will not run with why (what
+   `apply::prepare` refuses, such as answers older than 24 hours). `--dry-run` stops there,
+   printing every action's full disclosure and what each authorization covers or why not, and
+   writes nothing. Otherwise one yes for the list ("Run these N actions now?" on a terminal, or
+   `--yes`; refused without a terminal, and with `--json` without `--yes`); then each action in
+   plan order, one at a time, through `apply::approved`, its disclosure printed first: the plan
+   made again must give the same command, and the same authorization must still cover it, or
+   nothing runs and nothing is recorded. It stops at the first action that does not end verified
+   (or an error) and lists the rest as not run. Ctrl+C sets the run's stop, then cancels the
+   current action until its command starts; no further action starts. For each action
+   `maintain::run_all` puts a new Cancel in the shared slot before it reads the stop, so a Ctrl+C
+   after that read reaches the action about to run. No window button in this pass.
+5. History: no schema change. The approval row's detail starts with the authorization (the
+   stored detail is cut to 500 bytes): `authorized by <id> (<what it allows>); maintenance
+   started on the terminal` or `... with --yes`. Creating and revoking are not recorded in the
+   database: a hand-made entry could never be, so a creation log would be incomplete; the file's
+   `created` and the approval rows are the record.
+6. Window and notifications: read-only. Actions rows and disclosures name the authorization; the
+   Policies page lists the authorizations with their state, their text and the actions each
+   covers or why not (`authorize::scope`, which `steward authorization show|add` and
+   `steward maintain --dry-run` print too, so an authorization that covers nothing says why);
+   the Overview's "Actions awaiting approval?" says how many prepared actions an authorization
+   covers. No new notification of any kind: nothing runs in the background before scheduling
+   (Phase 5).
+7. Real runs: an authorization for a real run on this PC is created at the terminal on purpose,
+   and every setup install, action and cleanup needs its own yes, with throwaway packages as
+   before (npm `semver` 7.6.3 on the host; uv `cowsay` 6.0 in Ubuntu-26.04 from Windows). No test
+   creates an authorization outside a temporary `--config` or passes a yes to `steward maintain`.
+   The 0.1.4 release waits for those runs and its own release request.
+8. `steward data delete` keeps `authorizations.json`, as it keeps `policies.json`, and says so,
+   naming the file, since it still lets `steward maintain` run what it covers.

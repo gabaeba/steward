@@ -23,6 +23,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::{Child, Command};
 
 use crate::actions::{self, Action, Here, Manager, Plan, Reinstall, Status};
+use crate::authorize::Authorized;
 use crate::check::DAY_MS;
 use crate::updates::Updates;
 
@@ -464,7 +465,7 @@ impl Cancel {
         }
     }
 
-    fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.requested.load(Ordering::SeqCst)
     }
 
@@ -642,6 +643,9 @@ pub struct Prepared {
     pub disclosure: String,
     /// For a reinstall, the verified action it goes back from.
     pub reinstall_of: Option<String>,
+    /// Set by `maintain::list` only: the standing authorization that stands in for this action's
+    /// own yes. [`prepare`] leaves it `None`.
+    pub authorization: Option<Authorized>,
 }
 
 /// [`resolve`] and the disclosure of `id`: what both front ends show before they ask.
@@ -655,15 +659,25 @@ pub fn prepare(plan: &Plan, updates: &Updates, id: &str, now_ms: i64) -> Result<
         spec,
         disclosure,
         reinstall_of,
+        authorization: None,
     })
 }
 
-/// The approval row's detail: how the yes was given, and for a reinstall the action it goes
-/// back from.
-pub fn approval_text(how: &str, reinstall_of: Option<&str>) -> String {
+/// The approval row's detail: the authorization first when one stands in for the yes (the
+/// stored detail is cut to 500 bytes), how the yes was given, and for a reinstall the action it
+/// goes back from.
+pub fn approval_text(
+    how: &str,
+    reinstall_of: Option<&str>,
+    authorization: Option<&Authorized>,
+) -> String {
+    let how = match authorization {
+        Some(x) => format!("authorized by {} ({}); {how}", x.id, x.text),
+        None => how.to_string(),
+    };
     match reinstall_of {
         Some(of) => format!("{how}; reinstall of action {of}"),
-        None => how.to_string(),
+        None => how,
     }
 }
 
@@ -1060,8 +1074,11 @@ pub fn after_run_error(e: anyhow::Error, started: Option<i64>) -> anyhow::Error 
 /// Everything after the user's yes to `prepared`, for both front ends: the plan made again at
 /// this moment with `planned` (from the settings and policies as they are now) must give the same
 /// command, then [`run`], a scan of the environment it changed when the command started, and the
-/// reinstall a verified action offers. `how` says how the yes was given. An `Err` before the
-/// command's start ran nothing (a changed plan, invalid settings or policies, another action
+/// reinstall a verified action offers. `how` says how the yes was given; when
+/// `prepared.authorization` stands in for the action's own yes, the plan made again must still
+/// show that authorization covering it. An `Err` before the command's start ran nothing (a
+/// changed plan, an authorization that no longer covers it, invalid settings, policies or
+/// authorizations, another action
 /// holding the lock, an interrupted one that may still run; recovery may already have marked
 /// older runs interrupted); an `Err` after it says that the command may have run.
 #[allow(clippy::too_many_arguments)]
@@ -1079,9 +1096,25 @@ pub async fn approved(
     let spec = &prepared.spec;
     // A question can stay open for days: the plan made again now must still run the same.
     let now = now_ms();
-    let again = planned(store, now).and_then(|(plan, u)| resolve(&plan, &u, &spec.id, now));
+    let again = planned(store, now);
+    // An authorization stands in for the yes only while it still covers the action.
+    if let (Some(x), Ok((plan, _))) = (&prepared.authorization, &again) {
+        let still = plan.actions.iter().find(|a| a.id == spec.id);
+        if still.and_then(|a| a.authorization.as_ref()).map(|y| &y.id) != Some(&x.id) {
+            bail!(
+                "authorization {} no longer covers action {}; nothing was run",
+                x.id,
+                spec.id
+            );
+        }
+    }
+    let again = again.and_then(|(plan, u)| resolve(&plan, &u, &spec.id, now));
     unchanged(spec, again)?;
-    let approval = approval_text(how, prepared.reinstall_of.as_deref());
+    let approval = approval_text(
+        how,
+        prepared.reinstall_of.as_deref(),
+        prepared.authorization.as_ref(),
+    );
     let outcome = run(store, db, spec, &approval, here, cancel, echo)
         .await
         .map_err(|e| after_run_error(e, cancel.started()))?;
@@ -1818,12 +1851,65 @@ mod tests {
     #[test]
     fn the_approval_names_how_and_what_a_reinstall_goes_back_from() {
         assert_eq!(
-            approval_text("approved in the window", None),
+            approval_text("approved in the window", None, None),
             "approved in the window"
         );
         assert_eq!(
-            approval_text("approved with --yes", Some("0123456789ab")),
+            approval_text("approved with --yes", Some("0123456789ab"), None),
             "approved with --yes; reinstall of action 0123456789ab"
+        );
+        let by = Authorized {
+            id: "aaaaaaaaaaaa".into(),
+            text: "host npm semver; Safe to update".into(),
+        };
+        assert_eq!(
+            approval_text("maintenance started on the terminal", None, Some(&by)),
+            "authorized by aaaaaaaaaaaa (host npm semver; Safe to update); maintenance started \
+             on the terminal"
+        );
+    }
+
+    /// The stored detail is cut to 500 bytes: the authorization's id comes first, so even a long
+    /// package name in its text leaves the id in the history.
+    #[tokio::test]
+    async fn the_history_names_the_authorization_first() {
+        let s = setup();
+        let w = world(Some("7.6.2"), Some("7.6.3"), exit(0, "", ""), true);
+        let long = crate::authorize::Authorization {
+            package: Some("p".repeat(200)),
+            ..crate::authorize::tests::auth("aaaaaaaaaaaa")
+        };
+        let by = Authorized {
+            id: long.id.clone(),
+            text: long.describe(),
+        };
+        let approval = approval_text("maintenance started with --yes", None, Some(&by));
+        let r = Runners {
+            lock: &s.lock,
+            listing: &w.0,
+            action: &w.1,
+            clock: &clock(1, 1),
+            cancel: &Cancel::default(),
+            wrapped: false,
+        };
+        let o = execute(
+            &s.store,
+            &spec("host"),
+            &approval,
+            &r,
+            None::<std::future::Ready<_>>,
+        )
+        .await
+        .unwrap();
+        assert_eq!(o.state, ActionState::Verified);
+        let detail = s.store.action_history().unwrap()[0].detail.clone().unwrap();
+        assert!(
+            detail.starts_with("authorized by aaaaaaaaaaaa (host npm ppp"),
+            "{detail}"
+        );
+        assert!(
+            detail.ends_with("; maintenance started with --yes"),
+            "{detail}"
         );
     }
 
@@ -2280,49 +2366,30 @@ mod tests {
 
     /// An action, unlike a reinstall, also needs answers from the last 24 hours, before the yes
     /// and again after it.
-    #[test]
-    fn an_action_resolves_only_on_fresh_answers() {
-        use crate::actions::{Risk, Rollback};
-        use crate::updates::Label;
+    /// semver 7.6.2 to 7.6.3 on the host, prepared for approval.
+    fn action_plan() -> Plan {
         let action = Action {
             id: "bbbbbbbbbbbb".into(),
-            machine: "pc".into(),
-            environment: "host".into(),
             key: format!("npm:{NPM_CMD}:semver"),
-            name: "semver".into(),
-            manager: Manager::Npm,
-            package: "semver".into(),
             installed: "7.6.2".into(),
             target: "7.6.3".into(),
-            label: Label::SafeToUpdate,
-            reason: None,
-            risk: Risk::Normal,
-            rights: crate::actions::Rights::User,
-            executable: true,
-            preconditions: Vec::new(),
             command: Some(Line {
                 argv: vec![NPM_CMD.into(), "install".into()],
                 line: String::new(),
                 run_in: String::new(),
             }),
-            contacts: String::new(),
-            runs_code: String::new(),
-            impact: Vec::new(),
-            verification: String::new(),
-            rollback: Rollback {
-                text: String::new(),
-                command: None,
-            },
-            timeout_secs: 600,
-            status: Status::PreparedForApproval,
-            why: String::new(),
-            policy: None,
+            ..crate::authorize::tests::action()
         };
-        let plan = Plan {
+        Plan {
             environments: vec![("host".into(), 0)],
             actions: vec![action],
             ..Plan::default()
-        };
+        }
+    }
+
+    #[test]
+    fn an_action_resolves_only_on_fresh_answers() {
+        let plan = action_plan();
         let no_answers = Updates {
             environments: Vec::new(),
             items: Vec::new(),
@@ -2429,6 +2496,67 @@ mod tests {
             .unwrap();
             assert!(e.to_string().starts_with(why), "{e}");
             assert!(s.store.action_history().unwrap().is_empty(), "{why}");
+        }
+
+        // An authorization stands in for the yes only while the plan made again still shows it
+        // covering the action: revoked, expired or replaced by another, nothing runs.
+        let now = now_ms();
+        let report = crate::check::ItemReport {
+            environment: "host".into(),
+            key: format!("npm:{NPM_CMD}:semver"),
+            ..Default::default()
+        };
+        let answers = || Updates {
+            items: vec![crate::updates::Judged {
+                verdict: crate::updates::judge(&report, &Default::default(), 0),
+                report: report.clone(),
+                answered_ms: Some(now),
+            }],
+            ..no_updates()
+        };
+        let by = |id: &str| Authorized {
+            id: id.into(),
+            text: "host npm semver".into(),
+        };
+        let prepared = Prepared {
+            authorization: Some(by("aaaaaaaaaaaa")),
+            ..prepare(&action_plan(), &answers(), "bbbbbbbbbbbb", now).unwrap()
+        };
+        let lost =
+            "authorization aaaaaaaaaaaa no longer covers action bbbbbbbbbbbb; nothing was run";
+        // The command made again differs too, so nothing could reach `run` past a missed check.
+        for (now_by, why) in [
+            (None, lost),
+            (Some("cccccccccccc"), lost),
+            // Still covered: on to the check that the command is the same.
+            (
+                Some("aaaaaaaaaaaa"),
+                "the plan changed while you were asked",
+            ),
+        ] {
+            let again = || {
+                let mut plan = action_plan();
+                plan.actions[0].authorization = now_by.map(by);
+                let argv = &mut plan.actions[0].command.as_mut().unwrap().argv;
+                argv.push("--changed".into());
+                plan
+            };
+            let e = approved(
+                &mut s.store,
+                &db,
+                &prepared,
+                "maintenance started with --yes",
+                &nowhere,
+                &Cancel::default(),
+                None,
+                2,
+                |_, _| Ok((again(), answers())),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(e.to_string().starts_with(why), "{now_by:?}: {e}");
+            assert!(s.store.action_history().unwrap().is_empty());
         }
     }
 }

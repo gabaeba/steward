@@ -169,30 +169,12 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Writes the whole file atomically: a temporary file in the same directory, renamed
-    /// over `path`. Creates the directory.
+    /// Writes the whole file atomically ([`write_atomic`]). Creates the directory.
     pub fn save(&self, path: &Path) -> Result<()> {
         self.validate()?;
-        let dir = path
-            .parent()
-            .filter(|d| !d.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-        let name = path
-            .file_name()
-            .with_context(|| format!("{} is not a file path", path.display()))?;
-        let mut tmp_name = std::ffi::OsString::from(".");
-        tmp_name.push(name);
-        tmp_name.push(format!(".{}.tmp", std::process::id()));
-        let tmp = dir.join(tmp_name);
         let mut text = serde_json::to_string_pretty(self)?;
         text.push('\n');
-        std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
-        if let Err(e) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e).with_context(|| format!("replacing {}", path.display()));
-        }
-        Ok(())
+        write_atomic(path, &text)
     }
 
     /// The rules [`Settings::load`] and [`Settings::save`] apply, for a front end to check a
@@ -235,6 +217,29 @@ impl Settings {
         }
         Ok(())
     }
+}
+
+/// Writes `text` to `path` atomically: a temporary file in the same directory, renamed over
+/// `path`. Creates the directory. The settings and the authorizations are written this way.
+pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
+    let dir = path
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let name = path
+        .file_name()
+        .with_context(|| format!("{} is not a file path", path.display()))?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = dir.join(tmp_name);
+    std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("replacing {}", path.display()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

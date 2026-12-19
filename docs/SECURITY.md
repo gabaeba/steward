@@ -12,8 +12,8 @@ nothing it does not have to, and keep what it learns local.
   in such a check, when you run `steward update` or when you press Check for
   updates or Install in the window (see "Updates"). Scans, every other command
   and the rest of the desktop window stay offline. steward itself contacts nothing
-  in `steward apply`; the package manager it runs contacts its registry, as the
-  action's disclosure says.
+  in `steward apply` or `steward maintain`; the package manager it runs contacts its
+  registry, as the action's disclosure says.
 - Least privilege: run as the normal user. steward never asks for or needs
   administrator or root rights and has no code path that elevates. The one
   elevation is Windows Installer's own administrator prompt when an MSI copy
@@ -21,8 +21,11 @@ nothing it does not have to, and keep what it learns local.
 - Read-only discovery: no install, update, removal, service start or config
   write. Discovery stays read-only in Phase 3 too: actions are planned and run
   apart from it (see "Maintenance actions"). steward runs an approved action
-  only after a yes for that action's id, and records the approval, the start
-  and the result in an append-only history.
+  only after a yes for that action's id, or, in `steward maintain`, after one
+  yes for a list of actions that a standing authorization you created covers
+  (see "Standing authorizations"), and records the approval, the start and the
+  result in an append-only history. Nothing runs by itself: there is no
+  schedule.
 - Minimal collection: steward does not read browser data, cookies, SSH or GPG
   keys, tokens, shell history or documents. It lists directory entries on
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
@@ -47,7 +50,7 @@ nothing it does not have to, and keep what it learns local.
 | steward core ↔ external tools | Output is untrusted: parsed by pure functions, control and bidi characters stripped before storage or display, parse failures become `failed` capabilities. |
 | Windows host ↔ WSL distro | Only `wsl.exe -d <validated name> --exec` with argv; distro content is untrusted like any tool output. Stopped distros are not started unless `--allow-start` (or, in the GUI, the user says yes when asked); no setting starts one. Distro names from the settings file are validated like `--wsl` names. |
 | steward ↔ local database | Parameterized SQL only; newer schema versions refused. The action history refuses updates, deletes and replacing inserts by trigger. |
-| steward ↔ the package managers it runs | Only `steward apply` and the window's Approve and run, both through `steward_app::apply`, only an npm, pipx or uv action prepared for approval, only after the user's yes for its id. The program is the manager install the scan listed, run by absolute path with argv from the typed table, never through a shell, stdin closed, with `ACTION_ENV`, off steward's console and under the manager's timeout. Its output is untrusted text: each line is cleaned before it is shown, and only the first error line (cut to 120 characters, then cleaned) is stored. Its exit code alone never makes an action verified: the manager's own offline listing must show the new version. See "Maintenance actions". |
+| steward ↔ the package managers it runs | Only `steward apply`, the window's Approve and run and `steward maintain`, all through `steward_app::apply`, only an npm, pipx or uv action prepared for approval, only after the user's yes for its id, or in `steward maintain` after one yes for the listed actions, each covered by an active standing authorization that the plan made again right before it still shows (`authorizations.json`, created only by `steward authorization add` after its own yes, or by hand). The program is the manager install the scan listed, run by absolute path with argv from the typed table, never through a shell, stdin closed, with `ACTION_ENV`, off steward's console and under the manager's timeout. Its output is untrusted text: each line is cleaned before it is shown, and only the first error line (cut to 120 characters, then cleaned) is stored. Its exit code alone never makes an action verified: the manager's own offline listing must show the new version. See "Maintenance actions". |
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It asks for steward's own feed only when the user presses Check for updates, and downloads and installs a newer steward only when the user presses Install steward X (see "Updates"). It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs a package manager only after the user pressed Approve and run under an action's full disclosure, through `steward_app::apply::approved` with the same rules as `steward apply` (the plan made again, the lock, the preconditions, the runner, the history; see "Maintenance actions"); the command's output is drawn as cleaned plain text and never stored. While an action runs the window refuses to close and to start anything else. It runs no other command of its own besides the scan's probes and, after Install steward X, the update's own steps (the setup, msiexec, `tar`, and the new copy it starts before quitting): "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
@@ -60,7 +63,7 @@ nothing it does not have to, and keep what it learns local.
 | Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. The planner builds each command as argv from a fixed table per manager, after the name and version passed their character checks and never when either starts with `-` (see "Maintenance actions"). `steward apply` runs exactly that argv; in a distro the `wsl.exe` argv is built by a pure, tested function that validates the distro name and the program the same way. | |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
 | Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
-| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. Besides a newer steward, signed with its key, steward installs only the exact version an action names, after a Level 2 policy and your yes for that action, on answers from the last 24 hours; a changed or unsigned steward file is refused before it is written ("Updates"). Installing a package runs its code, as the disclosure says. | Never auto-update without policy approval. |
+| Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. Besides a newer steward, signed with its key, steward installs only the exact version an action names, after a Level 2 policy and your yes for that action (or your yes for a `steward maintain` list your standing authorization covers: at most a minor-version jump, never Update with caution), on answers from the last 24 hours; a changed or unsigned steward file is refused before it is written ("Updates"). Installing a package runs its code, as the disclosure says. | Never auto-update without policy approval. |
 | Running an action twice, or two at once | One lock per data directory (`actions.lock`) for actions; recovery marks what a stopped steward left open as interrupted and never retries it; no action starts while an interrupted command may still run (its start, its timeout and 90 s). | |
 | A history rewritten to hide an action | Triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id; nothing prunes it. Anyone who can write the file can still delete it, as with the database itself. | |
 | Side effects of version probes and package listings | Guard environment (`RUSTUP_AUTO_INSTALL=0`, `GOTOOLCHAIN=local`, `COREPACK_ENABLE_NETWORK=0`, `MISE_NOT_FOUND_AUTO_INSTALL=false`, update notifiers off, `HOMEBREW_NO_AUTO_UPDATE=1`, .NET telemetry off, `npm_config_offline=true`, `UV_OFFLINE=1`, `PIP_DISABLE_PIP_VERSION_CHECK=1`, `PIP_NO_INPUT=1`), stdin closed, empty working directory so project files (`rust-toolchain.toml`, `global.json`, `.tool-versions`) cannot switch toolchains. On Windows that directory is always `%LOCALAPPDATA%\steward\data\probe-cwd`, never next to a `--db` file; on unix it is `/`. | Best effort: a tool may still write its own cache (corepack, for example). |
@@ -72,14 +75,15 @@ nothing it does not have to, and keep what it learns local.
 
 ## Maintenance actions (Phase 3)
 
-Decided in ADR-029. `steward plan` plans and shows; only `steward apply` and the window's Approve and
-run run an action, both through `steward_app::apply`.
+Decided in ADR-029. `steward plan` plans and shows; only `steward apply`, the window's Approve and
+run and `steward maintain` run an action, all through `steward_app::apply`.
 
 What `steward plan` does: it reads the latest scans, the stored answers as `steward updates`
 does, the action history and `policies.json`; it turns each labelled update of a known manager
 into an action with its exact command and disclosure, and lists the reinstalls of verified
 actions. It contacts nothing, writes nothing (no database row, no file), starts no process and
-asks for no rights. `steward policy path` and `steward policy show` only read the policy file.
+asks for no rights. `steward policy path` and `steward policy show` only read the policy file;
+`steward authorization path` and `show` only read the authorization file.
 
 Mandatory restrictions, in code, applied before any policy, each with its own reason and test:
 
@@ -104,7 +108,7 @@ Mandatory restrictions, in code, applied before any policy, each with its own re
   to run.
 
 The policy file is parsed strictly, unlike the settings: an unknown field, manager or value, a
-Level 3, a rule with both or neither of a level and a block, or a package without its manager
+Level 3 (a standing authorization instead), a rule with both or neither of a level and a block, or a package without its manager
 makes `steward plan` refuse and name the file, because an ignored block would fail open. A
 policy can lower or block what the restrictions allow; it cannot lift a restriction.
 
@@ -158,6 +162,40 @@ yourself has those effects, whatever steward checked.
   (machine, environment, key, manager, package, versions, argv), its state, time, exit code,
   duration and, on failure, one cleaned line (the manager's first error line, at most 120
   characters). The full output is shown live, each line cleaned, and never stored.
+
+### Standing authorizations (pass 4)
+
+- What one is: an entry of `authorizations.json` beside the settings file, with an environment,
+  npm, pipx or uv, optionally a package, the labels it allows (Safe to update, Security update
+  recommended; never Update with caution) and an expiry at most 90 days after its creation. It
+  covers an action only while it is active, and only when the policy prepared that action for
+  approval (Level 2, executable, user rights, where steward runs it), the label is one it names
+  and the update is at most a minor-version jump (no new major version under the caret rule, no
+  pre-release, an upgrade, a version that parses). These restrictions are code of their own,
+  ahead of the planner's, so a later widening of Level 2 does not widen Level 3; a block, Level
+  0 or Level 1 keeps an authorization from applying, and a reinstall is never covered. It only
+  removes the per-action yes: it never prepares an action, and no policy level gives Level 3.
+- The file is parsed strictly, like `policies.json`: an unknown field or value, a bad time, a
+  repeated id, more than 90 days or a refused label makes `steward plan`, `apply`, `maintain`,
+  `steward authorization add|revoke` and the window's plan refuse and name the file and the
+  entry, since an ignored restriction would fail open. `add` and `revoke` never rewrite a file
+  they cannot parse, and write atomically.
+- Creating one needs its own yes: `steward authorization add` shows what it grants and asks
+  "Create this authorization?" on a terminal, or needs `--yes`; `--json` never asks.
+  `revoke` only takes permission away, so it does not ask. The window only reads the file.
+- Running: only `steward maintain`, started by the user; nothing runs in the background. It lists
+  each covered action with its exact command and authorization (`--dry-run` stops there and
+  prints every disclosure and what each authorization covers), then needs one yes for the list
+  ("Run these N actions now?", or `--yes`; refused without a terminal and with `--json`). Each
+  action then goes through `apply::approved` as with `steward apply`, after its disclosure is
+  shown: the plan is made again, must give the same command and must still show the same
+  authorization covering it, else nothing runs and nothing is recorded; then the lock, recovery,
+  the crash wait, the preconditions and the history. It stops at the first action that does not
+  end verified. Ctrl+C sets the stop first, then cancels the current action if its command has
+  not started; no further action starts.
+- What is recorded: the approval row's detail starts with `authorized by <id> (<what it allows>)`
+  and says how maintenance was started. Creating and revoking an authorization are not recorded
+  in the database; the file's `created` and the approval rows are the record.
 
 ## Network access (Phase 2)
 
@@ -513,6 +551,14 @@ and cannot change a classification or start an action.
 - The window refuses to close while an action runs, but ending its process (Task Manager, a
   shutdown) does what closing the terminal does: the command may run on, the history keeps it
   open until the next action's recovery, and the window, opened again, names it as open.
+- Any program running as the user can write `authorizations.json`, as it can `policies.json`
+  and the settings: a valid entry it adds is honoured by the next `steward maintain`, which
+  still lists each action with its authorization and asks before it runs anything.
+- In `steward maintain` the action lock is taken and released per action, so between two actions
+  of one run another steward can take it and run an action of its own.
+- Creating and revoking an authorization are not recorded in the database: a hand-made entry
+  could never be, so only the file's `created` and the approval rows that name an
+  authorization say what it allowed.
 - A steward on Windows and a steward inside a WSL distro do not share a lock: each has its own
   data directory, so both could run an action in that distro at once.
 - The wait for an interrupted command reads only the history of the database in use: a steward

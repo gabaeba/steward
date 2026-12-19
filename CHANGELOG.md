@@ -8,6 +8,25 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Added
+
+- Standing authorizations: `steward authorization add` creates one for an environment, npm,
+  pipx or uv, optionally one package, the labels Safe to update and Security update
+  recommended, and at most a minor-version jump, for up to 90 days, after showing what it
+  grants and your yes; `show` and `revoke` list and remove them. They live in
+  `authorizations.json` beside the settings file.
+- `steward maintain` runs, after one yes for the whole list, the actions prepared for approval
+  that an authorization covers, one at a time as `steward apply` runs one, and stops at the
+  first that does not end verified; `--dry-run` shows what it would run.
+- `steward plan`, an action's details and the window's Actions page name the authorization that
+  covers an action; the window's Policies page lists the authorizations and what each covers,
+  and the Overview says how many prepared actions they cover.
+
+### Changed
+
+- A policy rule with `"level": 3` is still refused, now pointing to `steward authorization add`.
+- `steward data delete` says that `authorizations.json` stays.
+
 ## [0.1.3] - 2026-12-19
 
 steward can now run the updates it prepared for approval, after your yes, from the terminal or

@@ -10,6 +10,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use steward_app::actions::{self, Action, Group, Here, Plan, Reinstall, Status};
 use steward_app::apply::{self, Applied, Prepared, Spec};
+use steward_app::authorize::{self, Authorizations};
 use steward_app::check::{CheckOptions, CheckReport};
 use steward_app::policy::{self, Policy};
 use steward_app::settings::{
@@ -71,6 +72,9 @@ pub struct Data {
     pub updates: std::result::Result<Updates, String>,
     /// `policies.json` beside the settings file, or why it is invalid (naming the file).
     pub policy: std::result::Result<Policy, String>,
+    /// `authorizations.json` beside the settings file, or why it is invalid (naming the file).
+    /// The window only reads it.
+    pub authorizations: std::result::Result<Authorizations, String>,
     /// The plan of the same environments ([`planned`]), or why steward refuses to plan.
     pub plan: std::result::Result<Plan, String>,
     /// For each action and reinstall prepared for approval, by id, what Approve and run would
@@ -91,10 +95,10 @@ impl Data {
     }
 }
 
-/// The plan at `now_ms` of the environments `selectors` names, from the settings and policy
-/// files beside `config` as they are at that moment, for a steward running `here`: the window
-/// makes both the plan it shows and the plan after Approve and run this way. Invalid settings or
-/// policies refuse it.
+/// The plan at `now_ms` of the environments `selectors` names, from the settings, policy and
+/// authorization files beside `config` as they are at that moment, for a steward running `here`:
+/// the window makes both the plan it shows and the plan after Approve and run this way. Invalid
+/// settings, policies or authorizations refuse it.
 pub fn planned(
     store: &Store,
     config: &Path,
@@ -104,9 +108,10 @@ pub fn planned(
 ) -> Result<(Plan, Updates)> {
     let settings = Settings::load(config)?;
     let policy = Policy::load(&policy::path(config))?;
+    let auths = Authorizations::load(&authorize::path(config))?;
     let opts = CheckOptions::from_settings(&settings, false);
     let u = steward_app::updates::updates(store, selectors, &opts, &settings.updates, now_ms)?;
-    let plan = actions::plan(store, &u, &policy, here, now_ms)?;
+    let plan = actions::plan(store, &u, &policy, &auths, here, now_ms)?;
     Ok((plan, u))
 }
 
@@ -181,6 +186,8 @@ pub fn load(
     let updates = steward_app::updates::updates(&store, &selectors, opts, periods, now_ms)
         .map_err(|e| format!("{e:#}"));
     let policy = Policy::load(&policy::path(config)).map_err(|e| format!("{e:#}"));
+    let authorizations =
+        Authorizations::load(&authorize::path(config)).map_err(|e| format!("{e:#}"));
     let (plan, prepared) = match planned(&store, config, &selectors, here, now_ms) {
         Ok((plan, u)) => {
             let prepared = prepared_of(&plan, &u, now_ms);
@@ -207,6 +214,7 @@ pub fn load(
         db_bytes,
         updates,
         policy,
+        authorizations,
         plan,
         prepared,
         history,
@@ -859,6 +867,13 @@ pub fn awaiting(
     let blocked = ids
         .filter(|id| matches!(prepared.get(*id), Some(Err(_))))
         .count();
+    // Of those, the ones a standing authorization covers.
+    let covered = plan
+        .actions
+        .iter()
+        .filter(|a| a.authorization.is_some() && a.status == prepared_status)
+        .filter(|a| selected(&a.environment))
+        .count();
     let mut evidence = if total == 0 {
         "Nothing is prepared for approval".to_string()
     } else {
@@ -867,6 +882,12 @@ pub fn awaiting(
     };
     if blocked > 0 {
         evidence.push_str(&format!(". {blocked} cannot run now; see Actions"));
+    }
+    if covered > 0 {
+        evidence.push_str(&format!(
+            ". Covered by an authorization: {covered}; `steward maintain` in a terminal runs \
+             those after one yes for the list"
+        ));
     }
     for n in notes {
         evidence.push_str(&format!(". {n}"));
@@ -1933,6 +1954,8 @@ pub struct ActionRow {
     pub line: String,
     /// `Policy: <outcome>: <why>`; `None` for a refused action and a reinstall.
     pub policy: Option<String>,
+    /// `Authorized: <id> (<text>)` for an action a standing authorization covers.
+    pub authorization: Option<String>,
     /// Prepared for approval: its panel offers Approve and run.
     pub prepared: bool,
 }
@@ -1962,6 +1985,10 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
                         .policy
                         .as_ref()
                         .map(|d| format!("Policy: {}: {}", d.outcome.text(), d.why)),
+                    authorization: a
+                        .authorization
+                        .as_ref()
+                        .map(|x| format!("Authorized: {} ({})", x.id, x.text)),
                     prepared: status == Status::PreparedForApproval,
                 })
                 .collect();
@@ -1989,6 +2016,7 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
                 r.why.clone()
             },
             policy: None,
+            authorization: None,
             prepared: r.status == Status::PreparedForApproval,
         })
         .collect();
@@ -2217,6 +2245,41 @@ pub fn policy_rules(policy: &Policy, plan: Option<&Plan>) -> (Vec<RuleLine>, usi
         .filter(|a| a.policy.as_ref().is_some_and(|d| d.rule.is_none()))
         .count();
     (rules, unmatched)
+}
+
+/// One standing authorization of the Policies page and the actions in its scope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AuthorizationLine {
+    /// `<id> (<state>): <text>`.
+    pub text: String,
+    /// Each action of the plan in its scope: `<id> <heading>: covered`, or why not.
+    pub actions: Vec<String>,
+}
+
+/// Each authorization with its state and, from `plan` when there is one, the actions in its
+/// scope, covered or why not ([`authorize::scope`]).
+pub fn authorization_lines(
+    a: &Authorizations,
+    plan: Option<&Plan>,
+    now_ms: i64,
+) -> Vec<AuthorizationLine> {
+    let empty = Plan::default();
+    authorize::scope(plan.unwrap_or(&empty), a, now_ms)
+        .into_iter()
+        .map(|s| AuthorizationLine {
+            text: format!(
+                "{} ({}): {}",
+                s.authorization.id,
+                s.state.text(),
+                s.authorization.describe()
+            ),
+            actions: s
+                .actions
+                .iter()
+                .map(|(x, covered)| authorize::scope_line(x, covered))
+                .collect(),
+        })
+        .collect()
 }
 
 /// The settings with the "Exclude names" field's text as `check.exclude`: one entry per line or
@@ -3617,6 +3680,10 @@ mod tests {
         let mut plan = npm_plan(vec![level(2)], Label::UpdateWithCaution);
         let skip = npm_plan(vec![level(2)], Label::SkipThisRelease);
         plan.actions.extend(skip.actions);
+        plan.actions[0].authorization = Some(authorize::Authorized {
+            id: "aaaaaaaaaaaa".into(),
+            text: "host npm semver".into(),
+        });
         plan.reinstalls = vec![
             reinstall_in("host", "rrrrrrrrrrrr", Status::Recommended),
             reinstall_in("wsl:Ubuntu", "ssssssssssss", Status::PreparedForApproval),
@@ -3641,7 +3708,12 @@ mod tests {
             Some("Policy: Level 2: rule 1 (global: Level 2) decides")
         );
         assert!(a.prepared);
+        assert_eq!(
+            a.authorization.as_deref(),
+            Some("Authorized: aaaaaaaaaaaa (host npm semver)")
+        );
         let refused = &groups[1].1[0];
+        assert_eq!(refused.authorization, None);
         assert_eq!(
             (refused.line.as_str(), &refused.policy, refused.prepared),
             (
@@ -3764,6 +3836,7 @@ mod tests {
             db_bytes: 0,
             updates: Err("x".into()),
             policy: Ok(Policy::default()),
+            authorizations: Ok(Authorizations::default()),
             plan: Ok(Plan::default()),
             prepared: HashMap::from([("a".to_string(), ok.clone()), ("b".to_string(), ok)]),
             history: Vec::new(),
@@ -4143,6 +4216,84 @@ mod tests {
             a.evidence, "WSL · Ubuntu: 1",
             "the host's action is not selected"
         );
+
+        // It says how many of the prepared actions in the selection an authorization covers.
+        let mut covered = npm_plan(vec![level(2)], Label::SafeToUpdate);
+        covered
+            .actions
+            .extend(npm_plan(vec![level(1)], Label::SafeToUpdate).actions);
+        for a in &mut covered.actions {
+            a.authorization = Some(authorize::Authorized {
+                id: "aaaaaaaaaaaa".into(),
+                text: "host npm semver".into(),
+            });
+        }
+        let covered = Ok(covered);
+        let a = awaiting(&covered, &none_refused, &[], &picked);
+        assert_eq!(
+            a.evidence,
+            "Windows host: 1. Covered by an authorization: 1; `steward maintain` in a terminal \
+             runs those after one yes for the list"
+        );
+        let a = awaiting(&covered, &none_refused, &[], &ubuntu);
+        assert_eq!(a.evidence, "Nothing is prepared for approval");
+    }
+
+    #[test]
+    fn each_authorization_lists_what_it_covers_or_why_not() {
+        let mut plan = npm_plan(vec![level(2)], Label::SafeToUpdate);
+        plan.actions[0].target = "7.7.0".into();
+        let id = plan.actions[0].id.clone();
+        const NOW: i64 = 1_797_000_000_000;
+        let entry = |id: &str, expires: i64| authorize::Authorization {
+            id: id.into(),
+            created: format_utc(NOW - 86_400_000),
+            expires: format_utc(expires),
+            environment: "host".into(),
+            manager: actions::Manager::Npm,
+            package: Some("semver".into()),
+            labels: vec![Label::SafeToUpdate],
+        };
+        let auths = Authorizations {
+            list: vec![
+                entry("aaaaaaaaaaaa", NOW + 1000),
+                entry("bbbbbbbbbbbb", NOW),
+            ],
+            exists: true,
+        };
+        let lines = authorization_lines(&auths, Some(&plan), NOW);
+        let shown: Vec<(&str, Vec<String>)> = lines
+            .iter()
+            .map(|l| (l.text.as_str(), l.actions.clone()))
+            .collect();
+        let text = |id: &str, state: &str, until: i64| {
+            format!(
+                "{id} ({state}): host npm semver; Safe to update; at most a minor-version jump; \
+                 until {}",
+                format_utc(until)
+            )
+        };
+        assert_eq!(
+            shown,
+            [
+                (
+                    text("aaaaaaaaaaaa", "active", NOW + 1000).as_str(),
+                    vec![format!("{id} host npm semver 7.6.2 → 7.7.0: covered")]
+                ),
+                (
+                    text("bbbbbbbbbbbb", "expired", NOW).as_str(),
+                    vec![format!(
+                        "{id} host npm semver 7.6.2 → 7.7.0: not covered: the authorization \
+                         expired at {}",
+                        format_utc(NOW)
+                    )]
+                ),
+            ]
+        );
+        // Without a plan, the entries alone.
+        let alone = authorization_lines(&auths, None, NOW);
+        assert_eq!(alone.len(), 2);
+        assert!(alone.iter().all(|l| l.actions.is_empty()));
     }
 
     /// Open actions are named unless this window runs one; an interrupted one until its
@@ -4359,6 +4510,43 @@ mod tests {
         assert_eq!(b.status, Status::Recommended, "{}", b.why);
         assert!(!there.prepared.contains_key(&b.id));
         assert!(p.disclosure.starts_with(&format!("Action {}:", a.id)));
+        assert_eq!(a.authorization, None);
+        assert!(!data.authorizations.as_ref().unwrap().exists);
+        // An authorization for left-pad covers the minor jump to 1.3.0; the plan names it.
+        let auths = dir.path().join("authorizations.json");
+        let left_pad = authorize::Authorization {
+            id: "aaaaaaaaaaaa".into(),
+            created: format_utc(NOW - 86_400_000),
+            expires: format_utc(NOW + 29 * 86_400_000),
+            environment: "host".into(),
+            manager: actions::Manager::Npm,
+            package: Some("left-pad".into()),
+            labels: vec![Label::SafeToUpdate],
+        };
+        let file = serde_json::json!({ "authorizations": [left_pad] });
+        std::fs::write(&auths, file.to_string()).unwrap();
+        let covered = read(NOW);
+        assert!(covered.authorizations.as_ref().unwrap().exists);
+        let by = covered.plan.as_ref().unwrap().actions[0]
+            .authorization
+            .as_ref();
+        assert_eq!(by.map(|x| x.id.as_str()), Some("aaaaaaaaaaaa"));
+        std::fs::write(&auths, r#"{"authorizations": [{"id": "x"}]}"#).unwrap();
+        let broken = read(NOW);
+        let e = broken.plan.as_ref().unwrap_err();
+        assert!(
+            e.starts_with("steward refuses to plan: invalid authorization file"),
+            "{e}"
+        );
+        assert!(
+            broken
+                .authorizations
+                .as_ref()
+                .unwrap_err()
+                .contains("authorizations.json")
+        );
+        assert!(broken.prepared.is_empty());
+        std::fs::remove_file(&auths).unwrap();
         // The reinstall of what the verified action replaced is prepared too.
         let r = &data.plan.as_ref().unwrap().reinstalls[0];
         assert_eq!(r.status, Status::PreparedForApproval);

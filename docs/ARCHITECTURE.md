@@ -29,7 +29,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -246,8 +246,8 @@ source code or home page).
 strictly (ADR-029 item 3): `deny_unknown_fields` on the file and on each rule, a BOM
 tolerated; each rule names any of `environment` (`host` or `wsl:<valid distro name>`),
 `manager` (a `Manager` id) and `package` (only with `manager`), and gives exactly one of
-`level` (0 to 2; 3 is "not available yet") or `block` (a non-empty reason). Any error names
-the file and the rule's number. Nothing writes the file in pass 1.
+`level` (0 to 2; 3 is refused with a pointer to `steward authorization add`) or `block` (a
+non-empty reason). Any error names the file and the rule's number. Nothing writes the file.
 
 `Policy::evaluate(environment, manager, package)` applies ADR-029 item 4 as amended: of the
 rules that match, a rule is left out when another matching one refines it (names everything it
@@ -260,10 +260,48 @@ Chocolatey ids without case, so a rule cannot miss by spelling. `in_precedence_o
 the rules for `steward policy show`: most fields named first, then blocks, then the lower
 level.
 
+## Standing authorizations (`steward_app::authorize`)
+
+Level 3 (ADR-029 item 2 as amended before pass 4). `authorizations.json` sits beside the
+resolved settings file (`authorize::path(config)`), like `policies.json`, so `--config` and
+tests isolate it. A missing file means no authorizations. `Authorizations::load` reads it
+strictly: `deny_unknown_fields` on the file and on each entry, a BOM tolerated, and each entry
+checked: `id` 12 lowercase hex digits, unique in the file; `created` and `expires` RFC 3339
+in UTC (`parse_utc`), `expires` after `created` and at most 90 days later; `environment`
+`host` or `wsl:<valid distro name>`, never a `docker-desktop*` distro; `manager` npm, pipx
+or uv (a `Manager`, so another name is a parse error and rustup or pip is refused); `package`
+optional, through `Manager::accepts`; `labels` not empty, each `safe_to_update` or
+`security_update_recommended` (`update_with_caution` is refused with its own reason). Any
+error names the file and the entry's number; an invalid file makes `plan`, `apply`,
+`maintain`, `authorization add|revoke` and the window's plan refuse.
+
+`Authorization::explain(action, now)` gives the first reason an authorization does not cover
+an action, in words, and `covers` is `explain(..).is_ok()`: the environment (without case),
+the manager, the package when named (`Manager::same_package`, so PEP 503 for PyPI names), the
+time (`state`: not yet before `created`, active until `expires`, expired from then on), the
+status (prepared for approval; below Level 2 the reason quotes the policy's decision), then
+Level 3's own checks, kept in code ahead of the planner's so a later widening of Level 2 cannot
+widen Level 3: a manager steward runs, user rights, `executable`; then a label it names, and
+at most a minor-version jump under the manager's scheme (npm SemVer, pipx and uv PEP 440): the
+target compares greater than the installed version, is not a pre-release, and `is_major` says
+no (Cargo's caret rule, so 0.22 to 0.23 is a major jump). A version that does not parse is not
+covered. `Authorizations::covering` picks, of those that cover an action, the one with the
+smallest id, so the order of the file never decides; `authorize::mark` sets each action's
+`authorization` (`Authorized`: the id and `describe`). `authorize::scope` lists, per
+authorization, the plan's actions in its scope (environment, manager, package) with covered or
+why not, which `steward authorization show|add`, `steward maintain --dry-run` and the
+window's Policies page print.
+
+`Authorization::new` makes a valid entry from now (whole seconds), 1 to 90 days, its id the
+first 12 hex digits of SHA-256 over its content. `authorize::add` and `authorize::revoke` load
+the file strictly (they never rewrite a file they cannot parse), change it and write it with
+`settings::write_atomic`, the temporary file renamed over it that `Settings::save` uses too.
+
 ## Planner (`steward_app::actions`)
 
 `actions::plan` takes what `updates::updates` judged (the same environments and default as
-`steward updates`) and each environment's latest scan, and returns the actions; the pure core,
+`steward updates`), each environment's latest scan, the policy and the authorizations, and
+returns the actions, each covered one naming its authorization (`authorize::mark`); the pure core,
 `actions::actions`, takes the scans as `Scanned` (machine, WSL state, components) and `Here`
 (the environment steward runs in, from `local_selector()`, and whether it runs on Windows). It
 contacts nothing, writes nothing and runs nothing. For every item with a label:
@@ -315,7 +353,9 @@ rights, preconditions, the registry contact, that package code runs, what else c
 (pipx's injected packages, which stay; uv's recorded requirement, and its `--with` packages, which it removes), the manager's offline listing that
 verifies it, the rollback (a reinstall of the installed version when `installed_offered`, none
 for rustup), and the timeout steward uses (10 minutes for npm, pnpm, pipx, uv and pip, 30
-for rustup, apt and Chocolatey, 60 for cargo).
+for rustup, apt and Chocolatey, 60 for cargo). `action_text` adds, after the policy line, the
+authorization that covers it and that `steward maintain` runs it without asking for this
+action. A reinstall is never covered: it is a type of its own, and `mark` sees only actions.
 
 `actions::reinstalls` (pure; `plan` passes the history and a lookup of stored registry
 answers) lists a reinstall for every action whose newest history row is `verified` while its
@@ -340,9 +380,13 @@ goes back from. Both front ends show that disclosure (the window's `model::discl
 press Approve and run where `steward plan` names `steward apply`) and get the yes their own way (the
 terminal's answer or `--yes`; the window's Approve and run), then call `apply::approved`, which
 does everything after the yes: it makes the plan again with the caller's `planned` closure (the
-settings and policies as they are at that moment), requires the same `Spec` from
-`apply::resolve` (`apply::unchanged`), records the yes as `apply::approval_text` (how it was
-given, plus "; reinstall of action <id>"), runs `apply::run`, scans the environment when the
+settings, policies and authorizations as they are at that moment), requires, when
+`Prepared::authorization` stands in for the yes (set by `maintain::list` only), that the plan
+made again still shows that authorization's id on the action ("authorization <id> no longer
+covers action <id>; nothing was run", recording nothing), requires the same `Spec` from
+`apply::resolve` (`apply::unchanged`), records the yes as `apply::approval_text` ("authorized
+by <id> (<text>); " first when an authorization stands in, since the stored detail is cut to 500
+bytes, then how it was given, plus "; reinstall of action <id>"), runs `apply::run`, scans the environment when the
 command started, and looks for the reinstall a verified action offers. It returns `Applied`
 (outcome, scan, and the reinstall or the error that kept the plan from being made again to look
 for it). An `Err` before the command's start ran nothing (a changed plan, invalid settings or
@@ -369,7 +413,8 @@ action's full identity:
    its manager's timeout plus 90 s in the future, nothing else starts and nothing is recorded.
    It reads the history of the database in use only: another `--db` does not wait.
 4. `approved`, with "approved on the terminal", "approved with --yes" or "approved in the window"
-   (a reinstall adds the original action's id).
+   (a reinstall adds the original action's id), or for `steward maintain` "authorized by <id>
+   (<text>); maintenance started on the terminal" or "... with --yes".
 5. Preconditions, each failure `refused` without running anything: for a distro reached
    through `wsl.exe`, the host's `wsl.exe --list --verbose` lists it as `Running`; for a
    command under `timeout` (a distro, Linux), `[ -x /usr/bin/timeout ]` succeeds; for a unix
@@ -403,6 +448,22 @@ command installs from the registry), plus `UV_PYTHON_DOWNLOADS=never`; a test pi
 derivation. The child runs off steward's console (`CREATE_NO_WINDOW`, or its own process
 group), so Ctrl+C reaches only steward: the CLI listens for it, cancels before the start, and
 afterwards says when the timeout ends the command. The window's Cancel does the same.
+
+## Maintenance (`steward_app::maintain`)
+
+`maintain::list(plan, updates, now)` takes every action of the plan that names an
+authorization, in plan order, through `apply::prepare`: what it accepts goes to `run` with
+`Prepared::authorization` set, what it refuses (such as answers older than 24 hours) to
+`skipped` with the reason. `maintain::run_all(items, stop, slot, one)` runs them in order
+with `one` (the CLI's closure prints the disclosure and calls `apply::approved`), which gets
+the item and its own `Cancel`. For each item it first puts a new `Cancel` in `slot` (a
+`Mutex<Arc<Cancel>>`), then reads `stop`, so a Ctrl+C handled after that read reaches the item
+about to run; `maintain::interrupt` (the CLI's Ctrl+C handler) sets `stop` first, then
+requests the slot's `Cancel`. It stops before the next item once `stop` is set, and after the
+first result that is an error or does not end verified, and returns the results and the ids not
+run. `one` is synchronous (the CLI blocks on its runtime inside it), and every action goes
+through `apply::approved`, so the lock, recovery, the crash wait and the history are the same
+as for `steward apply`; the lock is taken and released per action.
 
 ## Settings (`steward_app::settings`)
 
@@ -455,7 +516,7 @@ notification decision, which links may open (`openable`), the settings fields
 card (`running_copy`, `update_result`), what may start while something else runs
 (`refused`, `close_refused`, `approve_refused`, `cancel_text`), and the actions, policies and
 history (`planned`, `action_groups`, `plan_counts`, `disclosure`, `awaiting`, `action_notes`,
-`history_lines`, `policy_rules`, `push_line`, `applied_lines`).
+`history_lines`, `policy_rules`, `authorization_lines`, `push_line`, `applied_lines`).
 
 Threads and data flow:
 
@@ -517,11 +578,13 @@ Threads and data flow:
   and `steward_app::delete_notification_registration` removes that key for both
   front ends when they delete the default database and its `DisplayName` is `steward`. macOS shows no notification
   without an app bundle.
-- Actions: `model::load` also reads `policies.json` beside the settings file
-  (`policy::path`), the action history and the open actions (`Store::unfinished_actions`), and
-  makes the plan with `model::planned`: the settings and policy files as they are at that
-  moment, the environments `checkable` gives, `actions::plan` with `Here::current()`; invalid
-  settings or policies make it "steward refuses to plan" with the file's error. For every action
+- Actions: `model::load` also reads `policies.json` and `authorizations.json` beside the
+  settings file (`policy::path`, `authorize::path`), the action history and the open actions
+  (`Store::unfinished_actions`), and makes the plan with `model::planned`: the settings, policy
+  and authorization files as they are at that moment, the environments `checkable` gives,
+  `actions::plan` with `Here::current()`; invalid settings, policies or authorizations make it
+  "steward refuses to plan" with the file's error. The window only reads `authorizations.json`:
+  no control writes it or starts `steward maintain`. For every action
   and reinstall prepared for approval it keeps `apply::prepare`'s result by id, so Approve and
   run is enabled only under the disclosure that is open, when that is `Ok` and
   `model::refused(Op::Action, ...)` is `None` (`model::approve_refused`); its reason shows
@@ -552,12 +615,15 @@ Threads and data flow:
 Views: Overview, Environments, Inventory (a virtualized `uniform_list`, so
 only the visible rows are built), Changes, Updates (the labelled update groups and
 an evidence panel drawn from `updates::explanation`), Actions (the plan grouped as `steward
-plan` lists it, each row with its policy decision and Review, the running or last action, the
-doubtful actions and the action history as runs with a state filter), Policies (read-only: the
-file, its error, the rules in precedence order with the actions each decides, the precedence and
-the default level), Health and Settings, plus an empty state when there is no database. The
-Overview's "Actions awaiting approval?" counts what is prepared for approval per environment
-(`model::awaiting`) and names open and interrupted actions (`model::action_notes`). The environment selector in the
+plan` lists it, each row with its policy decision, the authorization that covers it and Review,
+the running or last action, the doubtful actions and the action history as runs with a state
+filter), Policies (read-only: the file, its error, the rules in precedence order with the actions
+each decides, the precedence and the default level; then `authorizations.json`, its error, and
+each authorization with its state, its text and the plan's actions in its scope, covered or why
+not, `model::authorization_lines`), Health and Settings, plus an empty state when there is no
+database. The Overview's "Actions awaiting approval?" counts what is prepared for approval per
+environment (`model::awaiting`), says how many of those an authorization covers, and names open
+and interrupted actions (`model::action_notes`). The environment selector in the
 sidebar ("All environments", the host, then the WSL distributions) filters
 every page. Searching switches to Inventory. Light and dark palettes come
 from the approved mockup; "System" follows `window.appearance()` and

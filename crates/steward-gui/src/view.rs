@@ -21,11 +21,10 @@ use gpui::{
 use steward_app::actions::Here;
 use steward_app::apply::{self, Applied, Cancel, Prepared, Spec};
 use steward_app::check::{self, CheckOptions, CheckReport, Plan};
-use steward_app::policy;
 use steward_app::settings::{HISTORY_RANGE, OpenOn, Settings, Stopped, Theme, UpdateSettings};
 use steward_app::update::{self, Kind, Report};
 use steward_app::updates::{self, Judged, Label, NOT_JUDGED, Updates};
-use steward_app::{ScanOptions, ScanResult};
+use steward_app::{ScanOptions, ScanResult, authorize, policy};
 use steward_core::text::{format_day, now_ms};
 use steward_core::{ComponentKind, EnvKind, Finding, Severity};
 use steward_online::Source;
@@ -1229,9 +1228,12 @@ impl Root {
         let detail = format!(
             "This deletes the database {} with all scan history, stored answers and the \
              history of maintenance actions, the settings file {}{registry}. It cannot be \
-             undone.",
+             undone. {} and {} stay: delete them by hand, or revoke each authorization with \
+             `steward authorization revoke`.",
             self.db.display(),
-            self.config.display()
+            self.config.display(),
+            policy::path(&self.config).display(),
+            authorize::path(&self.config).display()
         );
         let answer = window.prompt(
             PromptLevel::Critical,
@@ -2747,8 +2749,10 @@ impl Root {
                     )
                     .child(div().pt_1().text_xs().text_color(p.muted).child(format!(
                         "{note}. steward runs an action only after you press Approve and run \
-                         under its disclosure; it runs npm, pipx and uv with your user rights, \
-                         one at a time, and records every step in the action history."
+                         under its disclosure, or `steward maintain` in a terminal runs the ones \
+                         an authorization covers after one yes for the list; it runs npm, pipx \
+                         and uv with your user rights, one at a time, and records every step in \
+                         the action history."
                     ))),
                 )
             }
@@ -2814,6 +2818,9 @@ impl Root {
             .child(div().font_family(MONO).text_xs().child(row.line.clone()))
             .when_some(row.policy.clone(), |d, policy| {
                 d.child(div().text_xs().text_color(p.muted).child(policy))
+            })
+            .when_some(row.authorization.clone(), |d, authorized| {
+                d.child(div().text_xs().text_color(p.muted).child(authorized))
             })
             .when_some(prepared.and_then(|r| r.as_ref().err()), |d, why| {
                 d.child(div().text_xs().text_color(p.danger).child(why.clone()))
@@ -3025,6 +3032,7 @@ impl Root {
                              scans, checks and labels keep working.",
                             )),
                     )
+                    .child(self.authorizations_card(d, cx))
                     .into_any_element();
             }
         };
@@ -3079,7 +3087,67 @@ impl Root {
             ))),
             Err(e) => list.child(div().text_color(p.danger).child(e.clone())),
         };
-        page.child(list).into_any_element()
+        page.child(list)
+            .child(self.authorizations_card(d, cx))
+            .into_any_element()
+    }
+
+    /// `authorizations.json` as steward reads it: each standing authorization with its state and
+    /// what it covers. Read-only.
+    fn authorizations_card(&self, d: &Data, cx: &Context<Self>) -> Div {
+        let p = *cx.global::<Palette>();
+        let path = authorize::path(&self.config);
+        let mut card = card(p).gap_1().child(heading2(
+            "authorizations",
+            "Standing authorizations (Level 3)",
+        ));
+        let auths = match &d.authorizations {
+            Ok(a) => a,
+            Err(e) => {
+                return card.border_color(p.danger).child(e.clone()).child(
+                    div().text_color(p.muted).child(
+                        "steward plans and runs nothing while the authorization file is \
+                         invalid; scans, checks and labels keep working.",
+                    ),
+                );
+            }
+        };
+        card = card.child(authorize::note(&path, auths.exists));
+        if auths.list.is_empty() {
+            card = card.child(div().text_color(p.muted).child("No authorization."));
+        }
+        for line in model::authorization_lines(auths, d.plan.as_ref().ok(), now_ms()) {
+            card = card
+                .child(
+                    div()
+                        .pt_1()
+                        .border_t_1()
+                        .border_color(p.line)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(line.text),
+                )
+                .when(line.actions.is_empty(), |c| {
+                    c.child(
+                        div()
+                            .pl_3()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child("No action of the plan is in its scope."),
+                    )
+                })
+                .children(
+                    line.actions
+                        .into_iter()
+                        .map(|a| div().pl_3().text_xs().font_family(MONO).child(a)),
+                );
+        }
+        card.child(div().pt_2().text_color(p.muted).child(
+            "An authorization covers an action a policy prepared for approval in its scope, with \
+             a label it names and at most a minor-version jump, until it expires; \
+             `steward maintain` in a terminal runs those after one yes for the list. Nothing in \
+             this window writes the file or runs them: create and revoke them with \
+             `steward authorization add` and `steward authorization revoke`.",
+        ))
     }
 
     fn health(&self, cx: &Context<Self>) -> AnyElement {

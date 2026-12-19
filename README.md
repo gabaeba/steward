@@ -24,8 +24,11 @@ said yes ([Updating steward](#updating-steward)). Phase 3 has started: `steward 
 prepares updates with their exact commands, under your policies, and runs nothing
 ([Planning updates](#planning-updates)); `steward apply` runs one npm, pipx or uv update
 prepared for approval after your yes, and records it in an append-only history
-([Running an action](#running-an-action)); the window shows the same actions, policies and
-history, and runs an action the same way ([Desktop window](#desktop-window)). See
+([Running an action](#running-an-action)); `steward maintain` runs, after one yes for the list,
+the prepared actions a standing authorization you created covers
+([Standing authorizations](#standing-authorizations)); the window shows the same actions,
+policies, authorizations and history, and runs an action the same way
+([Desktop window](#desktop-window)). See
 [docs/ROADMAP.md](docs/ROADMAP.md), [docs/PROGRESS.md](docs/PROGRESS.md) and
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -223,6 +226,7 @@ steward plan --env host --env wsl:Ubuntu-26.04     # actions by status, then wha
 steward plan 1a2b3c4d5e6f                          # everything about one action, by its id
 steward policy path                                # where policies.json is, and whether it exists
 steward policy show                                # its rules, the most specific first
+steward authorization show                         # standing authorizations and what each covers
 ```
 
 An action shows its command, where to run it and with which rights, what must still be true
@@ -275,7 +279,8 @@ gives exactly one of `level` or `block` (with its reason):
 | 1 | recommend it: run the command yourself (the default) |
 | 2 | prepare it for approval: `steward apply` runs it after your yes; steward never runs rustup, apt, Chocolatey, cargo, pip or pnpm |
 
-Level 3 is not available yet and is refused. A rule overrides another only when it names
+`"level": 3` is refused: Level 3 is a standing authorization instead
+([Standing authorizations](#standing-authorizations)). A rule overrides another only when it names
 everything the other names, with the same values, and more. Of the rules that match an action
 and are not overridden, a block beats a level and the lower level beats the higher, so the
 order of the file never matters. In the example, the block for the distro beats the npm rule
@@ -323,6 +328,66 @@ own checks and the scan after run apart from the terminal's Ctrl+C too. The hist
 keeps every approval, start and result with its exit code, duration and, on failure, the
 manager's first error line; it is append-only and never pruned. A verified update offers its
 reinstall in the plan, which you approve on its own id.
+
+## Standing authorizations
+
+A standing authorization (Level 3) lets `steward maintain` run, after one yes for the whole
+list instead of one per action, the actions a policy already prepared for approval in its
+scope. Policies still decide what may be prepared; an authorization only removes the
+per-action question. steward runs nothing by itself: there is no schedule yet.
+
+```sh
+steward authorization add --manager npm --package semver         # shows what it grants, then asks
+steward authorization add --env wsl:Ubuntu-26.04 --manager uv --label safe-to-update \
+    --label security-update-recommended --days 7 --yes
+steward authorization show                                       # each one, its state and what it covers
+steward authorization revoke 3f2a1b0c9d8e                        # takes it away, without asking
+steward authorization path
+steward maintain --dry-run                                       # what would run, every disclosure, what each covers
+steward maintain                                                 # lists, asks "Run these N actions now?", runs them
+```
+
+An authorization names one environment (`--env`, default the one steward runs in), one manager
+steward runs (npm, pipx or uv), optionally one package, the labels it allows (Safe to update by
+default, Security update recommended when you add it; Update with caution is never allowed) and
+how long it lasts (`--days`, 1 to 90, default 30). It always allows at most a minor-version
+jump: no new major version (for 0.x, a new minor counts as one), no pre-release, never a
+downgrade, never a reinstall. `steward authorization add` shows what it grants and asks
+"Create this authorization?" (or needs `--yes`); `revoke` takes it away without asking.
+
+They live in `authorizations.json` beside the settings file, read as strictly as
+`policies.json`: an invalid file makes `steward plan`, `apply` and `maintain` stop and name
+the file and the entry. You can also edit it by hand:
+
+```json
+{
+  "authorizations": [
+    {
+      "id": "3f2a1b0c9d8e",
+      "created": "2026-12-19T10:00:00Z",
+      "expires": "2027-01-18T10:00:00Z",
+      "environment": "host",
+      "manager": "npm",
+      "package": "semver",
+      "labels": ["safe_to_update"]
+    }
+  ]
+}
+```
+
+`steward plan` marks each covered action `authorized by <id>`, and its disclosure names the
+authorization. `steward maintain` (same `--env` and default as `steward plan`) lists every
+covered action with its exact command and authorization, and the covered ones it will not run
+and why (such as answers older than 24 hours). After one yes ("Run these N actions now?", or
+`--yes`; never without a terminal or with `--json` unless you pass `--yes`) it runs them one
+at a time, in plan order, exactly as `steward apply` runs one, after showing each one's
+disclosure; the plan is made again before each and must still give the same command, covered by
+the same authorization. It stops at the first action that does not end verified. Ctrl+C cancels
+the current action until its command starts, and no further action starts. The history records
+each approval as "authorized by <id> (<what it allows>); maintenance started on the terminal".
+The desktop window shows the authorizations and what each covers on its Policies page, and the
+covered actions on Actions, but never creates one or starts maintenance. `steward data delete`
+keeps `authorizations.json` and says so.
 
 ## Updating steward
 
@@ -421,9 +486,13 @@ afterwards the window says when its timeout ends it. While an action runs the wi
 close and starts nothing else, and an action does not start while a scan, an online check, a
 deletion or an update runs or is open. The action history below lists every run, newest first,
 filtered by state, and Overview's "Actions awaiting approval?" counts what is prepared and names
-actions left open or interrupted. Policies shows `policies.json` as steward reads it, or why it is
-invalid: the rules, most specific first, and the actions each decides. The window never writes
-that file; edit it, and Actions and Policies read it again when you open them.
+actions left open or interrupted, and how many of the prepared ones an authorization covers.
+Policies shows `policies.json` as steward reads it, or why it is invalid: the rules, most
+specific first, and the actions each decides; then `authorizations.json`: each standing
+authorization with its state and the actions it covers, or why not. Each covered action on
+Actions names its authorization. The window never writes either file and never starts
+`steward maintain`; edit them (or use `steward authorization`), and Actions and Policies read
+them again when you open them.
 
 ```sh
 cargo run --release -p steward-gui
@@ -555,7 +624,9 @@ findings, paths) and expected findings, the machine's hostname and hardware
 summary, the stored answers of online checks with their failed attempts, and the
 history of maintenance actions (`actions`). It refuses to overwrite a file unless
 you pass `--force`. `data delete` deletes the action history with the database.
-`data delete` leaves the settings file and `policies.json` in place. In the window, Settings >
+`data delete` leaves the settings file, `policies.json` and `authorizations.json` in place, and
+says so for `authorizations.json`, which still lets `steward maintain` run what it covers. The
+window's deletion also leaves both files. In the window, Settings >
 Data and privacy has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the
 settings file.

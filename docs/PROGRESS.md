@@ -1313,6 +1313,24 @@ The updater's first real updates, with the NSIS setup only (per user; no MSI), o
   `data\`, with the downloaded 0.1.3 setup (11.8 MB), which was then deleted by hand. No
   settings file and no notification key were created.
 
+## Phase 3, pass 4: standing authorizations (2026-12-19)
+
+Level 3 as decided before pass 4 (ADR-029, amended; the decisions wait for confirmation):
+`authorizations.json` beside the settings file, parsed strictly (`steward_app::authorize`);
+`steward authorization path|show|add|revoke`, where `add` shows what it grants and asks or
+needs `--yes`; `steward maintain`, which lists the prepared actions an active authorization
+covers and, after one yes for the list, runs them one at a time through `apply::approved`
+(`steward_app::maintain`), stopping at the first that does not end verified; the plan, the
+disclosure and the approval row naming the authorization; and the window showing them
+read-only (the Actions rows, the Policies page, the Overview's count). No schema change.
+`steward data delete` keeps `authorizations.json` and says so.
+
+Built on `development`, not released. No real maintenance run yet: every test uses fake
+runners, temp files and a temp `--config`, and none passes a yes to `steward maintain`. The
+gates on Windows and in WSL, the mutation runs (`mutate-p3a.js`, and `mutate-p3.js` and
+`mutate-p3w.js` with their anchors moved), a review in a fresh context and the real runs are
+pending.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

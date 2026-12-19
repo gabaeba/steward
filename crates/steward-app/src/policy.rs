@@ -138,7 +138,10 @@ impl Rule {
         match (self.level, &self.block) {
             (Some(_), Some(_)) => bail!("a rule gives a level or a block, not both"),
             (None, None) => bail!("a rule needs a level or a block"),
-            (Some(3), None) => bail!("Level 3 is not available yet"),
+            (Some(3), None) => bail!(
+                "Level 3 is not a policy level: give a policy Level 2 and create a standing \
+                 authorization with `steward authorization add`"
+            ),
             (Some(l), None) if l > 3 => bail!("level must be 0, 1 or 2, not {l}"),
             (None, Some(reason)) if reason.trim().is_empty() => {
                 bail!("a block needs its reason")
@@ -384,7 +387,8 @@ mod tests {
             ),
             (
                 "{\"rules\":[{\"level\":3}]}",
-                "Level 3 is not available yet",
+                "Level 3 is not a policy level: give a policy Level 2 and create a standing \
+                 authorization with `steward authorization add`",
             ),
             ("{\"rules\":[{\"level\":7}]}", "level must be 0, 1 or 2"),
             ("{\"rules\":[{\"level\":-1}]}", "invalid policy file"),

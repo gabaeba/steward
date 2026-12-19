@@ -8,7 +8,8 @@ use steward_app::actions::{
     self, Action, Group, Reinstall, Status, action_heading, action_text, label_words,
     reinstall_heading, reinstall_text,
 };
-use steward_app::apply::{Outcome, Spec};
+use steward_app::apply::{Applied, Outcome, Spec};
+use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
@@ -16,7 +17,7 @@ use steward_app::policy::{self, Policy};
 use steward_app::settings::UpdateSettings;
 use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
-use steward_app::{EnvironmentRow, ScanOutcome, ScanResult};
+use steward_app::{EnvironmentRow, ScanOutcome, ScanResult, maintain};
 use steward_core::diff::{Changes, Direction};
 use steward_core::evidence::Evidence;
 use steward_core::text::{format_day as day, format_utc};
@@ -1175,7 +1176,14 @@ fn groups_text(groups: &[Group]) -> String {
     format!("{n} ({})", parts.join("; "))
 }
 
-pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, json: bool) {
+/// `policies` and `authorizations`: each file's path and whether it exists.
+pub fn print_plan(
+    plan: &actions::Plan,
+    (path, exists): (&Path, bool),
+    authorizations: (&Path, bool),
+    now_ms: i64,
+    json: bool,
+) {
     let count = |s: Status| plan.actions.iter().filter(|a| a.status == s).count();
     let names = |g: &[Group]| g.iter().map(|g| g.names.len()).sum::<usize>();
     if json {
@@ -1195,6 +1203,7 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
                 "scanned_at": format_utc(*at),
             })).collect::<Vec<_>>(),
             "policies": { "path": path, "exists": exists },
+            "authorizations": { "path": authorizations.0, "exists": authorizations.1 },
             "counts": counts,
             "actions": plan.actions,
             "reinstalls": plan.reinstalls,
@@ -1212,6 +1221,7 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
         );
     }
     println!("{}", policy::note(path, exists));
+    println!("{}", authorize::note(authorizations.0, authorizations.1));
     for status in Status::ALL {
         let listed: Vec<&Action> = plan.actions.iter().filter(|a| a.status == status).collect();
         if listed.is_empty() {
@@ -1225,7 +1235,12 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
         };
         println!("{heading} ({}):", listed.len());
         for a in listed {
-            println!("  {}  {}  {}", a.id, action_heading(a), label_words(a));
+            let by = a
+                .authorization
+                .as_ref()
+                .map(|x| format!("  authorized by {}", x.id))
+                .unwrap_or_default();
+            println!("  {}  {}  {}{by}", a.id, action_heading(a), label_words(a));
             match (&a.command, status) {
                 (Some(c), Status::PreparedForApproval | Status::Recommended) => {
                     println!("      {}", c.line)
@@ -1255,6 +1270,12 @@ pub fn print_plan(plan: &actions::Plan, path: &Path, exists: bool, now_ms: i64, 
     }
     if plan.actions.is_empty() && plan.not_proposed.is_empty() && plan.no_action.is_empty() {
         println!("Nothing to plan: no update has a label; run `steward check` first.");
+    }
+    if plan.actions.iter().any(|a| a.authorization.is_some()) {
+        println!(
+            "`steward maintain` runs the actions an authorization covers after one yes for the \
+             list."
+        );
     }
     println!(
         "`steward plan ID` shows everything about an action, and `steward apply ID` runs one \
@@ -1314,6 +1335,33 @@ pub fn print_history(rows: &[ActionEvent], json: bool) {
     }
 }
 
+fn applied_json(
+    spec: &Spec,
+    outcome: &Outcome,
+    scan: Option<Result<&ScanOutcome, String>>,
+    reinstall: &Result<Option<Reinstall>, String>,
+) -> Value {
+    let scan = scan.map(|s| match s {
+        Ok(o) => json!({ "scan_id": o.scan_id, "changes": o.changes }),
+        Err(e) => json!({ "error": e }),
+    });
+    // Like the scan: no reinstall is null, a plan that could not be made again an error.
+    let reinstall = match reinstall {
+        Ok(r) => json!(r),
+        Err(e) => json!({ "error": e }),
+    };
+    json!({
+        "action": spec.id,
+        "environment": spec.environment,
+        "state": outcome.state.as_str(),
+        "exit_code": outcome.exit_code,
+        "duration_ms": outcome.duration_ms,
+        "detail": outcome.detail,
+        "scan": scan,
+        "reinstall": reinstall,
+    })
+}
+
 /// How `steward apply` ended, then the changes of the scan after it.
 pub fn print_applied(
     spec: &Spec,
@@ -1323,25 +1371,7 @@ pub fn print_applied(
     json: bool,
 ) {
     if json {
-        let scan = scan.map(|s| match s {
-            Ok(o) => json!({ "scan_id": o.scan_id, "changes": o.changes }),
-            Err(e) => json!({ "error": e }),
-        });
-        // Like the scan: no reinstall is null, a plan that could not be made again an error.
-        let reinstall = match reinstall {
-            Ok(r) => json!(r),
-            Err(e) => json!({ "error": e }),
-        };
-        print_json(&json!({
-            "action": spec.id,
-            "environment": spec.environment,
-            "state": outcome.state.as_str(),
-            "exit_code": outcome.exit_code,
-            "duration_ms": outcome.duration_ms,
-            "detail": outcome.detail,
-            "scan": scan,
-            "reinstall": reinstall,
-        }));
+        print_json(&applied_json(spec, outcome, scan, reinstall));
         return;
     }
     let took = outcome
@@ -1423,6 +1453,312 @@ pub fn print_policy(p: &Policy, path: &Path, json: bool) {
         println!("  rule {n} ({}): {}", r.specificity(), r.describe());
     }
     println!("{}", policy::PRECEDENCE);
+}
+
+pub fn print_authorization_path(path: &Path, json: bool) {
+    let exists = path.exists();
+    if json {
+        print_json(&json!({ "authorizations": path, "exists": exists }));
+    } else if exists {
+        println!("{}", path.display());
+    } else {
+        println!(
+            "{} (does not exist; no action runs without its own yes)",
+            path.display()
+        );
+    }
+}
+
+/// Each authorization with its state and text and, from `plan`, the actions in its scope,
+/// covered or why not.
+fn authorizations_json(a: &Authorizations, plan: Option<&actions::Plan>, now_ms: i64) -> Value {
+    let empty = actions::Plan::default();
+    let scope = authorize::scope(plan.unwrap_or(&empty), a, now_ms);
+    let entries: Vec<Value> = scope
+        .iter()
+        .map(|s| {
+            let mut v = json!(s.authorization);
+            v["state"] = json!(s.state);
+            v["text"] = json!(s.authorization.describe());
+            if plan.is_some() {
+                v["actions"] = s
+                    .actions
+                    .iter()
+                    .map(|(x, covered)| {
+                        json!({
+                            "id": x.id,
+                            "heading": action_heading(x),
+                            "covered": covered.is_ok(),
+                            "why": covered.as_ref().err(),
+                        })
+                    })
+                    .collect();
+            }
+            v
+        })
+        .collect();
+    json!(entries)
+}
+
+/// [`authorize::scope_text`], or why there is no plan to say it from.
+fn scope_lines(
+    a: &Authorizations,
+    plan: Option<&Result<actions::Plan, String>>,
+    now_ms: i64,
+) -> String {
+    if let Some(Ok(plan)) = plan {
+        return authorize::scope_text(plan, a, now_ms);
+    }
+    let mut t: String = a
+        .list
+        .iter()
+        .map(|x| {
+            format!(
+                "  {} ({}): {}\n",
+                x.id,
+                x.state(now_ms).text(),
+                x.describe()
+            )
+        })
+        .collect();
+    if let Some(Err(e)) = plan {
+        t.push_str(&format!(
+            "steward could not plan to say what each covers: {e}\n"
+        ));
+    }
+    t
+}
+
+/// `steward authorization show`. `plan`: `None` without a database.
+pub fn print_authorizations(
+    a: &Authorizations,
+    path: &Path,
+    plan: Option<&Result<actions::Plan, String>>,
+    now_ms: i64,
+    json: bool,
+) {
+    if json {
+        print_json(&json!({
+            "authorizations": path,
+            "exists": a.exists,
+            "entries": authorizations_json(a, plan.and_then(|p| p.as_ref().ok()), now_ms),
+            "plan_error": plan.and_then(|p| p.as_ref().err()),
+        }));
+        return;
+    }
+    println!("{}", authorize::note(path, a.exists));
+    if a.list.is_empty() {
+        println!("No authorization.");
+    }
+    print!("{}", scope_lines(a, plan, now_ms));
+    println!(
+        "An authorization covers an action a policy prepared for approval in its scope, with a \
+         label it names and at most a minor-version jump, until it expires; `steward maintain` \
+         runs those after one yes for the list. steward runs nothing by itself."
+    );
+}
+
+/// What `steward authorization add` grants, shown before it asks.
+pub fn grant_text(a: &Authorization, path: &Path) -> String {
+    format!(
+        "Authorization {id}: {text}\n\
+         \x20 Grants: `steward maintain` runs, after one yes for its list and without asking for \
+         each action, every action a policy prepared for approval in {env} with {manager}{package}, \
+         labelled {labels}, that jumps at most a minor version (no new major version, no \
+         pre-release, never a reinstall), from {created} until {expires}\n\
+         \x20 Never: Update with caution, a reinstall, administrator or root rights, or anything \
+         a policy did not prepare for approval; steward never runs it by itself\n\
+         \x20 Revoke: `steward authorization revoke {id}`, or delete the entry from {path}\n",
+        id = a.id,
+        text = a.describe(),
+        env = a.environment,
+        manager = a.manager.id(),
+        package = a
+            .package
+            .as_deref()
+            .map(|p| format!(" for {p}"))
+            .unwrap_or_default(),
+        labels = a
+            .labels
+            .iter()
+            .map(|l| l.text())
+            .collect::<Vec<_>>()
+            .join(" or "),
+        created = a.created,
+        expires = a.expires,
+        path = path.display(),
+    )
+}
+
+/// After `steward authorization add`: the new entry and what it covers now.
+pub fn print_added(
+    added: &Authorizations,
+    path: &Path,
+    plan: Option<&Result<actions::Plan, String>>,
+    now_ms: i64,
+    json: bool,
+) {
+    if json {
+        print_json(&json!({
+            "authorizations": path,
+            "added": authorizations_json(added, plan.and_then(|p| p.as_ref().ok()), now_ms),
+            "plan_error": plan.and_then(|p| p.as_ref().err()),
+        }));
+        return;
+    }
+    println!("Added to {}:", path.display());
+    print!("{}", scope_lines(added, plan, now_ms));
+}
+
+pub fn print_revoked(gone: &Authorization, path: &Path, json: bool) {
+    if json {
+        print_json(&json!({ "authorizations": path, "revoked": gone }));
+    } else {
+        println!(
+            "Revoked authorization {} ({}) in {}.",
+            gone.id,
+            gone.describe(),
+            path.display()
+        );
+    }
+}
+
+/// What `steward maintain` lists before it asks: each action to run with its command and
+/// authorization, then the covered ones it will not run and why.
+pub fn maintain_text(
+    listed: &maintain::Listed,
+    plan: &actions::Plan,
+    path: &Path,
+    exists: bool,
+) -> String {
+    let mut t = format!("{}\n", authorize::note(path, exists));
+    if listed.run.is_empty() {
+        t.push_str(
+            "Nothing to run: no action prepared for approval is covered by an active \
+             authorization (`steward maintain --dry-run` says what each one covers).\n",
+        );
+    } else {
+        t.push_str(&format!("To run, in this order ({}):\n", listed.run.len()));
+    }
+    for p in &listed.run {
+        let a = plan.actions.iter().find(|a| a.id == p.spec.id);
+        let heading = a.map(action_heading).unwrap_or_default();
+        let label = a.map(label_words).unwrap_or_default();
+        let line = a.and_then(|a| a.command.as_ref()).map(|c| c.line.as_str());
+        t.push_str(&format!("  {}  {heading}  {label}\n", p.spec.id));
+        t.push_str(&format!("      {}\n", line.unwrap_or_default()));
+        if let Some(x) = &p.authorization {
+            t.push_str(&format!("      authorized by {} ({})\n", x.id, x.text));
+        }
+    }
+    if !listed.skipped.is_empty() {
+        t.push_str(&format!("Covered, not run ({}):\n", listed.skipped.len()));
+        for (id, heading, why) in &listed.skipped {
+            t.push_str(&format!("  {id}  {heading}: {why}\n"));
+        }
+    }
+    t
+}
+
+pub fn print_maintain_dry_run(
+    listed: &maintain::Listed,
+    plan: &actions::Plan,
+    a: &Authorizations,
+    path: &Path,
+    now_ms: i64,
+    json: bool,
+) {
+    if json {
+        let run: Vec<Value> = listed
+            .run
+            .iter()
+            .map(|p| json!({ "id": p.spec.id, "authorization": p.authorization, "disclosure": p.disclosure }))
+            .collect();
+        let skipped: Vec<Value> = listed
+            .skipped
+            .iter()
+            .map(|(id, heading, why)| json!({ "id": id, "heading": heading, "why": why }))
+            .collect();
+        print_json(&json!({
+            "authorizations": { "path": path, "exists": a.exists },
+            "run": run,
+            "skipped": skipped,
+            "scope": authorizations_json(a, Some(plan), now_ms),
+        }));
+        return;
+    }
+    print!("{}", maintain_text(listed, plan, path, a.exists));
+    for p in &listed.run {
+        print!("{}", p.disclosure);
+    }
+    if !a.list.is_empty() {
+        println!("What each authorization covers:");
+        print!("{}", authorize::scope_text(plan, a, now_ms));
+    }
+    println!("Dry run: steward ran nothing and wrote nothing.");
+}
+
+/// How one action of `steward maintain` ended, as `steward apply` says it.
+pub fn print_maintained_one(spec: &Spec, applied: &anyhow::Result<Applied>) {
+    let Ok(a) = applied else {
+        return;
+    };
+    print_applied(
+        spec,
+        &a.outcome,
+        a.scan.as_ref().map(|s| s.as_ref().map_err(Clone::clone)),
+        &a.reinstall,
+        false,
+    );
+    if let Err(why) = &a.reinstall {
+        eprintln!("No reinstall is offered: steward could not plan again: {why}");
+    }
+}
+
+/// The end of `steward maintain`: what ran (with --json) and what did not run.
+pub fn print_maintained(
+    listed: &maintain::Listed,
+    plan: &actions::Plan,
+    results: &[anyhow::Result<Applied>],
+    not_run: &[String],
+    json: bool,
+) {
+    let heading = |id: &str| {
+        plan.actions
+            .iter()
+            .find(|a| a.id == id)
+            .map(action_heading)
+            .unwrap_or_default()
+    };
+    if json {
+        let ran: Vec<Value> = listed
+            .run
+            .iter()
+            .zip(results)
+            .map(|(p, r)| match r {
+                Ok(a) => applied_json(
+                    &p.spec,
+                    &a.outcome,
+                    a.scan.as_ref().map(|s| s.as_ref().map_err(Clone::clone)),
+                    &a.reinstall,
+                ),
+                Err(e) => json!({ "action": p.spec.id, "error": format!("{e:#}") }),
+            })
+            .collect();
+        let skipped: Vec<Value> = listed
+            .skipped
+            .iter()
+            .map(|(id, heading, why)| json!({ "id": id, "heading": heading, "why": why }))
+            .collect();
+        print_json(&json!({ "actions": ran, "not_run": not_run, "skipped": skipped }));
+        return;
+    }
+    if !not_run.is_empty() {
+        println!("Not run ({}):", not_run.len());
+        for id in not_run {
+            println!("  {id}  {}", heading(id));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -380,7 +380,7 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 | 1 | Policies (`policies.json`, levels 0 to 2, precedence, mandatory restrictions) and the planner: `steward plan` prepares actions with their exact commands and executes nothing | released in 0.1.2 (2026-12-18) |
 | 2 | Approvals, the audit history (schema v9) and execution of npm global, pipx and uv tool updates as the user (rustup stays plan-only, ADR-029 item 1), with verification, locking and recovery, in the environment steward runs in and from Windows in running WSL distros; reinstalls as actions of their own | released in 0.1.3 (2026-12-19); real runs with throwaway packages verified on the Windows host, in WSL from Windows and with a Linux build inside WSL (2026-12-18) |
 | 3 | The window's Actions and Policies pages | released in 0.1.3 (2026-12-19); on this PC (2026-12-18) UI Automation opened both pages and every disclosure, and an npm update was approved and verified through Approve and run |
-| 4 | Level 3 standing authorizations | later, after real runs of pass 2 |
+| 4 | Level 3 standing authorizations: `authorizations.json`, `steward authorization`, `steward maintain` after one yes for the list, the window read-only | built on `development` (2026-12-19), not released; the decisions (ADR-029, amended before pass 4) wait for confirmation, and real maintenance runs are pending |
 
 A fresh-context review of everything that executes comes before the release that ships it.
 Nothing elevates in Phase 3: apt, Chocolatey and the other managers stay plan-only.

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use steward_core::Component;
 use steward_core::evidence::{Facts, Subject};
@@ -14,12 +14,14 @@ use steward_online::Source;
 use steward_online::parse::package_url;
 use steward_store::{ActionEvent, ActionState, Store};
 
+use crate::authorize::{Authorizations, Authorized};
 use crate::check::{DAY_MS, OPERATING_SYSTEM, RUNTIME};
 use crate::policy::{Decision, Outcome, Policy};
 use crate::updates::{Judged, Label, Updates};
 
-/// The managers steward plans actions for. Their ids are the policy file's `manager` values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// The managers steward plans actions for. Their ids are the `manager` values of the policy and
+/// authorization files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Manager {
     Npm,
@@ -209,7 +211,7 @@ impl Manager {
     }
 
     /// The ecosystem's character check. Nothing that starts with `-` is ever an argument.
-    fn accepts(self, name: &str) -> bool {
+    pub(crate) fn accepts(self, name: &str) -> bool {
         if name.starts_with('-') {
             return false;
         }
@@ -366,6 +368,8 @@ pub struct Action {
     pub why: String,
     /// `None` when a mandatory restriction refused it first.
     pub policy: Option<Decision>,
+    /// The active standing authorization that covers it (Level 3), with the smallest id.
+    pub authorization: Option<Authorized>,
 }
 
 /// Components with the same reason for not being an action.
@@ -466,11 +470,13 @@ pub struct Scanned {
 }
 
 /// Plans from what `steward updates` judged, with each environment's latest scan for program
-/// paths and the WSL state, and the reinstalls the action history allows.
+/// paths and the WSL state, and the reinstalls the action history allows. Each action an active
+/// authorization covers names it.
 pub fn plan(
     store: &Store,
     updates: &Updates,
     policy: &Policy,
+    authorizations: &Authorizations,
     here: &Here,
     now_ms: i64,
 ) -> Result<Plan> {
@@ -512,7 +518,8 @@ pub fn plan(
             _ => false,
         }
     };
-    let planned = actions(&updates.items, &scanned, policy, here);
+    let mut planned = actions(&updates.items, &scanned, policy, here);
+    crate::authorize::mark(&mut planned.actions, authorizations, now_ms);
     let mut back = reinstalls(&store.action_history()?, &scanned, policy, here, offered);
     // A reinstall of a reinstall runs the update again, which the plan already lists by its
     // label under the same id.
@@ -1048,6 +1055,7 @@ fn action(
         status,
         why,
         policy: decision,
+        authorization: None,
         package,
     })
 }
@@ -1122,6 +1130,12 @@ pub fn action_text(a: &Action) -> String {
     ];
     if let Some(d) = &a.policy {
         t.push(format!("  Policy: {}: {}", d.outcome.text(), d.why));
+    }
+    if let Some(x) = &a.authorization {
+        t.push(format!(
+            "  Authorized: {} ({}); `steward maintain` runs it without asking for this action",
+            x.id, x.text
+        ));
     }
     t.push(where_line(&a.environment, &a.machine));
     t.push(format!("  Component: {} ({})", a.name, a.key));
@@ -1208,6 +1222,7 @@ mod tests {
     use steward_core::ComponentKind;
 
     use super::*;
+    use crate::authorize::Authorization;
     use crate::check::ItemReport;
     use crate::policy::Rule;
     use crate::updates::{
@@ -2151,7 +2166,8 @@ mod tests {
                     expires_at_ms: NOW + DAY_MS,
                 }])
                 .unwrap();
-            let plan = plan(&store, &updates, &level2, &windows(), NOW).unwrap();
+            let none = Authorizations::default();
+            let plan = plan(&store, &updates, &level2, &none, &windows(), NOW).unwrap();
             plan.reinstalls[0].status
         };
         let both = || vec![release("2.0.0", None), release("1.0.0", None)];
@@ -2201,7 +2217,8 @@ mod tests {
             items: vec![item],
             ..updates
         };
-        let plan = plan(&store, &updates, &level2, &windows(), NOW).unwrap();
+        let none = Authorizations::default();
+        let plan = plan(&store, &updates, &level2, &none, &windows(), NOW).unwrap();
         let again = &plan.actions[0];
         assert_eq!(
             (
@@ -2212,6 +2229,39 @@ mod tests {
             ("1.0.0", "2.0.0", Status::PreparedForApproval)
         );
         assert!(plan.reinstalls.is_empty(), "{:?}", plan.reinstalls);
+
+        // The plan marks what an active authorization covers: the minor jump to 1.1.0, not the
+        // major one to 2.0.0, and never a reinstall (the one of action a2 goes 1.0.0 → 2.0.0).
+        let eslint = Authorization {
+            id: "aaaaaaaaaaaa".into(),
+            created: steward_core::text::format_utc(NOW - DAY_MS),
+            expires: steward_core::text::format_utc(NOW + DAY_MS),
+            environment: HOST.into(),
+            manager: Manager::Npm,
+            package: Some("eslint".into()),
+            labels: vec![Label::SafeToUpdate],
+        };
+        let auths = Authorizations {
+            list: vec![eslint.clone()],
+            exists: true,
+        };
+        let marked = |target: &str| {
+            let mut u = Updates {
+                environments: updates.environments.clone(),
+                items: updates.items.clone(),
+                not_asked: Vec::new(),
+                evidence: HashMap::new(),
+            };
+            u.items[0].verdict.version = Some(target.into());
+            let p = super::plan(&store, &u, &level2, &auths, &windows(), NOW).unwrap();
+            (p.actions[0].authorization.clone(), p.reinstalls.len())
+        };
+        assert_eq!(marked("2.0.0"), (None, 0));
+        let covered = Authorized {
+            id: "aaaaaaaaaaaa".into(),
+            text: eslint.describe(),
+        };
+        assert_eq!(marked("1.1.0"), (Some(covered), 1));
     }
 
     /// The disclosure both front ends show before they ask, in the order of ADR-029 item 10.
@@ -2251,6 +2301,25 @@ mod tests {
                  (`steward history`)\n",
                 id = a.id
             )
+        );
+        // A covered action says so right after its policy.
+        let covered = Action {
+            authorization: Some(Authorized {
+                id: "aaaaaaaaaaaa".into(),
+                text: "host npm eslint; Safe to update".into(),
+            }),
+            ..a.clone()
+        };
+        let text = action_text(&covered);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[3],
+            "  Authorized: aaaaaaaaaaaa (host npm eslint; Safe to update); `steward maintain` runs \
+             it without asking for this action"
+        );
+        assert_eq!(
+            text.replace(&format!("{}\n", lines[3]), ""),
+            action_text(&a)
         );
 
         let history = [history_row(

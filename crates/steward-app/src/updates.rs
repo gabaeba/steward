@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use steward_core::evidence::{Evidence, Facts};
 use steward_core::text::format_day;
 use steward_online::Source;
@@ -18,8 +18,9 @@ use crate::settings::UpdateSettings;
 /// Answers older than this are not used for a label (decided 2026-12-17).
 pub const MAX_ANSWER_AGE_DAYS: i64 = 7;
 
-/// The brief's seven labels (section 6), in the order they are shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+/// The brief's seven labels (section 6), in the order they are shown. An authorization names
+/// labels by their serialized names (`safe_to_update`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Label {
     SecurityUpdateRecommended,

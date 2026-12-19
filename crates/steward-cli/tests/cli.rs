@@ -469,13 +469,13 @@ const NO_NPM: &str = r"C:\steward-test-no-such-dir\npm.cmd";
 const NO_NPM: &str = "/steward-test-no-such-dir/npm";
 const NOTHING: &str = "steward-test-nothing";
 
-/// A database whose environment (the one steward runs in) has one npm package at 2.0.0, a
-/// registry answer from now that lists 1.0.0, and a verified update from 1.0.0 to 2.0.0 in the
-/// action history: what a reinstall comes from. The package and the npm are made up.
-fn verified_update(db: &Path) {
+/// A database whose environment (the one steward runs in) has one npm package at `installed`, and
+/// a registry answer from now listing `releases` (version, published; the latest first). The
+/// package and the npm are made up.
+fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::Store {
     use steward_core::evidence::{Evidence, EvidenceKind, Facts, Release, Releases, Subject};
     use steward_core::{Component, ComponentKind, Environment, Hardware, Machine, ScanReport};
-    use steward_store::{ActionEvent, ActionState, Store};
+    use steward_store::Store;
 
     let now = steward_core::text::now_ms();
     let mut store = Store::open(db).unwrap();
@@ -505,7 +505,7 @@ fn verified_update(db: &Path) {
                 key: key.clone(),
                 kind: ComponentKind::Package,
                 name: NOTHING.into(),
-                version: Some("2.0.0".into()),
+                version: Some(installed.into()),
                 source: "packages.npm".into(),
                 install_hint: None,
                 location: Some(NO_NPM.into()),
@@ -514,17 +514,21 @@ fn verified_update(db: &Path) {
                 ecosystem: Some("npm".into()),
                 package_id: Some(NOTHING.into()),
                 package_version: None,
-                scheme: None,
+                scheme: Some(steward_core::version::Scheme::Semver),
                 candidate: None,
             }],
             findings: Vec::new(),
         })
         .unwrap();
-    let release = |v: &str| Release {
-        version: v.into(),
-        published_ms: Some(now),
-        withdrawn: None,
-    };
+    let latest = releases.first().map(|(v, _)| v.to_string());
+    let releases = releases
+        .iter()
+        .map(|(v, published)| Release {
+            version: v.to_string(),
+            published_ms: Some(*published),
+            withdrawn: None,
+        })
+        .collect();
     store
         .save_evidence(&[Evidence {
             id: 0,
@@ -533,8 +537,8 @@ fn verified_update(db: &Path) {
             url: format!("https://registry.npmjs.org/{NOTHING}"),
             subject: Subject::new("npm", NOTHING, ""),
             facts: Facts::Releases(Releases {
-                latest: Some("2.0.0".into()),
-                releases: vec![release("2.0.0"), release("1.0.0")],
+                latest,
+                releases,
                 repository: None,
             }),
             text: None,
@@ -547,6 +551,17 @@ fn verified_update(db: &Path) {
         }])
         .unwrap();
     store
+}
+
+/// [`seed`] at 2.0.0 with 1.0.0 still offered, and a verified update from 1.0.0 to 2.0.0 in the
+/// action history: what a reinstall comes from.
+fn verified_update(db: &Path) {
+    use steward_store::{ActionEvent, ActionState};
+
+    let now = steward_core::text::now_ms();
+    let local = steward_discovery::local_selector();
+    let key = format!("npm:{NO_NPM}:{NOTHING}");
+    seed(db, "2.0.0", &[("2.0.0", now), ("1.0.0", now)])
         .record_action(&ActionEvent {
             id: 0,
             action_id: "0123456789ab".into(),
@@ -647,4 +662,193 @@ fn apply_runs_nothing_without_a_yes() {
     let export = json(&db, &["data", "export"]);
     assert_eq!(export["schema_version"], 9);
     assert_eq!(export["actions"], before);
+}
+
+/// [`seed`] at 1.0.0 with 1.1.0 published 30 days ago and OSV.dev listing no advisory for
+/// either: Safe to update, a minor jump. With `policies.json` at Level 2 for the package it is
+/// prepared for approval.
+fn labelled_update(db: &Path) {
+    use steward_core::evidence::{Evidence, EvidenceKind, Facts, Subject};
+
+    let now = steward_core::text::now_ms();
+    let day = 86_400_000;
+    let mut store = seed(
+        db,
+        "1.0.0",
+        &[("1.1.0", now - 30 * day), ("1.0.0", now - 60 * day)],
+    );
+    let osv = |version: &str| Evidence {
+        id: 0,
+        source: "osv".into(),
+        kind: EvidenceKind::ObservedFact,
+        url: steward_online::parse::OSV_BATCH.into(),
+        subject: Subject::new("npm", NOTHING, version),
+        facts: Facts::Advisories { ids: Vec::new() },
+        text: None,
+        http_status: 200,
+        content_sha256: String::new(),
+        etag: None,
+        last_modified: None,
+        retrieved_at_ms: now,
+        expires_at_ms: now + 3_600_000,
+    };
+    store.save_evidence(&[osv("1.0.0"), osv("1.1.0")]).unwrap();
+    std::fs::write(
+        db.with_file_name("policies.json"),
+        format!(r#"{{"rules": [{{"manager": "npm", "package": "{NOTHING}", "level": 2}}]}}"#),
+    )
+    .unwrap();
+}
+
+/// `steward authorization` writes only after a yes, the plan names what an authorization
+/// covers, and `steward maintain` lists it and runs nothing without a yes. Every file is in a
+/// temporary directory; no test passes --yes to `steward maintain`.
+#[test]
+fn an_authorization_is_shown_everywhere_and_maintain_runs_nothing_without_a_yes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let file = dir.path().join("authorizations.json");
+    labelled_update(&db);
+    let history = || json(&db, &["history", "--json"])["actions"].clone();
+    assert_eq!(history(), Value::Array(Vec::new()));
+
+    let path = json(&db, &["authorization", "path", "--json"]);
+    assert_eq!(path["authorizations"], file.to_str().unwrap());
+    assert_eq!(path["exists"], false);
+    let plan = json(&db, &["plan", "--json"]);
+    let action = plan["actions"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(plan["actions"][0]["status"], "prepared_for_approval");
+    assert_eq!(plan["actions"][0]["authorization"], Value::Null);
+    assert_eq!(plan["authorizations"]["exists"], false);
+
+    // Shown, then refused without a terminal or with --json; nothing written.
+    let add = [
+        "authorization",
+        "add",
+        "--manager",
+        "npm",
+        "--package",
+        NOTHING,
+    ];
+    let (ok, stdout, stderr) = steward(&db, &add);
+    assert!(
+        !ok && stderr.contains("nothing was written: there is no terminal to ask on; pass --yes"),
+        "{stderr}"
+    );
+    assert!(
+        stdout.starts_with("Authorization ")
+            && stdout.contains("  Grants: `steward maintain` runs"),
+        "what it grants comes first: {stdout}"
+    );
+    let (ok, stdout, stderr) = steward(&db, &[&add[..], &["--json"]].concat());
+    assert!(
+        !ok && stderr.contains("nothing was written: --json never asks"),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty());
+    assert!(!file.exists());
+
+    let added = json(
+        &db,
+        &[&add[..], &["--yes", "--json", "--days", "7"]].concat(),
+    );
+    let entry = &added["added"][0];
+    let id = entry["id"].as_str().unwrap().to_string();
+    assert_eq!(entry["labels"], serde_json::json!(["safe_to_update"]));
+    assert_eq!(entry["state"], "active");
+    assert_eq!(entry["actions"][0]["id"], action.as_str());
+    assert_eq!(entry["actions"][0]["covered"], true);
+    let shown = json(&db, &["authorization", "show", "--json"]);
+    assert_eq!(shown["entries"][0]["id"], id.as_str());
+    assert_eq!(shown["entries"][0]["actions"][0]["covered"], true);
+
+    // The plan names it: the list, the disclosure and the JSON.
+    let (ok, text, _) = steward(&db, &["plan"]);
+    assert!(
+        ok && text.contains(&format!("{action}  "))
+            && text.contains(&format!("authorized by {id}")),
+        "{text}"
+    );
+    let (ok, text, _) = steward(&db, &["plan", &action]);
+    assert!(
+        ok && text.contains(&format!("  Authorized: {id} (")),
+        "{text}"
+    );
+    assert_eq!(
+        json(&db, &["plan", "--json"])["actions"][0]["authorization"]["id"],
+        id.as_str()
+    );
+
+    // maintain lists it with its command and authorization; --dry-run adds every disclosure.
+    let (ok, text, _) = steward(&db, &["maintain", "--dry-run"]);
+    assert!(
+        ok && text.contains("To run, in this order (1):")
+            && text.contains(&format!("authorized by {id} ("))
+            && text.contains(&format!("Action {action}:"))
+            && text.contains(&format!(
+                "{action} {local} npm {NOTHING} 1.0.0 → 1.1.0: covered",
+                local = steward_discovery::local_selector()
+            ))
+            && text.ends_with("Dry run: steward ran nothing and wrote nothing.\n"),
+        "{text}"
+    );
+    let (ok, stdout, stderr) = steward(&db, &["maintain"]);
+    assert!(
+        !ok && stderr.contains(
+            "nothing was run: there is no terminal to ask on; pass --yes to run this action"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stdout.contains(&format!("  {action}  ")),
+        "listed before the refusal: {stdout}"
+    );
+    let (ok, stdout, stderr) = steward(&db, &["maintain", "--json"]);
+    assert!(
+        !ok && stderr.contains("nothing was run: --json never asks"),
+        "{stderr}"
+    );
+    assert!(stdout.is_empty());
+    assert_eq!(history(), Value::Array(Vec::new()), "nothing recorded");
+
+    // Deleting the data keeps the file, and says so.
+    let (ok, _, stderr) = steward(&db, &["data", "delete"]);
+    assert!(
+        !ok && stderr.contains(&format!("{} stays", file.display())),
+        "{stderr}"
+    );
+
+    // Revoked: nothing is authorized, so maintain has nothing to run and asks nothing.
+    let revoked = json(&db, &["authorization", "revoke", &id, "--json"]);
+    assert_eq!(revoked["revoked"]["id"], id.as_str());
+    assert_eq!(
+        json(&db, &["plan", "--json"])["actions"][0]["authorization"],
+        Value::Null
+    );
+    let (ok, text, _) = steward(&db, &["maintain"]);
+    assert!(ok && text.contains("Nothing to run"), "{text}");
+    let (ok, _, stderr) = steward(&db, &["authorization", "revoke", &id]);
+    assert!(
+        !ok && stderr.contains(&format!("no authorization {id}")),
+        "{stderr}"
+    );
+
+    // An invalid file stops the plan and names the file; add never rewrites it.
+    let broken = r#"{"authorizations": [{"id": "x"}]}"#;
+    std::fs::write(&file, broken).unwrap();
+    for args in [&["plan"][..], &["maintain"], &["authorization", "show"]] {
+        let (ok, _, stderr) = steward(&db, args);
+        assert!(
+            !ok && stderr.contains(file.to_str().unwrap()),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(!steward(&db, &[&add[..], &["--yes"]].concat()).0);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), broken);
+    let (ok, stdout, _) = steward(&db, &["data", "delete", "--yes"]);
+    assert!(
+        ok && stdout.contains(&format!("{} stays", file.display())),
+        "{stdout}"
+    );
+    assert!(file.exists());
 }

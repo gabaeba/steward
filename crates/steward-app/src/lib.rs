@@ -16,7 +16,9 @@ use steward_store::{ActionEvent, EnvironmentSummary, Store, StoredScan, is_expec
 
 pub mod actions;
 pub mod apply;
+pub mod authorize;
 pub mod check;
+pub mod maintain;
 pub mod policy;
 mod products;
 pub mod settings;
