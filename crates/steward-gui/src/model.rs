@@ -1869,7 +1869,8 @@ fn capitalized(s: &str) -> String {
 
 /// The result panel after Approve and run, as `steward apply` ends: how the action ended, the
 /// scan after it or why there was none, and the reinstall a verified action offers. An `Err`
-/// means nothing was run.
+/// says what stopped it: before the command's start nothing ran; after it the error says the
+/// command may have run.
 pub fn applied_lines(spec: &Spec, result: &std::result::Result<Applied, String>) -> Vec<String> {
     let a = match result {
         Ok(a) => a,

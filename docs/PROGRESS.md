@@ -1241,17 +1241,48 @@ for the action that just ran, entering Actions or Policies does not read the sto
 deletion, and the Overview says how many prepared actions cannot run now. Ctrl+C during the plan
 made again after the yes now records `approved` then `cancelled`, as the rule for cancelling
 says, where it used to end steward. Approve and run also needs the action's disclosure open.
+A second review in a fresh context, of these fixes only, found no defect. After it, a start that a
+Cancel refused no longer counts as started (the error once said a cancelled command may have
+run), and `steward apply --json` gives `{"error": ...}` for a reinstall it could not look for,
+as it does for the scan. A panic of the window's action thread after the start still reads only
+"stopped without a result", without saying the command may have run.
 
-97 rules of this pass, each broken once in a throwaway clone (each refusal of what may start
+99 rules of this pass, each broken once in a throwaway clone (each refusal of what may start
 while something else runs, the close guard, Cancel before and after the start, what disables
 Approve and run, the plan made again after the yes and its check, the approval's words, an error
 after the start, the reinstall's error, the history's runs, filter and order, the Overview's
 count, what cannot run now and the doubtful actions, where steward runs, each rule's actions,
-the output box's 200 lines, the result panel, the moved disclosure text): every rule a run missed
+Cancel's refused start, a reinstall of a reinstall listed once, the output box's 200 lines, the result panel, the moved disclosure text): every rule a run missed
 got a test (rows of two runs that interleave; where steward runs; the two counts of what cannot
-run now), and all 97 are caught. The 217 rules of passes 1 and 2 are all caught, after one
-anchor followed the disclosure text into steward-app and a stale one (a stopped distro's
+run now), and all 99 are caught. The 217 rules of passes 1 and 2 are all caught, after one
+anchor followed the disclosure text into steward-app, one followed Cancel's refused start,
+and a stale one (a stopped distro's
 precondition, whose condition gained a check with the real runs) was corrected.
+
+### The window on this PC (2026-12-18)
+
+Release builds, with the window on the second display, in one sitting.
+
+- UI Automation (`ui-automation.ps1 -Database <copy of the pass-2 database> -Policies <its
+  policies.json> -AllowFocus`): all checks passed. It opened both pages, the disclosure of each of
+  57 actions and closed it, selected every history filter, and listed the 4 Approve and run
+  controls without pressing one; the database was unchanged by the Actions page, and the window exited
+  with code 0.
+- The Overview said 5 actions awaited approval where Actions offered 4: after a verified update
+  and its verified reinstall, the plan listed the update again both as an action and as the
+  reinstall of the reinstall, under one id. `plan` now leaves out such a reinstall (with a test
+  that failed before the fix). It came from pass 2's planner; either row ran the same command.
+- A real action through the window, each step approved: `npm install -g semver@7.6.3` on the
+  host, a scan (3.7 s) and an online check of the host (200 s) into a new database whose policy
+  gives Level 2 to that one package, then the window on it. Review, then Approve and run, pressed
+  by hand on 581c40d8aead (7.6.3 → 7.8.6, Security update recommended): verified in 0.9 s; the
+  history shows approved ("approved in the window"), started and verified with exit 0; the
+  result panel named the reinstall it offers; `npm ls -g` showed 7.8.6. `npm uninstall -g
+  semver` then left the host's npm globals as before.
+- The window's scan after the action did not find `git`, which the scan from Git Bash before it
+  had found: tools are searched on the PATH of the process that runs steward ("Known behavior"
+  in `PLATFORM_SUPPORT.md`); the window was started from PowerShell.
+- Not run for real: Cancel, a timeout, a refusal, a failure, an action in WSL from the window.
 
 ## Local validation on the development PC
 

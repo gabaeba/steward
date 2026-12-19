@@ -701,7 +701,7 @@ fn apply(
             .scan
             .as_ref()
             .map(|s| s.as_ref().map_err(Clone::clone)),
-        applied.reinstall.as_ref().ok().and_then(Option::as_ref),
+        &applied.reinstall,
         json,
     );
     // The action stands; only the offer of its reinstall is missing.

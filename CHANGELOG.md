@@ -29,15 +29,14 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The window has a Policies page that shows `policies.json` as steward reads it, or why it is
   invalid: the rules, most specific first, and the actions each decides. It never writes the file.
 - The Overview's "Actions awaiting approval?" counts what is prepared for approval per
-  environment and names actions left open or interrupted.
+  environment, says how many of them cannot run now, and names actions left open or
+  interrupted.
 
 ### Changed
 
 - The database moves to schema 9; an older steward refuses the upgraded file.
 - An action prepared for approval now says how to run it (`steward apply <id> --env <env>`),
   and one steward cannot run where it runs says why.
-- `steward apply` no longer fails after a verified action when the plan cannot be made again to
-  look for its reinstall: it prints the result and then why no reinstall is offered.
 - While an action runs, the window does not close and refuses to scan, check online, delete
   data, install a steward update or run a second action.
 

@@ -110,8 +110,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   any policy.
 - Only `steward_app::apply` executes an action, and only one the planner prepared for
   approval (npm, pipx or uv, user rights, in the environment steward runs in or from Windows
-  in a running WSL distro), after the user's yes for that action's id (the terminal's answer
-  or `--yes`), on answers from the last 24 hours. It runs the program by absolute path with
+  in a running WSL distro), after the user's yes for that action's id (the terminal's answer,
+  `--yes`, or the window's Approve and run under the action's disclosure), on answers from the last 24 hours. It runs the program by absolute path with
   argv, never through a shell, stdin closed, with `ACTION_ENV` and the manager's timeout,
   never as root on unix; it holds `actions.lock` in its data directory, recovers what a
   stopped steward left open, and records the approval, the start and the result in the

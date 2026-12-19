@@ -472,7 +472,12 @@ impl Cancel {
     /// of them always sees the other.
     fn start(&self, now_ms: i64) -> bool {
         self.started_ms.store(now_ms.max(1), Ordering::SeqCst);
-        !self.requested()
+        if self.requested() {
+            // Refused: the command never starts, so `started` says so again.
+            self.started_ms.store(0, Ordering::SeqCst);
+            return false;
+        }
+        true
     }
 }
 
@@ -1045,7 +1050,8 @@ pub fn after_run_error(e: anyhow::Error, started: Option<i64>) -> anyhow::Error 
         None => e,
         Some(ms) => e.context(format!(
             "the command may have run (steward reached its start at {}), but steward could not \
-             record how it ended; the history shows it open until the next action recovers it",
+             record what happened after it; the history shows it open until the next action \
+             recovers it",
             format_utc(ms)
         )),
     }
@@ -1778,6 +1784,7 @@ mod tests {
         let first = Cancel::default();
         assert_eq!(first.request(), None);
         assert!(!first.start(42));
+        assert_eq!(first.started(), None, "a refused start never started");
         // Reading when it started cancels nothing.
         let read = Cancel::default();
         assert_eq!(read.started(), None);
@@ -1803,8 +1810,8 @@ mod tests {
         assert_eq!(
             format!("{after:#}"),
             "the command may have run (steward reached its start at 1970-01-01T00:01:00Z), but \
-             steward could not record how it ended; the history shows it open until the next \
-             action recovers it: database is locked"
+             steward could not record what happened after it; the history shows it open until \
+             the next action recovers it: database is locked"
         );
     }
 

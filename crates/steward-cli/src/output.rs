@@ -1319,7 +1319,7 @@ pub fn print_applied(
     spec: &Spec,
     outcome: &Outcome,
     scan: Option<Result<&ScanOutcome, String>>,
-    reinstall: Option<&Reinstall>,
+    reinstall: &Result<Option<Reinstall>, String>,
     json: bool,
 ) {
     if json {
@@ -1327,6 +1327,11 @@ pub fn print_applied(
             Ok(o) => json!({ "scan_id": o.scan_id, "changes": o.changes }),
             Err(e) => json!({ "error": e }),
         });
+        // Like the scan: no reinstall is null, a plan that could not be made again an error.
+        let reinstall = match reinstall {
+            Ok(r) => json!(r),
+            Err(e) => json!({ "error": e }),
+        };
         print_json(&json!({
             "action": spec.id,
             "environment": spec.environment,
@@ -1367,7 +1372,7 @@ pub fn print_applied(
         Some(Err(e)) => println!("{}: {e}", spec.environment),
         None => {}
     }
-    if let Some(r) = reinstall {
+    if let Ok(Some(r)) = reinstall {
         match r.status {
             Status::PreparedForApproval => println!(
                 "To go back to {}: `steward apply {} --env {}` (its own approval).",

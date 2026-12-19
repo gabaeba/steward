@@ -512,10 +512,15 @@ pub fn plan(
             _ => false,
         }
     };
+    let planned = actions(&updates.items, &scanned, policy, here);
+    let mut back = reinstalls(&store.action_history()?, &scanned, policy, here, offered);
+    // A reinstall of a reinstall runs the update again, which the plan already lists by its
+    // label under the same id.
+    back.retain(|r| planned.actions.iter().all(|a| a.id != r.id));
     Ok(Plan {
         environments: updates.environments.clone(),
-        reinstalls: reinstalls(&store.action_history()?, &scanned, policy, here, offered),
-        ..actions(&updates.items, &scanned, policy, here)
+        reinstalls: back,
+        ..planned
     })
 }
 
@@ -2168,6 +2173,45 @@ mod tests {
             Status::Recommended,
             "1.0.0 not listed"
         );
+
+        // Undone by its reinstall, the update is offered again once: as the action its label
+        // makes, not also as a reinstall of the reinstall, which has the same id.
+        let back = ActionState::Verified;
+        store
+            .record_action(&history_row("a2", back, &key, ("2.0.0", "1.0.0")))
+            .unwrap();
+        let mut eslint = component(&key, "1.0.0", Some(NPM_CMD));
+        eslint.ecosystem = Some("npm".into());
+        eslint.package_id = Some("eslint".into());
+        store
+            .save_scan(&ScanReport {
+                environment: Environment::host("m"),
+                started_at_ms: 1,
+                duration_ms: 0,
+                os: None,
+                resources: Default::default(),
+                capabilities: Vec::new(),
+                components: vec![eslint],
+                findings: Vec::new(),
+            })
+            .unwrap();
+        let mut item = npm(Label::SafeToUpdate);
+        item.verdict.version = Some("2.0.0".into());
+        let updates = Updates {
+            items: vec![item],
+            ..updates
+        };
+        let plan = plan(&store, &updates, &level2, &windows(), NOW).unwrap();
+        let again = &plan.actions[0];
+        assert_eq!(
+            (
+                again.installed.as_str(),
+                again.target.as_str(),
+                again.status
+            ),
+            ("1.0.0", "2.0.0", Status::PreparedForApproval)
+        );
+        assert!(plan.reinstalls.is_empty(), "{:?}", plan.reinstalls);
     }
 
     /// The disclosure both front ends show before they ask, in the order of ADR-029 item 10.

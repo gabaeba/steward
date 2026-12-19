@@ -325,7 +325,8 @@ the character checks again, and its own id from `action_id`. It is prepared for 
 when the policy still gives Level 2 for (environment, manager, package), steward runs there,
 and the registry's stored answer, retrieved within the last 24 hours, lists the old version
 and does not withdraw it; otherwise it is recommended or blocked with why. At Level 0 it is not
-listed.
+listed. `plan` leaves out a reinstall whose id an action of the plan already has: the reinstall of
+a reinstall is the update again, which its label already lists.
 
 ## Executing actions (`steward_app::apply`)
 

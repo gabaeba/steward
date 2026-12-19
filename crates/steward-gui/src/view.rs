@@ -3689,7 +3689,7 @@ struct ActionWork {
 /// Runs an approved action on its own `steward-action` thread with its own multi-thread tokio
 /// runtime and store, through `apply::approved` as `steward apply` does: the plan made again from
 /// the files as they are now, the command, the scan after it. Each cleaned output line goes to
-/// `lines`. `Err`: nothing was run.
+/// `lines`. `Err`: what stopped it (see `apply::approved`).
 async fn run_action(
     w: ActionWork,
     prepared: Prepared,
