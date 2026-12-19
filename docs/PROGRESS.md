@@ -1247,14 +1247,15 @@ run), and `steward apply --json` gives `{"error": ...}` for a reinstall it could
 as it does for the scan. A panic of the window's action thread after the start still reads only
 "stopped without a result", without saying the command may have run.
 
-99 rules of this pass, each broken once in a throwaway clone (each refusal of what may start
+101 rules of this pass, each broken once in a throwaway clone (each refusal of what may start
 while something else runs, the close guard, Cancel before and after the start, what disables
 Approve and run, the plan made again after the yes and its check, the approval's words, an error
 after the start, the reinstall's error, the history's runs, filter and order, the Overview's
 count, what cannot run now and the doubtful actions, where steward runs, each rule's actions,
-Cancel's refused start, a reinstall of a reinstall listed once, the output box's 200 lines, the result panel, the moved disclosure text): every rule a run missed
+Cancel's refused start, a reinstall of a reinstall listed once, the window's disclosure and reinstall rows saying to press
+Approve and run, the output box's 200 lines, the result panel, the moved disclosure text): every rule a run missed
 got a test (rows of two runs that interleave; where steward runs; the two counts of what cannot
-run now), and all 99 are caught. The 217 rules of passes 1 and 2 are all caught, after one
+run now), and all 101 are caught. The 217 rules of passes 1 and 2 are all caught, after one
 anchor followed the disclosure text into steward-app, one followed Cancel's refused start,
 and a stale one (a stopped distro's
 precondition, whose condition gained a check with the real runs) was corrected.

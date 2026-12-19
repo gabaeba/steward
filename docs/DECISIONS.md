@@ -1022,7 +1022,8 @@ Decided on 2026-12-18, before pass 2:
 Decided on 2026-12-18, before pass 3:
 
 - The window's Actions page runs an action the plan prepared for approval. Review on a row shows
-  its full disclosure (the text `steward plan <id>` and `steward apply` print) and under it an
+  its full disclosure (the text `steward plan <id>` and `steward apply` print, saying to press
+  Approve and run where they name `steward apply`) and under it an
   in-window Approve and run button, with no system dialog: pressing it is the yes, recorded as
   "approved in the window" (a reinstall adds "; reinstall of action <id>", as the CLI does). It
   runs the same steward-app code as `steward apply` (`apply::approved`): the plan made again after

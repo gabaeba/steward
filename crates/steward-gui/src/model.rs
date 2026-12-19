@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use steward_app::actions::{self, Group, Here, Plan, Status};
+use steward_app::actions::{self, Action, Group, Here, Plan, Reinstall, Status};
 use steward_app::apply::{self, Applied, Prepared, Spec};
 use steward_app::check::{CheckOptions, CheckReport};
 use steward_app::policy::{self, Policy};
@@ -1982,7 +1982,12 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
             id: r.id.clone(),
             heading: actions::reinstall_heading(r),
             label: capitalized(r.status.text()),
-            line: r.why.clone(),
+            // Prepared: its command, as for an action; otherwise why it is not.
+            line: if r.status == Status::PreparedForApproval {
+                r.command.line.clone()
+            } else {
+                r.why.clone()
+            },
             policy: None,
             prepared: r.status == Status::PreparedForApproval,
         })
@@ -1992,15 +1997,28 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
     out
 }
 
-/// Everything about the action or reinstall `id`, as `steward plan <id>` prints it.
+/// How the window says to run what is prepared for approval, where `steward plan` names
+/// `steward apply`.
+pub const APPROVE_HINT: &str = "press Approve and run below once you have read this";
+
+/// Everything about the action or reinstall `id`, as `steward plan <id>` prints it, except that
+/// one prepared for approval says to press Approve and run instead of naming `steward apply`.
 pub fn disclosure(plan: &Plan, id: &str) -> Option<String> {
+    let hint = |status: Status, why: &str| match status {
+        Status::PreparedForApproval => APPROVE_HINT.to_string(),
+        _ => why.to_string(),
+    };
     match plan.actions.iter().find(|a| a.id == id) {
-        Some(a) => Some(actions::action_text(a)),
-        None => plan
-            .reinstalls
-            .iter()
-            .find(|r| r.id == id)
-            .map(actions::reinstall_text),
+        Some(a) => Some(actions::action_text(&Action {
+            why: hint(a.status, &a.why),
+            ..a.clone()
+        })),
+        None => plan.reinstalls.iter().find(|r| r.id == id).map(|r| {
+            actions::reinstall_text(&Reinstall {
+                why: hint(r.status, &r.why),
+                ..r.clone()
+            })
+        }),
     }
 }
 
@@ -3641,6 +3659,10 @@ mod tests {
         let distro = action_groups(&plan, &["wsl:Ubuntu".to_string()]);
         assert_eq!(distro.len(), 1);
         assert!(distro[0].1[0].prepared);
+        assert_eq!(
+            distro[0].1[0].line, plan.reinstalls[1].command.line,
+            "its command"
+        );
         assert!(action_groups(&plan, &[]).is_empty());
 
         assert!(
@@ -3653,6 +3675,15 @@ mod tests {
                 .unwrap()
                 .starts_with("Reinstall ssssssssssss:")
         );
+        // What is prepared says to press Approve and run, never to type `steward apply`.
+        for id in [a.id.as_str(), "ssssssssssss"] {
+            let text = disclosure(&plan, id).unwrap();
+            assert!(
+                text.contains(&format!("Status: prepared for approval: {APPROVE_HINT}")),
+                "{text}"
+            );
+            assert!(!text.contains("steward apply"), "{text}");
+        }
         assert_eq!(disclosure(&plan, "nope"), None);
     }
 

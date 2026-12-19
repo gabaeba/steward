@@ -336,7 +336,8 @@ plan's actions and reinstalls and accepts only one prepared for approval; `answe
 refuses an action whose judged item's `answered_ms` is missing or older than 24 hours.
 `apply::prepare` is `resolve` plus the disclosure (`actions::action_text` or
 `actions::reinstall_text`, what `steward plan <id>` prints) and, for a reinstall, the action it
-goes back from. Both front ends show that disclosure and get the yes their own way (the
+goes back from. Both front ends show that disclosure (the window's `model::disclosure` says to
+press Approve and run where `steward plan` names `steward apply`) and get the yes their own way (the
 terminal's answer or `--yes`; the window's Approve and run), then call `apply::approved`, which
 does everything after the yes: it makes the plan again with the caller's `planned` closure (the
 settings and policies as they are at that moment), requires the same `Spec` from
