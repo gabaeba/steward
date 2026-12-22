@@ -24,8 +24,7 @@ fn parsed(files: &[(&str, &str)]) -> Reading {
         .iter()
         .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
         .collect();
-    let (projects, left_out) = parse(&files);
-    Reading { projects, left_out }
+    parse(&files)
 }
 
 /// `name version Origin member:kind:requirement ...` of each package.
@@ -321,6 +320,239 @@ fn package_json_counts_only_without_a_lock_file_and_proves_nothing_public() {
     holds_no_address(&r);
 }
 
+/// The private packages of an organization can be on npmjs.com, where their address looks like any
+/// other, so the reading keeps the scopes of the repository's own packages, also of one that uses none.
+#[test]
+fn the_npm_scopes_of_the_repository_s_own_packages_are_kept() {
+    let lock = |entries: &str| format!(r#"{{"lockfileVersion": 3, "packages": {{{entries}}}}}"#);
+    let public = |name: &str| {
+        let address = format!("https://registry.npmjs.org/{name}/-/x-1.0.0.tgz");
+        format!(r#""node_modules/{name}": {{"version": "1.0.0", "resolved": "{address}"}}"#)
+    };
+    let types = public("@types/node");
+    // The name of the top package, of a workspace, of its folder, of a link, and of a package from
+    // another registry.
+    for entries in [
+        r#""": {"name": "@Acme/app"}"#,
+        r#""": {}, "packages/a": {"name": "@acme/a"}"#,
+        r#""": {}, "packages/@acme/a": {}"#,
+        r#""": {}, "node_modules/@acme/a": {"resolved": "packages/a", "link": true}"#,
+        r#""": {}, "node_modules/@acme/b": {"version": "1.0.0", "resolved": "https://npm.acme.example/@acme/b/-/b-1.0.0.tgz"}"#,
+        r#""": {}, "../b": {"name": "@acme/b", "version": "1.0.0"}"#,
+        r#""": {}, "../my_node_modules/b": {"name": "@acme/b", "version": "1.0.0"}"#,
+        r#""": {}, "../b": {}, "../b/node_modules/@acme/c": {"version": "1.0.0", "resolved": "https://npm.acme.example/@acme/c/-/c-1.0.0.tgz"}"#,
+        r#""": {}, "../..": {"name": "@acme/top"}"#,
+    ] {
+        let r = parsed(&[("package-lock.json", &lock(&format!("{entries}, {types}")))]);
+        assert_eq!(r.own_scopes, ["@acme"], "{entries}");
+        assert!(!r.scopes_unknown);
+    }
+    // Any package.json of the repository, with a lock file or not. What only looks like a scope is none.
+    let r = parsed(&[
+        (
+            "a/package-lock.json",
+            &lock(&format!(r#""": {{"name": "app"}}, {types}"#)),
+        ),
+        ("b/package.json", r#"{"name": "@Acme/b"}"#),
+        ("c/package.json", r#"{"name": "@a b\u001b/c"}"#),
+        ("d/package.json", r#"{"name": "plain"}"#),
+    ]);
+    assert_eq!(r.own_scopes, ["@acme"]);
+    // A local folder that only the package.json names: yarn's lock file is not read.
+    for folder in ["file:../ui", "D:/code/ui"] {
+        let yarn =
+            format!(r#"{{"dependencies": {{"@acme/ui": "{folder}", "@types/node": "^24.0.0"}}}}"#);
+        assert_eq!(parsed(&[("package.json", &yarn)]).own_scopes, ["@acme"]);
+    }
+
+    // pnpm's lock file has only the folders of the members.
+    let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  a: {}\n";
+    let (top, a) = (
+        ("package.json", r#"{"private": true}"#),
+        ("a/package.json", "{}"),
+    );
+    let unknown = |files: &[(&str, &str)]| parsed(files).scopes_unknown;
+    assert!(!unknown(&[("pnpm-lock.yaml", pnpm), top, a]));
+    assert!(unknown(&[
+        ("pnpm-lock.yaml", pnpm),
+        top,
+        ("a/package.json", "{damaged")
+    ]));
+    assert!(unknown(&[("pnpm-lock.yaml", pnpm), top]));
+    let outside = format!("{pnpm}  ../b: {{}}\n");
+    assert!(unknown(&[("pnpm-lock.yaml", &outside), top, a]));
+    // A linked folder is named, a package of a named registry too.
+    let linked = "lockfileVersion: '9.0'\nimporters:\n  .:\n    dependencies:\n      '@acme/x':\n        specifier: link:../x\n        version: link:../x\npackages:\n  '@work/y@work:1.0.0':\n    resolution: {integrity: sha512-AAAA, tarball: https://registry.npmjs.org/@work/y/-/y-1.0.0.tgz}\n";
+    let r = parsed(&[("pnpm-lock.yaml", linked), top]);
+    assert_eq!(
+        (r.own_scopes, r.scopes_unknown),
+        (vec!["@acme".into(), "@work".into()], false)
+    );
+
+    // A key that is an address names no registry: each is judged by where it leads.
+    let entry = |address: &str, name: &str| {
+        let address = format!("https://{address}/{name}/-/x-1.0.0.tgz");
+        format!(
+            "  '{name}@{address}':\n    resolution: {{tarball: {address}}}\n    version: 1.0.0\n"
+        )
+    };
+    let (own, other) = (
+        entry("npm.acme.example", "@acme/ui"),
+        entry("files.example", "tool"),
+    );
+    let addresses = format!("lockfileVersion: '9.0'\npackages:\n{own}{other}");
+    let r = parsed(&[("pnpm-lock.yaml", &addresses)]);
+    assert_eq!(
+        (r.own_scopes, r.scopes_unknown),
+        (vec!["@acme".into()], false)
+    );
+
+    // Any file that could have named one, wherever it is.
+    let good = lock(&format!(r#""": {{"name": "app"}}, {types}"#));
+    let good = ("package-lock.json", good.as_str());
+    assert!(!unknown(&[good]));
+    for bad in [
+        ("tools/package.json", "{damaged"),
+        (
+            "tools/package-lock.json",
+            r#"{"lockfileVersion": 1, "dependencies": {}}"#,
+        ),
+        ("tools/pnpm-lock.yaml", "lockfileVersion: '6.0'"),
+    ] {
+        assert!(unknown(&[good, bad]), "{}", bad.0);
+    }
+    assert!(!unknown(&[good, ("tools/Cargo.toml", "damaged")]));
+    let elsewhere = lock(r#""": {}, "D:/b": {}"#);
+    assert!(unknown(&[("package-lock.json", &elsewhere)]));
+}
+
+/// A lock file lists what a folder beside the repository needs like what the repository needs itself.
+#[test]
+fn a_lock_file_that_covers_another_folder_says_so() {
+    let covers = |files: &[(&str, &str)]| parsed(files).projects[0].covers_others;
+    let public = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
+    let cargo = |beside: &str| {
+        format!(
+            "version = 4\n[[package]]\nname = \"tool\"\nversion = \"0.1.0\"\n{beside}\
+             [[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n{public}\n"
+        )
+    };
+    let beside = "[[package]]\nname = \"client-core\"\nversion = \"0.1.0\"\n";
+    let tool = (
+        "Cargo.toml",
+        "[package]\nname = \"tool\"\nversion = \"0.1.0\"\n",
+    );
+    assert!(!covers(&[("Cargo.lock", &cargo("")), tool]));
+    assert!(covers(&[("Cargo.lock", &cargo(beside)), tool]));
+    // A crate of the repository with the same name and version is taken for it, but declares nothing of
+    // what the lock file says it needs.
+    let needs = format!("{beside}dependencies = [\"serde\"]\n");
+    let twin = |declares: &str| {
+        format!(
+            "[package]\nname = \"client-core\"\nversion = \"0.1.0\"\n[dependencies]\n{declares}"
+        )
+    };
+    let lock = cargo(&needs);
+    let with = |twin: &str| covers(&[("Cargo.lock", &lock), tool, ("old/Cargo.toml", twin)]);
+    assert!(with(&twin("")));
+    assert!(!with(&twin("serde = \"1\"\n")));
+
+    let npm = |entry: &str| {
+        let entries = format!(r#""": {{}}, "node_modules/ms": {{"version": "2.0.0"}}{entry}"#);
+        format!(r#"{{"lockfileVersion": 3, "packages": {{{entries}}}}}"#)
+    };
+    assert!(!covers(&[("package-lock.json", &npm(""))]));
+    let tarball = r#", "node_modules/x": {"version": "1.0.0", "resolved": "file:../x-1.0.0.tgz"}"#;
+    assert!(covers(&[("package-lock.json", &npm(tarball))]));
+    for entry in [
+        r#", "../client": {"version": "1.0.0"}"#,
+        r#", "D:/client": {"version": "1.0.0"}"#,
+        r#", "../client/node_modules/ms": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/ms/-/ms-2.0.0.tgz"}"#,
+    ] {
+        let r = parsed(&[("package-lock.json", &npm(entry))]);
+        assert!(r.projects[0].covers_others, "{entry}");
+        assert!(
+            !lines(&r.projects[0]).iter().any(|l| l.contains("Public")),
+            "{entry}"
+        );
+    }
+
+    let pnpm = |more: &str| format!("lockfileVersion: '9.0'\nimporters:\n  .: {{}}\n{more}");
+    assert!(!covers(&[("pnpm-lock.yaml", &pnpm(""))]));
+    assert!(covers(&[("pnpm-lock.yaml", &pnpm("  ../client: {}\n"))]));
+    let file = "packages:\n  client@file:../client:\n    resolution: {directory: ../client, type: directory}\n    version: 1.0.0\n";
+    assert!(covers(&[("pnpm-lock.yaml", &pnpm(file))]));
+    // What a linked folder needs is not in the lock file.
+    let linked = "    dependencies:\n      client:\n        specifier: link:../client\n        version: link:../client\n";
+    let linked = format!("lockfileVersion: '9.0'\nimporters:\n  .:\n{linked}");
+    assert!(!covers(&[("pnpm-lock.yaml", &linked)]));
+
+    // Folders of the repository it covers, of which no package.json was read: another repository.
+    let unread = |files: &[(&str, &str)]| parsed(files).projects[0].unread.clone();
+    let lock =
+        npm(r#", "libs/client": {}, "../shared": {}, "../shared/node_modules/@types/node": {}"#);
+    let (web, client, shared) = (
+        ("web/package.json", "{}"),
+        ("web/libs/client/package.json", "{}"),
+        ("shared/package.json", "{}"),
+    );
+    let lock = ("web/package-lock.json", lock.as_str());
+    assert_eq!(unread(&[lock, web]), ["shared", "web/libs/client"]);
+    let r = parsed(&[lock, web, client, shared]);
+    assert!(r.projects[0].unread.is_empty() && !r.projects[0].covers_others);
+    assert!(
+        r.own_scopes.is_empty(),
+        "a scope the folder uses is not its own"
+    );
+    let pnpm = pnpm("  libs/client: {}\n");
+    let lock = ("pnpm-lock.yaml", pnpm.as_str());
+    assert_eq!(unread(&[lock, ("package.json", "{}")]), ["libs/client"]);
+}
+
+/// A registry that serves packages without a scope too stands in for npm's, so a scope from there is not
+/// the repository's own for that alone: `@types` would be private everywhere. Each is judged by itself.
+#[test]
+fn scopes_from_a_mirror_are_not_known_to_be_private() {
+    let from = |registry: &str, name: &str| {
+        let address = format!("{registry}/{name}/-/x-1.0.0.tgz");
+        format!(r#""node_modules/{name}": {{"version": "1.0.0", "resolved": "{address}"}}"#)
+    };
+    let read = |entries: &[String]| {
+        let lock = format!(
+            r#"{{"lockfileVersion": 3, "packages": {{{}}}}}"#,
+            entries.join(",")
+        );
+        let r = parsed(&[("package-lock.json", &lock), ("package.json", "{}")]);
+        (r.own_scopes, r.scopes_unknown)
+    };
+    let (acme, types) = ("@acme/ui", "@types/node");
+    let (own, npm) = ("https://npm.acme.example", "https://registry.npmjs.org");
+    let learned = (vec!["@acme".to_string()], false);
+    assert_eq!(read(&[from(own, acme), from(npm, types)]), learned);
+    let mirror = ["ms", acme, types].map(|n| from("https://mirror.example/npm", n));
+    assert_eq!(read(&mirror), (vec![], true));
+    // GitHub's addresses have no `/-/`. npm's own, as old lock files have them, change nothing.
+    let github = r#""node_modules/@acme/ui": {"version": "1.0.0", "resolved": "https://npm.pkg.github.com/download/@acme/ui/1.0.0/0a1b"}"#;
+    for old in ["http://registry.npmjs.org", "https://registry.yarnpkg.com"] {
+        let entries = [github.into(), from(old, "lodash"), from(old, types)];
+        assert_eq!(read(&entries), learned, "{old}");
+    }
+    let encoded = r#""node_modules/@types/node": {"version": "1.0.0", "resolved": "http://registry.npmjs.org/@types%2fnode/-/node-1.0.0.tgz"}"#;
+    assert_eq!(read(&[encoded.into()]), (vec![], false));
+    // Two registries of one host, also when one has a package's name in its path.
+    for (local, remote, name) in [
+        (
+            "https://acme.example/npm-local",
+            "https://acme.example/npm-remote",
+            "ms",
+        ),
+        ("https://acme.example", "https://acme.example/npm", "npm"),
+    ] {
+        let both = [from(local, acme), from(remote, name)];
+        assert_eq!(read(&both), learned, "{remote}");
+    }
+}
+
 /// pnpm does not say which registry a package came from, so none of these is public.
 #[test]
 fn the_recorded_pnpm_lock_package_by_package() {
@@ -474,7 +706,7 @@ fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
         assert_eq!(r.projects.len(), 1, "{text}");
         assert_eq!(r.projects[0].dir, "ok");
     }
-    let (_, left) = parse(&[("package.json".into(), b"{\"a\": \"\xff\"}".to_vec())]);
+    let left = parse(&[("package.json".into(), b"{\"a\": \"\xff\"}".to_vec())]).left_out;
     assert_eq!(left[0].why, "not UTF-8 text");
     // Some editors write a byte order mark.
     let r = parsed(&[("package.json", "\u{feff}{\"dependencies\": {\"a\": \"1\"}}")]);
@@ -682,6 +914,15 @@ async fn what_was_left_out_is_told_in_few_and_short_lines() {
         .collect();
     list.extend(format!("l 1 {}/package.json\0", "0".repeat(250)).into_bytes());
     list.extend(format!("f 1 {}/package.json\0", "0/".repeat(400)).into_bytes());
+    let same = list.clone();
+    let d = Distro::new(move |_, _| exit(0, &same));
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert!(r.scopes_unknown, "each could have named one");
+    // A path that is not accepted is cut in the list, here before the name of the file.
+    let long = format!("f 1 {}package.json\0", "0/".repeat(400));
+    let d = Distro::new(move |_, _| exit(0, long.as_bytes()));
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert!(r.scopes_unknown && !left_out(&r)[0].contains("package.json"));
     let d = Distro::new(move |_, _| exit(0, &list));
     // Folders registered as professional keep their whole names, which tell them apart.
     let long = |end: &str| format!("{}/{end}", "p".repeat(220));
@@ -1124,10 +1365,11 @@ async fn a_folder_that_may_not_be_read_is_not_entered_nor_trusted_to_be_left_out
     t.write(
         "repo/package-lock.json",
         r#"{"lockfileVersion": 3, "packages": {
-            "": {"dependencies": {"shared": "1", "mine": "1"}},
+            "": {"dependencies": {"shared": "1", "mine": "1", "@types/node": "1"}},
             "client": {"dependencies": {"shared": "2", "theirs": "1"}},
             "node_modules/shared": {"version": "1.0.0"},
             "node_modules/mine": {"version": "1.0.0"},
+            "node_modules/@types/node": {"version": "1.0.0"},
             "node_modules/theirs": {"version": "1.0.0"}}}"#,
     );
     t.write("repo/client/package.json", &manifest(MARKER));
@@ -1149,10 +1391,13 @@ async fn a_folder_that_may_not_be_read_is_not_entered_nor_trusted_to_be_left_out
     assert_eq!(
         lines(&r.projects[0]),
         [
+            "@types/node 1.0.0 Unnamed .:normal:1",
             "mine 1.0.0 Unnamed .:normal:1",
             "shared 1.0.0 Unnamed .:normal:1"
         ]
     );
+    // The folder can have any scope, and the others can use its packages.
+    assert!(r.scopes_unknown);
 
     // Cargo's lists the folder's own package too, and nothing in it says whose the others are.
     let t = Temp::new();
@@ -1242,6 +1487,12 @@ fn a_file_that_is_only_in_the_cloud_is_not_opened() {
             "package.json: not a regular file on this disk"
         ]
     );
+    std::fs::remove_file(t.root().join("package.json")).unwrap();
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert!(
+        r.left_out.len() == 1 && r.scopes_unknown,
+        "the folder can hold one"
+    );
 }
 
 #[test]
@@ -1255,6 +1506,7 @@ fn folders_too_deep_are_named() {
         left_out(&r),
         [".: folders more than 8 levels down were not searched"]
     );
+    assert!(!r.scopes_unknown, "deep folders are common");
 }
 
 #[test]

@@ -2834,6 +2834,7 @@ mod tests {
                     published_ms: Some(retrieved_at_ms - 30 * 86_400_000),
                     withdrawn: None,
                 }],
+                older_left_out: false,
                 repository: None,
             }),
             text: None,
@@ -4135,6 +4136,7 @@ mod tests {
     fn a_check_names_a_newer_steward() {
         let mut r = CheckReport {
             items: Vec::new(),
+            dependencies: Vec::new(),
             usage: Vec::new(),
             advisories_unread: 0,
             notes_unread: 0,

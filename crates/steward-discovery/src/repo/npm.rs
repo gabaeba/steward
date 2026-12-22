@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
-use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind};
+use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind, scope};
 
 use super::{
     Found, Parsed, Uses, dir_of, each, file_name, join, relative, requirement, too_many_declared,
@@ -72,7 +72,11 @@ pub fn origin(resolved: Option<&Value>, name: &str) -> Origin {
         Origin::Git
     } else if address.starts_with("file:") {
         Origin::Path
-    } else if address.starts_with("http") && address.contains("/-/") {
+    } else if address.starts_with("http")
+        && (address.contains("/-/")
+            || name.starts_with('@') && address.contains(&format!("/{name}/")))
+    {
+        // GitHub's registry has the name in its addresses, but no `/-/`.
         Origin::Registry
     } else {
         Origin::Url
@@ -81,8 +85,88 @@ pub fn origin(resolved: Option<&Value>, name: &str) -> Origin {
 
 pub fn locks(files: &[(String, Vec<u8>)], covered: &mut HashSet<String>, out: &mut Parsed) {
     for (path, (version, entries)) in each(files, "package-lock.json", out, lock_file) {
+        let (scopes, unknown) = own_scopes(&entries);
+        out.scopes.extend(scopes);
+        out.scopes_unknown |= unknown;
         covered.extend(out.attempt(path, |uses| project(path, version, &entries, uses)));
     }
+}
+
+/// The scopes of the project's own packages: its top, its workspaces, what it links to, and packages from
+/// a local folder or another registry. And whether there can be more.
+fn own_scopes(entries: &Object) -> (Vec<String>, bool) {
+    let (mut own, mut foreign, mut odd) = (Vec::new(), Vec::new(), false);
+    for (key, entry) in entries {
+        odd |= !accepted(key);
+        let named = entry.get("name").and_then(Value::as_str);
+        let link = entry.get("link").and_then(Value::as_bool) == Some(true);
+        let Some(folder) = installed_as(key).filter(|_| !link) else {
+            // npm leaves out a name that the folder gives (`node_modules/@acme/a`).
+            let above = || key.rsplit('/').nth(1).filter(|f| f.starts_with('@'));
+            own.extend(named.and_then(scope).or_else(above).map(str::to_lowercase));
+            continue;
+        };
+        let name = named.unwrap_or(folder);
+        let address = entry.get("resolved");
+        match origin(address, name) {
+            Origin::Path => own.extend(scope(name).map(str::to_lowercase)),
+            Origin::Registry => {
+                let address = address.and_then(Value::as_str).unwrap_or_default();
+                foreign.push((name, registry_of(address, name)));
+            }
+            _ => {}
+        }
+    }
+    let (more, unknown) = foreign_scopes(&foreign);
+    own.extend(more);
+    (own, odd || unknown)
+}
+
+/// Whether a key of npm's lock file is a folder steward accepts: below the lock file's, or beside it.
+fn accepted(key: &str) -> bool {
+    let below = key.trim_start_matches("../");
+    matches!(below, "" | "..") || relative(below)
+}
+
+/// The folder of a package below the last `node_modules` in its key.
+fn installed_as(key: &str) -> Option<&str> {
+    let (before, folder) = key.rsplit_once("node_modules/")?;
+    (before.is_empty() || before.ends_with('/')).then_some(folder)
+}
+
+/// The start of a package's address, up to its name: one registry gives all of its packages the same.
+pub fn registry_of(address: &str, name: &str) -> String {
+    let mut address = address.replace("%2f", "/").replace("%2F", "/");
+    let end = address.rfind(&format!("/{name}/"));
+    if let Some(end) = end.or_else(|| address.find("/-/")) {
+        address.truncate(end);
+    }
+    address
+}
+
+/// The scopes that packages from other registries have, given as name and registry, and whether some
+/// could not be told. npm sets registries by scope, so a scope another one serves is private. Not when
+/// that registry serves packages without a scope too: it stands in for npm's own, and `@types` from it is
+/// as public as elsewhere.
+pub fn foreign_scopes(packages: &[(&str, String)]) -> (Vec<String>, bool) {
+    // npm's own, the way old lock files have them.
+    let npms = |registry: &str| {
+        let host = registry
+            .split_once("://")
+            .map_or(registry, |(_, host)| host);
+        matches!(host, "registry.npmjs.org" | "registry.yarnpkg.com")
+    };
+    let other = packages.iter().filter(|(_, registry)| !npms(registry));
+    let plain = other.clone().filter(|(name, _)| scope(name).is_none());
+    let stand_ins: HashSet<&String> = plain.map(|(_, registry)| registry).collect();
+    let (mut own, mut unknown) = (Vec::new(), false);
+    for (name, registry) in other {
+        match scope(name) {
+            Some(_) if stand_ins.contains(registry) => unknown = true,
+            s => own.extend(s.map(str::to_lowercase)),
+        }
+    }
+    (own, unknown)
 }
 
 fn project(
@@ -93,11 +177,12 @@ fn project(
 ) -> Result<Found, String> {
     let dir = dir_of(path);
     let (mut found, mut members, mut bad) = (Vec::new(), Vec::new(), 0);
+    // Folders beside the lock file's that are in the repository, and whether there is anything else.
+    let (mut beside, mut others) = (Vec::new(), false);
     // Where each package is in `found`, by its key.
     let mut at: HashMap<&str, usize> = HashMap::new();
     for (key, entry) in entries {
-        let below = key.trim_start_matches("../");
-        if !matches!(key.as_str(), "" | "..") && !relative(below) {
+        if !accepted(key) {
             bad += 1;
             continue;
         }
@@ -106,24 +191,31 @@ fn project(
         if entry.get("link").and_then(Value::as_bool) == Some(true) {
             continue;
         }
-        let installed = key
-            .rsplit_once("node_modules/")
-            .filter(|(before, _)| before.is_empty() || before.ends_with('/'));
+        let installed = installed_as(key);
         let outside = key == ".." || key.starts_with("../");
         if installed.is_none() && !outside {
             members.extend(join(dir, key).map(|d| (key.as_str(), d)));
             continue;
         }
-        let folder = installed.map_or(file_name(key), |(_, folder)| folder);
+        if outside {
+            let folder = key.split("/node_modules/").next().unwrap_or(key);
+            match join(dir, folder) {
+                Some(d) => beside.push(d),
+                None => others = true,
+            }
+        }
+        let folder = installed.unwrap_or(file_name(key));
         let name = field("name").unwrap_or(folder);
         let bundled = entry.get("inBundle").and_then(Value::as_bool) == Some(true);
         let origin = if installed.is_none() {
             Origin::Path
-        } else if bundled {
+        } else if bundled || outside {
+            // Installed in another folder, a package is that folder's.
             Origin::Unnamed
         } else {
             origin(entry.get("resolved"), name)
         };
+        others |= installed.is_some() && origin == Origin::Path;
         at.insert(key, found.len());
         found.push(Package {
             name: name.to_string(),
@@ -148,6 +240,7 @@ fn project(
             }
         }
     }
+    let members: Vec<String> = members.into_iter().map(|(_, dir)| dir).collect();
     let project = Project {
         manager: Manager::Npm,
         dir: dir.to_string(),
@@ -155,8 +248,11 @@ fn project(
             file: path.to_string(),
             version,
         }),
-        members: members.into_iter().map(|(_, dir)| dir).collect(),
+        unread: [&members[..], &beside[..]].concat(),
+        members,
         packages: Vec::new(),
+        // An entry steward cannot use can be such a folder, on another drive for example.
+        covers_others: others || bad > 0,
     };
     Ok((project, found, bad))
 }
@@ -190,6 +286,19 @@ fn installed<'a>(entries: &'a Object, from: &str, name: &str) -> Option<&'a str>
 pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &mut Parsed) {
     for (path, manifest) in each(files, "package.json", out, manifest) {
         let dir = dir_of(path);
+        out.manifests.insert(dir.to_string());
+        let name = manifest.get("name").and_then(Value::as_str);
+        out.scopes
+            .extend(name.and_then(scope).map(str::to_lowercase));
+        // A local folder is named here also when another manager's lock file covers the project.
+        let sections = SECTIONS
+            .iter()
+            .filter_map(|(s, _)| manifest.get(*s)?.as_object());
+        for (name, range) in sections.flatten() {
+            let (name, origin) = declared_origin(name, range.as_str().unwrap_or_default());
+            let local = scope(name).filter(|_| origin == Origin::Path);
+            out.scopes.extend(local.map(str::to_lowercase));
+        }
         if covered.contains(dir) {
             continue;
         }
@@ -220,6 +329,8 @@ pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &m
             lock: None,
             members: vec![dir.to_string()],
             packages: Vec::new(),
+            covers_others: false,
+            unread: Vec::new(),
         };
         out.attempt(path, |uses| {
             uses.count(found.len())?;
@@ -235,7 +346,8 @@ fn declared_origin<'a>(name: &'a str, range: &'a str) -> (&'a str, Origin) {
         return (end.map_or(real, |(i, _)| &real[..i]), Origin::Unnamed);
     }
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| range.starts_with(p));
-    let origin = if starts(&["file:", "link:", "workspace:", "portal:", ".", "/", "~/"]) {
+    let drive = matches!(range.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
+    let origin = if drive || starts(&["file:", "link:", "workspace:", "portal:", ".", "/", "~/"]) {
         Origin::Path
     } else if starts(&["git", "bitbucket:", "gist:", "ssh:"]) {
         Origin::Git

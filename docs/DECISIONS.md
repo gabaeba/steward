@@ -1184,15 +1184,17 @@ to 10 are built; item 11 records what the same day decided for the later milesto
    `docker-desktop*`), a `path` and a `kind`, `personal` or `professional`. There is no default
    kind: adding without one is refused, and so is a file without one. The same folder cannot be
    registered twice in one environment. On Windows `/mnt/d/code` of a distro and `D:\code` of the
-   host are the same folder, and both can be registered only when both may be read or neither may. When
-   only one of two entries may be read, their paths are compared without case on every system, since a
-   path that is never looked at can be written otherwise than on the disk.
+   host are the same folder, and both can be registered only when both may be read or neither may, and
+   when both have the same kind (ADR-032 item 5). When they differ in one of these, their paths are
+   compared without case on every system, since a path that is never looked at can be written otherwise
+   than on the disk.
 3. A professional repository is not read until `read_offline` is `true` in its entry
    (`--read-offline` when adding). Until then steward does not even check that its folder exists.
    `read_offline` on a personal entry is an error, since it would say nothing. One function
-   decides (`Repository::readable`). A folder registered this way inside a personal repository is
-   left out when that one is read: it is not entered, and since a lock file can cover it too, only the
-   packages that the other members ask for themselves are kept, not the indirect ones. A reading made
+   decides (`Repository::readable`). A professional folder inside a personal repository is
+   left out when that one is read, since ADR-032 also when `read_offline` allows reading it by itself: it
+   is not entered, and since a lock file can cover it too, only the packages that the other members ask
+   for themselves are kept, not the indirect ones. A reading made
    without leaving it out is deleted. steward compares the text of the paths for this, since it does
    not look at the folder. The other way round, a personal repository inside a professional folder is
    read, because its own entry says so.
@@ -1212,7 +1214,9 @@ to 10 are built; item 11 records what the same day decided for the later milesto
    are bounded by fixed limits far above real projects, and the parsers run on a thread with a large
    stack, since `toml` reads deep nesting recursively.
 7. What is stored is the last reading (schema 10): projects, members, and packages with version,
-   requirement and origin. There is no history of readings, since the repository's own Git history
+   requirement and origin. Since schema 11 also the npm scopes of the repository's own packages, and for
+   each lock file whether it covers a folder that is not the repository's and which folders were not read
+   (ADR-032 items 8 and 17). There is no history of readings, since the repository's own Git history
    has it. An export leaves out what no entry allows any more, and needs a valid file to know. The
    origin is a word, never the address, because addresses can carry tokens and private
    host names. A name, a version or a member's folder that is not a valid one is left out and
@@ -1243,3 +1247,100 @@ to 10 are built; item 11 records what the same day decided for the later milesto
       registers. Its plan starts with how secrets are kept out.
     - Commands come first. Repositories, their updates and the diagnostics get their page in the
       window after milestone 3; milestones 4 and 5 bring their own.
+
+## ADR-032: Repositories in the online check (Phase 4, milestone 2)
+
+Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2 and changes its items
+2, 3 and 7 where they say so.
+
+1. A repository takes part in an online check only when `steward check --repo <name>` names it. A plain
+   check cannot name one: `check::plan`, which the window uses, takes none, and `check::plan_with` takes
+   what `dependencies::choose` returns. `--repo` alone asks about the repositories only, with `--env`
+   about both. The list, the question, `--dry-run`, `--yes`, `--refresh` and `--json` are the ones of
+   every check.
+2. One function decides what of a repository may be sent, `dependencies::choose`, from
+   `repositories.json` as it is at that moment and the stored reading. An invalid file is an error and
+   nothing at all is sent, not even about an environment named beside the repository. Right before the
+   first request the file is loaded again and compared with the one the list was made from. When it
+   differs in anything nothing is sent, because the question "Send this?" can stay open for hours. The
+   command compares the settings the same way, since the list itself advises to exclude names there.
+3. Only a repository of `kind` `personal` can be sent. `Repository::readable` says what may be read and has
+   no part in this. A personal repository whose folder lies inside a professional one is not sent either,
+   although it may be read (ADR-031 item 3): a name that was sent cannot be taken back.
+4. A professional folder is never a part of a personal repository, also when `read_offline` allows reading it.
+   Reading the personal one leaves it out, so its packages never get into that reading, and a stored
+   reading that has them is not used and is deleted. Before, `read_offline` made such a folder a part of
+   the outer repository. The price is that a personal repository with a professional folder inside shows only
+   the packages its other members ask for, not the indirect ones.
+5. Two entries for one folder, seen from the host and from a distro, must have the same kind. A file that calls
+   one folder personal and professional is invalid.
+6. Sent are packages whose lock file names the public registry (ADR-031 item 8). These stay, each listed with
+   its reason: git, a local folder, a download address, another registry, "registry not known", a project
+   without a lock file, a private npm scope (item 8), what a folder that is not the repository's can need
+   (item 17), a name or version its registry could not have, and names in `check.exclude`. When a name is sent for
+   another lock file, also one of another repository of the same check, its line says which version or project
+   stays, or that another use of the same version is sent.
+7. pnpm's lock file does not name the registry. Every name from a pnpm project needs
+   `"public_npm_registry": true` in the repository's entry, also where the lock file happens to record an
+   address on registry.npmjs.org. It says nothing about npm projects, whose lock file has to prove it.
+8. The private packages of an organization can be on npmjs.com, where their address looks like any other. So an
+   npm package counts as private when its scope is the one of the repository's own packages: of any
+   `package.json` in it, of a workspace or link in npm's lock file, or of a package from a local folder or
+   another registry, since npm sets registries by scope. The scopes are stored with the reading, also when the
+   repository uses no other package of them. A scope that is private in one registered repository is private in
+   all: the readings of all of them count, named in the check or not. `"public_scopes": ["@me"]` in an entry says
+   that a scope is public: this repository may have its packages sent, and being this one's own does not make
+   it private for the others.
+   When steward found a file that could name an own scope and did not read it, the scopes are not all known, and
+   every scoped package of the whole repository stays unless `public_scopes` names its scope. That is so for any
+   `package.json`, `package-lock.json` or `pnpm-lock.yaml` that was left out, for a folder in the cloud, for a
+   limit on files or folders, for a professional folder inside, and for a folder that pnpm's lock file lists and
+   steward did not read, or that npm's names in a way steward does not accept. It is not so for other folders
+   steward never enters (ADR-031 item 5) and those more than 8 levels down, which most repositories have. The scope of a
+   package from git or a download address says nothing: it is often a fork of a public one.
+   A registry that serves packages without a scope too stands in for npm's own. Its scopes are not taken for
+   private, because `@types` would then be private everywhere, and count as not all known. Each registry is
+   judged by its own address. For another repository, scopes that are not known are only a warning in the list:
+   holding back its scoped packages too would keep `@types` here as soon as one repository was not read.
+9. Direct packages, those a member asks for itself, are asked about at crates.io's index or npm. Direct and
+   indirect ones are asked about at OSV.dev: the locked version, and for a direct one also the version its
+   label is about. npm's peer dependencies do not make a package direct.
+   GitHub is not asked about them: npm would name a repository for most, and a check has 30 requests there.
+   A package that several repositories use, or that is installed too, is one question.
+10. "The newest version the requirement allows" is worked out per lock file, from the requirements of all members
+    that use the locked version. As npm and pnpm do, steward takes the version the registry calls the latest when
+    it is allowed and not older than the locked one, else the highest. For crates.io both are the same. A
+    deprecated npm version counts only when there is no other, and a yanked crate never does. It is not known when a requirement is not a version range (`latest`, `workspace:`, an
+    address), when the locked version is outside it, when the locked version is a pre-release without a
+    newer release, or when the releases are older than the ones steward keeps. It is never guessed.
+11. Ranges are read by `semver`, the crate Cargo itself uses. It was in `Cargo.lock` already, through GPUI, so it
+    adds none. `core::range` translates npm's syntax into the same comparators (a version alone is exact, a
+    space is "and", `||` is "or", `a - b`, `v1.2.3`, `~>`, missing parts filled in as npm does). An npm crate
+    would have been a second implementation of the same comparison and several new packages. The tests are the
+    tables of both documentations. The translation was also compared with npm's own `semver` 7.8.4 once: 69,930
+    answers equal, none different, and 39 ranges with `>*` or `<*`, which allow nothing, called "not known". Which of two versions is newer stays `core::version`'s answer.
+12. A registry's answer keeps up to 1,000 stable releases instead of 100 and says when older ones were left out
+    (`older_left_out`): a project can require an old line of a package with many releases. The kept ones are the
+    highest, so an allowed one among them is the right answer. Schema 11 deletes the stored answers of the five
+    registries, since a "not modified" would keep the short lists, and the stored readings, since one without
+    the facts of items 8 and 17 would let private names through.
+13. The labels are those of ADR-021, unchanged. A direct package's label is about the newest allowed version when
+    that is newer than the locked one, else about the newest of all, and the reasons say whether the manifest
+    would have to change. A package only other packages need has no label: nobody asked for its versions.
+14. A repository's packages never become actions. Their results have a type of their own
+    (`updates::RepositoryUpdates`); `plan`, `apply` and `maintain` start from `updates::Updates`, which has none
+    of them, and have no `--repo`. steward runs no package manager in a repository in this phase.
+15. A check works from the stored reading and looks at no repository. The reading's time and age are always shown.
+    From 24 hours on the list adds that the lock files may have changed and names the command that reads
+    them again. Only the age decides: comparing file times would start commands in a distro.
+16. A check still reads at most 40 advisory records, those of direct packages first, and says how many are left for
+    the next one. The list says how long a registry takes when it is a minute or more.
+17. A lock file lists what every folder it covers needs, and not for whom. A path dependency on a folder beside the
+    repository, a workspace member that is another repository, or a local tarball can be a professional project.
+    When a lock file covers one (`Project::covers_others`), or a folder of the repository whose `package.json` was
+    not read (`Project::unread`), only the packages that a member steward read asks for itself are sent, and the
+    others stay with that reason. That is more than necessary: a crate in `vendor/` keeps the indirect packages of
+    its whole workspace here, and so does `path = ".."` those of `fuzz/`, since for Cargo every folder outside the
+    lock file's own counts. Following the lock file's own graph would be exact, and can come when a project
+    needs it. What a dependency from git or another registry needs is sent, since most of those are public
+    projects; it is in "Known limitations".

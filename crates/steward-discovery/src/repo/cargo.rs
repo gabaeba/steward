@@ -132,6 +132,8 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                 lock: None,
                 members: vec![dir.to_string()],
                 packages: Vec::new(),
+                covers_others: false,
+                unread: Vec::new(),
             };
             Ok((project, found, 0))
         });
@@ -170,6 +172,7 @@ fn project(
     let index = Index::new(packages);
     let mut declarations: HashMap<usize, HashMap<String, Vec<Declared>>> = HashMap::new();
     let mut used: Vec<Vec<Use>> = packages.iter().map(|_| Vec::new()).collect();
+    let mut undeclared = false;
     for (p, found) in packages.iter().zip(&members) {
         let Some(m) = *found else { continue };
         let (manifest_path, manifest) = &manifests[m];
@@ -188,6 +191,7 @@ fn project(
             }
             // Without a declaration it is not this manifest's: the lock file is of another state, or
             // means a package of the same name and version in a folder that was left out.
+            undeclared |= all.is_empty();
             used[i].extend(mine.iter().map(|x| Use {
                 member: dir_of(manifest_path).to_string(),
                 kind: x.kind,
@@ -195,6 +199,10 @@ fn project(
             }));
         }
     }
+    let local = packages.iter().zip(&members);
+    let outside = local
+        .into_iter()
+        .any(|(p, member)| p.source.is_none() && member.is_none());
     let found = packages
         .iter()
         .zip(&members)
@@ -220,6 +228,8 @@ fn project(
             .map(|&m| dir_of(manifests[m].0).to_string())
             .collect(),
         packages: Vec::new(),
+        covers_others: outside || undeclared,
+        unread: Vec::new(),
     };
     Ok((project, found, 0))
 }

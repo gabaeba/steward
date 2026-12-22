@@ -115,6 +115,8 @@ pub struct Releases {
     pub latest: Option<String>,
     /// `latest` and the newest stable releases, newest first.
     pub releases: Vec<Release>,
+    /// `releases` is not all: older stable ones were left out, or the source gives only the latest.
+    pub older_left_out: bool,
     /// The GitHub repository the registry's own metadata names, as `owner/name`.
     pub repository: Option<String>,
 }

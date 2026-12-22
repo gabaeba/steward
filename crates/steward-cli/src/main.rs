@@ -10,12 +10,13 @@ use steward_app::actions::{self, Here};
 use steward_app::apply::{self, Cancel};
 use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::CheckOptions;
+use steward_app::dependencies::{self, Named};
 use steward_app::maintain;
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repositories};
 use steward_app::settings::{self, Settings};
 use steward_app::update::{self, Latest};
-use steward_app::updates::{Label, Updates, updates};
+use steward_app::updates::{Label, Updates, repository_updates, updates};
 use steward_app::{ScanOptions, latest, open_existing};
 use steward_core::ComponentKind;
 use steward_core::diff::diff;
@@ -96,10 +97,14 @@ enum Command {
     /// With `steward update`, the only command that uses the network. It first prints every host
     /// it contacts and every package name and version it sends, then asks whether to send it.
     /// It also asks for steward's own latest release, unless the settings turn that off.
+    /// A registered repository takes part only when --repo names it, and a professional one never does.
     Check {
-        /// Environment (repeatable; default: the one steward runs in).
+        /// Environment (repeatable; default: the one steward runs in, or none with --repo).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
+        /// A registered personal repository (repeatable), from its last `steward repo scan`.
+        #[arg(long, value_name = "NAME")]
+        repo: Vec<String>,
         /// Print what would be sent and stop. Contacts nothing.
         #[arg(long)]
         dry_run: bool,
@@ -113,11 +118,15 @@ enum Command {
     /// Say which updates to install, from the latest scan and the stored answers.
     ///
     /// Contacts nothing: run `steward check` first. Deterministic rules give each update one of
-    /// seven labels. Answers older than 7 days are not used.
+    /// seven labels. Answers older than 7 days are not used. With --repo it also says what the
+    /// requirements in the repository's manifests allow; steward changes nothing in it.
     Updates {
-        /// Environment (repeatable; default: the one steward runs in).
+        /// Environment (repeatable; default: the one steward runs in, or none with --repo).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
+        /// A registered personal repository (repeatable), after `steward check --repo`.
+        #[arg(long, value_name = "NAME")]
+        repo: Vec<String>,
     },
     /// Say whether a newer steward exists, and install it after you said yes.
     ///
@@ -214,9 +223,12 @@ enum Command {
     Explain {
         /// Its name, its package name, or its key from `steward inventory --json`.
         name: String,
-        /// Environment (repeatable; default: the one steward runs in).
+        /// Environment (repeatable; default: the one steward runs in, or none with --repo).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
+        /// A registered personal repository (repeatable) that uses it.
+        #[arg(long, value_name = "NAME")]
+        repo: Vec<String>,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
@@ -228,8 +240,9 @@ enum Command {
     ///
     /// Offline: reads the lock files and manifests of Cargo, npm and pnpm in the folders you
     /// register, and nothing else in them. It runs nothing from a repository, no package manager
-    /// either, and writes nothing into it. `steward scan` and `steward check` leave repositories
-    /// out. They are listed in repositories.json beside the settings file.
+    /// either, and writes nothing into it. `steward scan` leaves repositories out, and an online check
+    /// asks about one only when `steward check --repo` names it. They are listed in
+    /// repositories.json beside the settings file.
     Repo {
         #[command(subcommand)]
         command: RepoCommand,
@@ -290,6 +303,14 @@ enum RepoCommand {
         /// Allow steward to read the professional repository, offline.
         #[arg(long)]
         read_offline: bool,
+        /// Confirm that its pnpm projects use npm's public registry. Without it an online check sends
+        /// no name from them, since pnpm's lock file does not say it. For a personal one.
+        #[arg(long)]
+        public_npm_registry: bool,
+        /// An npm scope whose packages are public (repeatable), such as the one of its own packages, which
+        /// would count as private. For a personal one.
+        #[arg(long = "public-scope", value_name = "@SCOPE")]
+        public_scopes: Vec<String>,
         /// Where the folder is (default: the environment steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Option<String>,
@@ -456,25 +477,46 @@ fn main() -> Result<()> {
         } => health(&db, &selector(env), expect, unexpect, cli.json),
         Command::Check {
             env,
+            repo,
             dry_run,
             refresh,
             yes,
         } => {
-            let opts = CheckOptions::from_settings(&Settings::load(&config()?)?, refresh);
-            check(&db, env, &opts, dry_run, yes, cli.json)
+            let config = config()?;
+            let opts = CheckOptions::from_settings(&Settings::load(&config)?, refresh);
+            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            check(store, &config, &envs, named, &opts, dry_run, yes, cli.json)
         }
-        Command::Updates { env } => {
-            let settings = Settings::load(&config()?)?;
-            let now = now_ms();
-            let u = judged(&open_existing(&db)?, env, &settings, now)?;
-            output::print_updates(&u, &settings.updates, now, cli.json);
+        Command::Updates { env, repo } => {
+            let config = config()?;
+            let settings = Settings::load(&config)?;
+            let opts = CheckOptions::from_settings(&settings, false);
+            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            let (now, periods) = (now_ms(), &settings.updates);
+            let u = updates(&store, &envs, &opts, periods, now)?;
+            let r = repository_updates(&store, named, &opts, periods, now)?;
+            output::print_updates(&u, &r, periods, now, cli.json);
             Ok(())
         }
         Command::Update { check, yes } => self_update(check, yes, cli.json),
-        Command::Explain { name, env } => {
-            let now = now_ms();
-            let u = judged(&open_existing(&db)?, env, &Settings::load(&config()?)?, now)?;
-            output::print_explain(&u, &u.find(&name)?, now, cli.json);
+        Command::Explain { name, env, repo } => {
+            let config = config()?;
+            let settings = Settings::load(&config)?;
+            let opts = CheckOptions::from_settings(&settings, false);
+            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            let (now, periods) = (now_ms(), &settings.updates);
+            let r = repository_updates(&store, named, &opts, periods, now)?;
+            let used = r.find(&name);
+            let u = updates(&store, &envs, &opts, periods, now)?;
+            let installed = if used.is_empty() && !envs.is_empty() {
+                u.find(&name)?
+            } else {
+                u.find(&name).unwrap_or_default()
+            };
+            if used.is_empty() && installed.is_empty() {
+                bail!(no_answer_about(&r.named, r.why_not_asked(&name), &name));
+            }
+            output::print_explain(&u, &installed, &r, &used, now, cli.json);
             Ok(())
         }
         Command::Plan { id, env } => {
@@ -647,19 +689,69 @@ fn health(
     Ok(())
 }
 
-fn check(
+/// The environments and repositories a command is about, and the store. Without either it is the
+/// environment steward runs in; with repositories only, no environment.
+fn asked_about(
     db: &Path,
+    config: &Path,
     mut envs: Vec<String>,
+    repo: &[String],
+    opts: &CheckOptions,
+) -> Result<(Vec<String>, Store, Named)> {
+    if envs.is_empty() && repo.is_empty() {
+        envs.push(selector(None));
+    }
+    if envs.is_empty() && !db.exists() {
+        bail!(
+            "no database at {}; run `steward repo scan` first",
+            db.display()
+        );
+    }
+    let store = open_existing(db)?;
+    let named = match repo {
+        [] => Named::default(),
+        names => dependencies::choose(&repos::path(config), &store, names, opts)?,
+    };
+    Ok((envs, store, named))
+}
+
+/// Why `steward explain` has nothing to say about `name` in the named repositories.
+fn no_answer_about(named: &Named, why: Option<&str>, name: &str) -> String {
+    if let Some(why) = why {
+        return format!("no source is asked about {name}: {why}");
+    }
+    let refused = named.repositories.iter().find_map(|c| {
+        let why = c.refused.as_ref()?;
+        Some(format!("{}: {why}", c.entry.name))
+    });
+    refused.unwrap_or_else(|| {
+        format!("no lock file of the repository has {name:?}; see `steward repo show NAME --all`")
+    })
+}
+
+/// An error when the settings say something else about a check than when its list was made: the list
+/// tells to exclude names in them, which can happen while the question is open.
+fn settings_unchanged(config: &Path, opts: &CheckOptions) -> Result<()> {
+    if CheckOptions::from_settings(&Settings::load(config)?, opts.refresh) != *opts {
+        bail!(
+            "nothing was sent: the settings changed since the list was made; run the check again"
+        );
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)] // Each is one option of the command.
+fn check(
+    mut store: Store,
+    config: &Path,
+    envs: &[String],
+    named: Named,
     opts: &CheckOptions,
     dry_run: bool,
     yes: bool,
     json: bool,
 ) -> Result<()> {
-    if envs.is_empty() {
-        envs.push(selector(None));
-    }
-    let mut store = open_existing(db)?;
-    let plan = steward_app::check::plan(&store, &envs, opts, now_ms())?;
+    let plan = steward_app::check::plan_with(&store, envs, named, opts, now_ms())?;
     let disclosure = output::disclosure_text(&plan);
     if dry_run {
         output::print_dry_run(&plan, &disclosure, json);
@@ -683,6 +775,9 @@ fn check(
             output::print_dry_run(&plan, "", json);
             return Ok(());
         }
+    }
+    if !plan.named.repositories.is_empty() {
+        settings_unchanged(config, opts)?;
     }
     let https = Https::new().map_err(anyhow::Error::msg)?;
     // Nothing stops a check from the command line.
@@ -1157,6 +1252,8 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             path,
             personal,
             read_offline,
+            public_npm_registry,
+            public_scopes,
             env,
             name,
             ..
@@ -1167,8 +1264,16 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             } else {
                 repos::Kind::Professional
             };
-            let env = selector(env);
-            let added = repos::add(&file, db, name, env, &path, kind, read_offline);
+            let new = repos::Repository {
+                name: String::new(),
+                environment: selector(env),
+                path,
+                kind,
+                read_offline,
+                public_npm_registry,
+                public_scopes,
+            };
+            let added = repos::add(&file, db, name, new);
             output::print_repository_added(&rt.block_on(added)?, &file, json);
         }
         RepoCommand::List => {
@@ -1386,6 +1491,20 @@ mod tests {
             assert_eq!(sent.ok(), Some(want), "{typed:?}");
             assert_eq!(asked, b"Install steward 0.2.0 now? [y/N] ");
         }
+    }
+
+    /// The list asks to exclude private names in the settings, so one added while it waits counts.
+    #[test]
+    fn a_name_excluded_while_the_list_waits_stops_the_check() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let config = dir.path().join("config.json");
+        let write = |text: &str| std::fs::write(&config, text).unwrap_or_else(|e| panic!("{e}"));
+        write(r#"{"check": {"exclude": ["@acme/*"]}}"#);
+        let settings = Settings::load(&config).unwrap_or_else(|e| panic!("{e}"));
+        let opts = CheckOptions::from_settings(&settings, true);
+        assert!(settings_unchanged(&config, &opts).is_ok());
+        write(r#"{"check": {"exclude": ["@acme/*", "secret"]}}"#);
+        assert!(settings_unchanged(&config, &opts).is_err());
     }
 
     #[test]

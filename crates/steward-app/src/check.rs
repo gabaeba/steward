@@ -2,7 +2,8 @@
 //! each installed component. It runs only when the user starts it. [`plan`] contacts nothing
 //! and lists every package name, installed version and repository [`run`] may send; the only
 //! other things `run` sends are versions and advisory ids the sources themselves returned. It
-//! also asks for steward's own feed (ADR-028), which sends nothing about the machine.
+//! also asks for steward's own feed (ADR-028), which sends nothing about the machine. Registered
+//! repositories take part only in [`plan_with`], and only with what [`crate::dependencies`] allows.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::RangeInclusive;
@@ -14,8 +15,9 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{
-    Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Subject,
+    Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Releases, Subject,
 };
+use steward_core::repo::{Manager, Use, scope};
 use steward_core::text::{clean, format_day, parse_utc};
 use steward_core::version::{Scheme, compare, is_major, is_prerelease};
 use steward_core::{CapabilityStatus, Component, OsInfo, ScanReport, ecosystem};
@@ -31,6 +33,7 @@ use steward_online::{
 };
 use steward_store::{FailedAttempt, Store};
 
+use crate::dependencies::{self, Chosen, Dependency, Named};
 use crate::latest;
 use crate::products::{self, Product};
 use crate::settings::Settings;
@@ -79,7 +82,7 @@ impl CheckOptions {
 
     /// Compares as PyPI does, so `acme_tool` also keeps `Acme-Tool` in. Elsewhere that can
     /// only exclude a name too many.
-    fn excludes(&self, name: &str) -> bool {
+    pub(crate) fn excludes(&self, name: &str) -> bool {
         let name = pep503(name);
         self.exclude
             .iter()
@@ -94,7 +97,7 @@ impl CheckOptions {
     }
 }
 
-/// An installed component, or the operating system, that the check asks about.
+/// An installed component, the operating system or a repository's package that the check asks about.
 #[derive(Debug, Clone, PartialEq)]
 struct Item {
     environment: String,
@@ -123,6 +126,18 @@ struct Item {
     osv: Vec<(String, String)>,
     /// What the scan could not tell.
     missing: Option<Missing>,
+    /// Set for a package in a repository's lock file. `registry` is then `None` when only another
+    /// package needs it.
+    used: Option<UsedBy>,
+}
+
+/// Where a repository's lock file has a package, and who asks for it.
+#[derive(Debug, Clone, PartialEq)]
+struct UsedBy {
+    repository: String,
+    project: String,
+    manager: Manager,
+    members: Vec<Use>,
 }
 
 /// Components the check does not ask about, with the reason.
@@ -173,6 +188,8 @@ pub struct Plan {
     pub environments: Vec<(String, i64)>,
     pub disclosures: Vec<Disclosure>,
     pub not_asked: Vec<NotAsked>,
+    pub named: Named,
+    pub made_at_ms: i64,
     items: Vec<Item>,
 }
 
@@ -288,6 +305,10 @@ pub struct ItemReport {
     /// Sources whose last attempt failed while an earlier answer of theirs is still used. Only
     /// from stored answers ([`stored_reports`]); a check reports its failures in `missing`.
     pub failed: Vec<Failed>,
+    /// Set for a package of a registered repository: `installed` is the locked version, and `newer`
+    /// the newest one its requirements allow, or else the newest of all.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dependency: Option<Dependency>,
 }
 
 /// The last attempt to ask a source failed, and its earlier answer is still used. One per
@@ -321,6 +342,9 @@ pub struct Usage {
 #[derive(Debug, Serialize)]
 pub struct CheckReport {
     pub items: Vec<ItemReport>,
+    /// The packages of the repositories the check named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<ItemReport>,
     pub usage: Vec<Usage>,
     /// Advisory records left for the next check.
     pub advisories_unread: usize,
@@ -393,11 +417,23 @@ fn scanned(store: &Store, selectors: &[String], opts: &CheckOptions) -> Result<S
 
 /// Reads the latest scan of each environment and works out what a check would ask.
 pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i64) -> Result<Plan> {
+    plan_with(store, selectors, Named::default(), opts, now_ms)
+}
+
+/// [`plan`], also for the packages of the repositories in `named`.
+pub fn plan_with(
+    store: &Store,
+    selectors: &[String],
+    named: Named,
+    opts: &CheckOptions,
+    now_ms: i64,
+) -> Result<Plan> {
     let Scanned {
         environments,
-        items,
+        mut items,
         not_asked,
     } = scanned(store, selectors, opts)?;
+    items.extend(dependency_items(&named));
 
     // What the stored answers already say about newer versions. A registry asked again may
     // name another one, which the disclosure says in words.
@@ -407,6 +443,7 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
         failures: &none,
         opts,
         window: None,
+        command: CHECK,
     };
     let items = reader.with_newer(items)?;
 
@@ -529,8 +566,50 @@ pub fn plan(store: &Store, selectors: &[String], opts: &CheckOptions, now_ms: i6
         environments,
         disclosures,
         not_asked,
+        named,
+        made_at_ms: now_ms,
         items: items.into_iter().map(|(i, _)| i).collect(),
     })
+}
+
+/// What the named repositories use, as check items: those their members ask for first, since a check
+/// reads only so many advisory records.
+fn dependency_items(named: &Named) -> Vec<Item> {
+    let mut items = Vec::new();
+    for c in &named.repositories {
+        for p in &c.packages {
+            let (ecosystem, source) = dependencies::registry(p.manager);
+            let osv = parse::osv_ecosystem(ecosystem, None);
+            items.push(Item {
+                environment: c.entry.environment.clone(),
+                key: format!(
+                    "repo:{}:{}:{}@{}",
+                    c.entry.name, p.project, p.name, p.version
+                ),
+                name: p.name.clone(),
+                ecosystem: ecosystem.to_string(),
+                package: p.name.clone(),
+                version: p.version.clone(),
+                scheme: Scheme::Semver,
+                registry: (!p.used_by.is_empty()).then_some(source),
+                candidate: None,
+                origin: None,
+                as_of_ms: None,
+                candidate_for_advisories: None,
+                product: None,
+                osv: osv.into_iter().map(|e| (e, p.name.clone())).collect(),
+                missing: None,
+                used: Some(UsedBy {
+                    repository: c.entry.name.clone(),
+                    project: p.project.clone(),
+                    manager: p.manager,
+                    members: p.used_by.clone(),
+                }),
+            });
+        }
+    }
+    items.sort_by_key(|i| i.registry.is_none());
+    items
 }
 
 /// The component as a check item, or the reason it is left out.
@@ -630,6 +709,7 @@ fn item(
             .map(|eco| (eco, package.to_string()))
             .collect(),
         missing,
+        used: None,
     })
 }
 
@@ -694,6 +774,7 @@ fn product_item(environment: &str, ecosystem: &str, product: Product) -> Item {
         product: Some(product),
         osv: Vec::new(),
         missing: None,
+        used: None,
     }
 }
 
@@ -807,7 +888,11 @@ struct Reader<'a> {
     /// Answers retrieved at another time do not count. `None` during a check, which has just
     /// asked again for everything that expired.
     window: Option<RangeInclusive<i64>>,
+    /// The command that asks what has no answer.
+    command: &'static str,
 }
+
+const CHECK: &str = "steward check";
 
 /// The reports of the latest scans from stored answers alone.
 pub struct StoredReports {
@@ -832,6 +917,7 @@ pub fn stored_reports(
         failures: &Failures::new(),
         opts,
         window: Some(now_ms - max_age_ms..=now_ms),
+        command: CHECK,
     };
     let items = reader.with_newer(scanned.items)?;
     Ok(StoredReports {
@@ -839,6 +925,25 @@ pub fn stored_reports(
         environments: scanned.environments,
         not_asked: scanned.not_asked,
     })
+}
+
+/// [`stored_reports`] for the packages of the repositories in `named`.
+pub fn stored_dependencies(
+    store: &Store,
+    named: &Named,
+    opts: &CheckOptions,
+    max_age_ms: i64,
+    now_ms: i64,
+) -> Result<Vec<ItemReport>> {
+    let reader = Reader {
+        store,
+        failures: &Failures::new(),
+        opts,
+        window: Some(now_ms - max_age_ms..=now_ms),
+        command: "steward check --repo",
+    };
+    let items = reader.with_newer(dependency_items(named))?;
+    reader.reports(&items, now_ms)
 }
 
 impl Reader<'_> {
@@ -852,9 +957,9 @@ impl Reader<'_> {
         let stored = self.store.evidence(&q.0, &q.1)?;
         let Some(e) = stored else {
             let attempt = self.last_attempt(q, None)?;
-            return Ok(Err(
-                attempt.unwrap_or_else(|| "not asked yet: run `steward check`".into())
-            ));
+            return Ok(Err(attempt.unwrap_or_else(|| {
+                format!("not asked yet: run `{}`", self.command)
+            })));
         };
         if let Some(w) = &self.window
             && !w.contains(&e.retrieved_at_ms)
@@ -862,7 +967,8 @@ impl Reader<'_> {
             let title = Source::parse(&e.source).map_or("its source", Source::title);
             let day = format_day(e.retrieved_at_ms);
             let mut why = format!(
-                "the last answer of {title} is from {day}, too long ago: run `steward check`"
+                "the last answer of {title} is from {day}, too long ago: run `{}`",
+                self.command
             );
             if let Some(attempt) = self.last_attempt(q, Some(e.retrieved_at_ms))? {
                 why.push_str(&format!("; {attempt}"));
@@ -924,8 +1030,9 @@ impl Reader<'_> {
             else {
                 return Ok(None);
             };
-            Ok(r.latest
-                .filter(|l| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt())))
+            let is_newer = |l: &String| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt());
+            let allowed = i.used.as_ref().and_then(|u| u.newest_allowed(&r, i).ok());
+            Ok(allowed.filter(is_newer).or(r.latest.filter(is_newer)))
         };
         items
             .into_iter()
@@ -997,7 +1104,8 @@ impl Reader<'_> {
     }
 
     /// Advisory records worth explaining that are not stored yet, or changed since: for language
-    /// packages every advisory that covers the installed version, for distribution packages
+    /// packages, also those of a repository, every advisory that covers the installed version, for
+    /// distribution packages
     /// (which list hundreds of open ones) and for Go itself those the update fixes, and always
     /// those it brings. OSV's `modified` time says whether a stored record is current.
     fn wanted_advisories(
@@ -1020,7 +1128,7 @@ impl Reader<'_> {
                 }
                 later.extend(not_in(left, &covering));
             }
-            if i.registry.is_some() {
+            if i.registry.is_some() || i.used.is_some() {
                 first.extend(covering);
             }
         }
@@ -1049,8 +1157,12 @@ impl Reader<'_> {
     }
 
     /// The GitHub repository an item is published from. Only its registry's metadata or a Go
-    /// module's path can say so; Node.js is the one steward knows.
+    /// module's path can say so; Node.js is the one steward knows. GitHub is never asked about the
+    /// packages of a repository.
     fn repository(&self, i: &Item) -> Result<Option<String>> {
+        if i.used.is_some() {
+            return Ok(None);
+        }
         if i.is_node() {
             return Ok(Some("nodejs/node".to_string()));
         }
@@ -1149,6 +1261,12 @@ impl Reader<'_> {
             ..ItemReport::default()
         };
         out.missing.extend(i.missing.clone());
+        out.dependency = i.used.as_ref().map(|u| Dependency {
+            repository: u.repository.clone(),
+            project: u.project.clone(),
+            used_by: u.members.clone(),
+            ..Dependency::default()
+        });
         if let Some(p) = &i.product {
             for s in p.sources().filter(|s| !self.opts.on(*s)) {
                 out.lacks(p.topic(s), off(s));
@@ -1166,11 +1284,21 @@ impl Reader<'_> {
                     Ok(e) => {
                         out.cite(Topic::Versions, e.id);
                         out.read_releases(i.scheme, source, &e.facts);
+                        if let (Some(u), Some(d), Facts::Releases(r)) =
+                            (&i.used, &mut out.dependency, &e.facts)
+                        {
+                            match u.newest_allowed(r, i) {
+                                Ok(v) => d.allowed = Some(v),
+                                Err(why) => d.allowed_unknown = Some(why),
+                            }
+                            d.newest = r.latest.clone();
+                            d.locked_listed = r.releases.iter().any(|x| x.version == i.version);
+                        }
                     }
                 },
             }
         }
-        if let Some(v) = newer {
+        if let Some(v) = newer.filter(|_| i.used.is_none()) {
             let published_ms = match &out.newer {
                 Some(_) => out.newer_published_ms,
                 None => out.newest_line.as_ref().and_then(|l| l.published_ms),
@@ -1342,6 +1470,7 @@ pub fn run<T: Transport>(
     transport: &T,
     stop: &AtomicBool,
 ) -> Result<CheckReport> {
+    plan.named.unchanged()?;
     let transport = &Stoppable {
         inner: transport,
         stop,
@@ -1394,6 +1523,7 @@ pub fn run<T: Transport>(
     let notes_unread = run.notes_unread(&items)?;
     let now = transport.now_ms();
     let reports = run.reader().reports(&items, now)?;
+    let (dependencies, reports) = reports.into_iter().partition(|r| r.dependency.is_some());
 
     run.store
         .delete_evidence_expired_before(now - KEEP_EXPIRED_MS)?;
@@ -1401,6 +1531,7 @@ pub fn run<T: Transport>(
     usage.retain(|u| u.requests > 0);
     Ok(CheckReport {
         items: reports,
+        dependencies,
         usage,
         advisories_unread: unread,
         notes_unread,
@@ -1562,6 +1693,7 @@ impl<T: Transport> Run<'_, T> {
             failures: &self.failures,
             opts: self.opts,
             window: None,
+            command: CHECK,
         }
     }
 
@@ -1893,7 +2025,7 @@ impl Item {
 
     /// From the distribution's package manager, not from a registry and not a runtime.
     fn is_distribution_package(&self) -> bool {
-        self.registry.is_none() && self.product.is_none()
+        self.registry.is_none() && self.product.is_none() && self.used.is_none()
     }
 
     fn is_node(&self) -> bool {
@@ -1915,6 +2047,13 @@ impl Item {
         } else {
             newer
         }
+    }
+}
+
+impl UsedBy {
+    /// See [`dependencies::newest_allowed`].
+    fn newest_allowed(&self, r: &Releases, i: &Item) -> Answer<String> {
+        dependencies::newest_allowed(r, self.manager, &i.version, &self.members)
     }
 }
 
@@ -2014,12 +2153,13 @@ impl ItemReport {
         let installed = release(&self.installed);
         self.installed_withdrawn = installed.and_then(|x| x.withdrawn.clone());
         self.installed_offered = installed.is_some_and(|x| x.withdrawn.is_none());
-        let Some(latest) = &r.latest else {
+        if r.latest.is_none() {
             self.lacks(Topic::Versions, format!("{title} names no latest version"));
-            return;
-        };
+        }
         let Some(newer) = self.newer.clone() else {
-            if compare(scheme, latest, &self.installed).is_none() {
+            if let Some(latest) = &r.latest
+                && compare(scheme, latest, &self.installed).is_none()
+            {
                 let why = format!(
                     "versions {} and {latest} cannot be compared",
                     self.installed
@@ -2094,6 +2234,22 @@ pub fn disclosure_text(plan: &Plan) -> String {
     let redirects =
         |d: &Disclosure| Source::parse(d.source).map_or(&[][..], Source::redirect_hosts);
     let hosts: usize = contacted.iter().map(|d| 1 + redirects(d).len()).sum();
+    for c in &plan.named.repositories {
+        out.push_str(&repository_text(c, plan.made_at_ms));
+    }
+    let names = contacted.iter().flat_map(|d| &d.asks).any(|a| !a.fresh);
+    if names && plan.items.iter().any(|i| i.used.is_some()) {
+        out.push_str(LOOKS_PUBLIC);
+        let scoped = |i: &Item| i.used.is_some() && scope(&i.package).is_some();
+        let unknown = &plan.named.scopes_unknown;
+        if !unknown.is_empty() && plan.items.iter().any(scoped) {
+            out.push_str(&format!(
+                "steward does not know every private npm scope of {}: not read, not completely, or a \
+                 registry stands in for npm's.\n",
+                unknown.join(", ")
+            ));
+        }
+    }
     match hosts {
         0 if plan.disclosures.is_empty() => out.push_str("Nothing to ask online.\n"),
         0 => out.push_str(ALL_FRESH),
@@ -2140,14 +2296,47 @@ pub fn disclosure_text(plan: &Plan) -> String {
             out.push_str(&wrapped(&names, ","));
         }
     }
-    if !plan.not_asked.is_empty() {
-        out.push_str("Not sent:\n");
-        for n in &plan.not_asked {
+    let mut not_sent = |title: String, all: &[NotAsked]| {
+        if all.is_empty() {
+            return;
+        }
+        out.push_str(&title);
+        for n in all {
             out.push_str(&format!("  {} {}\n", n.names.len(), n.reason));
             if !n.reason.starts_with("no online source") {
                 out.push_str(&wrapped(&n.names, ","));
             }
         }
+    };
+    not_sent("Not sent:\n".into(), &plan.not_asked);
+    for c in &plan.named.repositories {
+        not_sent(format!("Not sent from {}:\n", c.entry.name), &c.not_sent);
+    }
+    out
+}
+
+/// Above every list with a repository's packages in it.
+const LOOKS_PUBLIC: &str = "\
+Read the names below before they are sent. A lock file can make a private package look public: one on
+npmjs.com, one from a registry that stands in for npm's or crates.io, or one of a professional folder
+whose path leads through a link. Names in `check.exclude` in the settings stay here.
+";
+
+/// What a check would do with one repository.
+fn repository_text(c: &Chosen, now_ms: i64) -> String {
+    let e = &c.entry;
+    let title = format!("Repository {} ({} {})", e.name, e.environment, e.path);
+    if let Some(why) = &c.refused {
+        return format!("{title}: nothing of it is sent, {why}.\n");
+    }
+    let (direct, others) = c.counts();
+    let mut out = format!(
+        "{title}, from {}:\n  {direct} packages its projects ask for themselves, at their registry and \
+         OSV.dev; {others} others, only at OSV.dev.\n",
+        c.reading_text(now_ms)
+    );
+    if let Some(old) = c.old_text(now_ms) {
+        out.push_str(&format!("  {old}\n"));
     }
     out
 }
@@ -2175,11 +2364,13 @@ fn sent_to(d: &Disclosure) -> String {
         out.push_str(&format!(" (at most {max} requests)"));
     }
     let interval = source.map_or(0, |s| s.interval().as_secs());
-    if interval > 1 && n > 1 {
-        let minutes = (n as u64 * interval).div_ceil(60);
-        out.push_str(&format!(
-            ", one every {interval} seconds: up to {minutes} min"
-        ));
+    let seconds = n as u64 * interval;
+    if interval > 1 && n > 1 || seconds >= 60 && !matches!(d.source, "osv" | "github") {
+        let pace = match interval {
+            1 => "one a second".to_string(),
+            i => format!("one every {i} seconds"),
+        };
+        out.push_str(&format!(", {pace}: up to {} min", seconds.div_ceil(60)));
     }
     let fresh = d.asks.len() - n;
     if fresh > 0 {

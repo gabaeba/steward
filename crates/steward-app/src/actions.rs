@@ -2168,6 +2168,7 @@ mod tests {
                     facts: Facts::Releases(Releases {
                         latest: Some("2.0.0".into()),
                         releases,
+                        older_left_out: false,
                         repository: None,
                     }),
                     text: None,

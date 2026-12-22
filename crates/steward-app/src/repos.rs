@@ -21,6 +21,9 @@ use crate::{apply, probe_dir, running_distro};
 
 pub const FILE_NAME: &str = "repositories.json";
 
+/// Why nothing about a professional repository is sent, whatever may be read.
+pub const NEVER_ONLINE: &str = "professional repositories are never part of an online check";
+
 /// Why a professional repository without `read_offline` is not read.
 pub const PROFESSIONAL: &str =
     "professional; \"read_offline\": true in its entry of repositories.json allows reading it";
@@ -61,6 +64,14 @@ pub struct Repository {
     /// Only for a professional one: steward may read it, offline.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_offline: bool,
+    /// Only for a personal one: its pnpm projects use npm's public registry, which their lock file does
+    /// not say. Without it an online check sends no name from them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_npm_registry: bool,
+    /// Only for a personal one: npm scopes (`@me`) whose packages are public. Without it those of its own
+    /// packages count as private.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub public_scopes: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -99,7 +110,8 @@ fn entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Repository>, D::Error>
 }
 
 impl Repository {
-    /// Whether steward may look at anything in its folder.
+    /// Whether steward may look at anything in its folder. It says nothing about sending:
+    /// [`Repositories::never_online`] does.
     pub fn readable(&self) -> bool {
         self.kind == Kind::Personal || self.read_offline
     }
@@ -132,10 +144,13 @@ impl Repository {
     }
 
     /// Whether both entries mean the same folder. A Windows path has no case, and nowhere has one
-    /// that steward may not look at: it can be written otherwise than on the disk.
+    /// that steward may not look at, or that would make a personal folder of a professional one: it can be
+    /// written otherwise than on the disk.
     fn same_place(&self, other: &Repository) -> bool {
         let (mine, theirs) = (self.place(), other.place());
-        let no_case = cfg!(windows) && mine.0 == "host" || self.readable() != other.readable();
+        let no_case = cfg!(windows) && mine.0 == "host"
+            || self.kind != other.kind
+            || self.readable() != other.readable();
         let same =
             |a: &String, b: &String| a == b || no_case && a.to_lowercase() == b.to_lowercase();
         mine.0 == theirs.0
@@ -167,7 +182,33 @@ impl Repository {
         if self.read_offline && self.kind == Kind::Personal {
             bail!("read_offline is only for a professional repository; a personal one is read");
         }
+        if self.kind == Kind::Professional
+            && (self.public_npm_registry || !self.public_scopes.is_empty())
+        {
+            bail!(
+                "public_npm_registry and public_scopes are only for a personal repository; nothing \
+                 about a professional one is ever sent"
+            );
+        }
+        for (n, s) in self.public_scopes.iter().enumerate() {
+            if !valid_scope(s) {
+                bail!("public_scopes must name npm scopes such as \"@me\", not {s:?}");
+            }
+            if self.public_scopes[..n]
+                .iter()
+                .any(|o| o.eq_ignore_ascii_case(s))
+            {
+                bail!("public_scopes names {s} twice");
+            }
+        }
         Ok(())
+    }
+
+    /// Whether its entry says that this npm scope of its own packages is public.
+    pub(crate) fn frees(&self, scope: &str) -> bool {
+        self.public_scopes
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(scope))
     }
 
     /// The first entry of `others` it cannot stand beside, by its number, and why.
@@ -183,6 +224,12 @@ impl Repository {
                     i + 1,
                     o.name
                 ))
+            } else if o.kind != self.kind {
+                Some(format!(
+                    "its folder is also repository {} ({}), and one of the two is professional",
+                    i + 1,
+                    o.name
+                ))
             } else if o.readable() != self.readable() {
                 Some(format!(
                     "its folder is also repository {} ({}), and only one of the two may be read",
@@ -194,6 +241,15 @@ impl Repository {
             }
         })
     }
+}
+
+fn valid_scope(scope: &str) -> bool {
+    let name = scope.strip_prefix('@').unwrap_or_default();
+    (1..=200).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -240,10 +296,28 @@ impl Repositories {
         Ok(Self { list, exists: true })
     }
 
-    /// The folders below the one of `r` that are registered by themselves and may not be read.
+    /// The folders below the one of `r` that are not a part of it: those that may not be read, and, when
+    /// `r` is personal, every professional one: its packages could be sent as the personal one's.
     fn withheld(&self, r: &Repository) -> Vec<String> {
-        let private = self.list.iter().filter(|o| !o.readable());
-        private.filter_map(|o| o.below(r)).collect()
+        let other_kind = |o: &Repository| r.kind == Kind::Personal && o.kind != r.kind;
+        let apart = self.list.iter().filter(|o| !o.readable() || other_kind(o));
+        apart.filter_map(|o| o.below(r)).collect()
+    }
+
+    /// Why nothing about `r` may be sent, however much of it may be read. Only a personal repository can
+    /// be part of an online check, and none whose folder is part of a professional one.
+    pub(crate) fn never_online(&self, r: &Repository) -> Option<String> {
+        if r.kind != Kind::Personal {
+            return Some(NEVER_ONLINE.into());
+        }
+        let around = self
+            .list
+            .iter()
+            .find(|o| o.kind == Kind::Professional && (r.same_place(o) || r.below(o).is_some()))?;
+        Some(format!(
+            "its folder is inside the professional repository {}",
+            around.name
+        ))
     }
 
     /// Whether a stored reading may be kept and shown: an entry with its path may be read, and it was
@@ -280,26 +354,18 @@ impl Repositories {
 
 /// Registers a folder in the file at `file`, which must be valid or missing. The folder of one
 /// steward may read is checked and its real path stored; of another only the text is looked at.
-/// No file in it is read either way. Without a `name` it gets the folder's.
+/// No file in it is read either way. Without a `name` it gets the folder's; the one in `r` is not used.
 pub async fn add(
     file: &Path,
     db: &Path,
     name: Option<String>,
-    environment: String,
-    path: &str,
-    kind: Kind,
-    read_offline: bool,
+    mut r: Repository,
 ) -> Result<Repository> {
     // An invalid file is refused before anything is looked at.
     Repositories::load(file)?;
-    check_environment(&environment)?;
-    let mut r = Repository {
-        name: String::new(),
-        environment,
-        path: without_end(path).to_string(),
-        kind,
-        read_offline,
-    };
+    check_environment(&r.environment)?;
+    let path = std::mem::take(&mut r.path);
+    r.path = without_end(&path).to_string();
     let local = r
         .environment
         .eq_ignore_ascii_case(&steward_discovery::local_selector());
@@ -539,16 +605,9 @@ mod tests {
             offline: bool,
         ) -> Result<Repository> {
             let env = steward_discovery::local_selector();
-            add(
-                &self.file,
-                &self.db,
-                Some(name.into()),
-                env,
-                path,
-                kind,
-                offline,
-            )
-            .await
+            let mut r = entry("", &env, path, kind);
+            r.read_offline = offline;
+            add(&self.file, &self.db, Some(name.into()), r).await
         }
 
         /// Writes one entry for the repository by hand.
@@ -600,6 +659,20 @@ mod tests {
             assert!(client.contains(from), "{from}");
             client.replace(from, to)
         };
+        // Another personal one, with more in it.
+        let other = |more: &str| {
+            let (name, path) = (good.replace("\"a\"", "\"b\""), format!("{CODE}2"));
+            let entry = name.replace(CODE, &path);
+            format!("{}{more}}}", entry.trim_end_matches('}'))
+        };
+        write(&format!(
+            "{good}, {}",
+            other(r#", "public_npm_registry": true, "public_scopes": ["@me", "@my.org-1"]"#)
+        ));
+        let list = Repositories::load(&file).unwrap().list;
+        assert!(!list[0].public_npm_registry && list[0].public_scopes.is_empty());
+        assert!(list[1].public_npm_registry && list[1].frees("@Me") && !list[1].frees("@my"));
+
         for (entry, says) in [
             (
                 with(r#""kind": "professional","#, ""),
@@ -629,6 +702,38 @@ mod tests {
                 "expected a boolean",
             ),
             (with(r#""name": "client","#, ""), "missing field `name`"),
+            (
+                with(r#""read_offline": true"#, r#""public_npm_registry": true"#),
+                "only for a personal repository",
+            ),
+            (
+                with(r#""read_offline": true"#, r#""public_scopes": ["@me"]"#),
+                "only for a personal repository",
+            ),
+            (
+                other(r#", "public_npm_registry": "true""#),
+                "expected a boolean",
+            ),
+            (
+                other(r#", "public_npm_registry": false, "public_npm_registry": true"#),
+                "duplicate field `public_npm_registry`",
+            ),
+            (
+                other(r#", "public_npm_registries": true"#),
+                "unknown field `public_npm_registries`",
+            ),
+            (other(r#", "public_scopes": "@me""#), "expected a sequence"),
+            (other(r#", "public_scopes": ["me"]"#), "npm scopes such as"),
+            (
+                other(r#", "public_scopes": ["@me/x"]"#),
+                "npm scopes such as",
+            ),
+            (other(r#", "public_scopes": ["@*"]"#), "npm scopes such as"),
+            (other(r#", "public_scopes": ["@"]"#), "npm scopes such as"),
+            (
+                other(r#", "public_scopes": ["@me", "@Me"]"#),
+                "names @Me twice",
+            ),
             (with("\"client\"", "\"\""), "name must be"),
             (with("\"client\"", "\"-x\""), "name must be"),
             (with("\"client\"", "\".x\""), "name must be"),
@@ -689,9 +794,8 @@ mod tests {
         // Resolved, and named after its folder.
         let env = steward_discovery::local_selector();
         let given = format!("{}{sep}.{sep}", s.repo, sep = std::path::MAIN_SEPARATOR);
-        let added = add(&s.file, &s.db, None, env, &given, Kind::Personal, false)
-            .await
-            .unwrap();
+        let r = entry("", &env, &given, Kind::Personal);
+        let added = add(&s.file, &s.db, None, r).await.unwrap();
         assert_eq!((added.name.as_str(), &added.path), ("x", &s.repo));
         assert_eq!(Repositories::load(&s.file).unwrap().list, [added]);
 
@@ -713,9 +817,9 @@ mod tests {
         let added = s.add("y", gone, Kind::Professional, false).await.unwrap();
         assert!(!added.readable());
         // Nor is anything asked about its distro.
-        let env = "wsl:steward-no-such-distro".to_string();
-        let (kind, path) = (Kind::Professional, "/home/user/client");
-        let added = add(&s.file, &s.db, None, env, path, kind, false).await;
+        let env = "wsl:steward-no-such-distro";
+        let r = entry("", env, "/home/user/client", Kind::Professional);
+        let added = add(&s.file, &s.db, None, r).await;
         assert_eq!(added.unwrap().name, "client");
 
         let e = s
@@ -856,13 +960,16 @@ mod tests {
             path: path.into(),
             kind,
             read_offline: false,
+            public_npm_registry: false,
+            public_scopes: Vec::new(),
         }
     }
 
     /// The folder of a professional one inside a personal one has no `.git` of its own, and is
-    /// written in other case than on the disk.
+    /// written in other case than on the disk. Read as a part of the personal one, its packages could be
+    /// sent, so it stays apart also when it may be read by itself.
     #[tokio::test]
-    async fn a_professional_folder_inside_a_personal_repository_is_not_read() {
+    async fn a_professional_folder_inside_a_personal_repository_is_no_part_of_it() {
         let s = setup();
         for (folder, uses) in [
             ("client", "marker"),
@@ -906,9 +1013,12 @@ mod tests {
         store(&repos, &s.db).unwrap();
         assert_eq!(s.readings(), 1, "the new one may stay");
 
-        // Allowed by itself, it is a part of the other one again.
         let mut repos = repos;
         repos.list[1].read_offline = true;
+        assert_eq!(repos.withheld(&repos.list[0]), ["Client", "a/work"]);
+        // Inside a professional one nothing can be sent either way.
+        repos.list[0].kind = Kind::Professional;
+        repos.list[0].read_offline = true;
         assert_eq!(repos.withheld(&repos.list[0]), ["a/work"]);
     }
 
@@ -936,6 +1046,9 @@ mod tests {
         // One that may not be read can be written in another case than on the disk.
         let typed = entry("typed", "wsl:Work", "/home/User/MONO", Professional);
         assert!(typed.conflict(std::slice::from_ref(&mono)).is_some());
+        let mut offline = typed.clone();
+        offline.read_offline = true;
+        assert!(offline.conflict(std::slice::from_ref(&mono)).is_some());
         let twin = entry("twin", "wsl:Work", "/home/User/MONO", Personal);
         assert!(twin.conflict(std::slice::from_ref(&mono)).is_none());
 
@@ -959,9 +1072,22 @@ mod tests {
             "both may be read"
         );
         assert_eq!(not_a_drive.conflict(std::slice::from_ref(&host)), None);
+        let both = "its folder is also repository 1 (host), and one of the two is professional";
+        let mut offline = hidden.clone();
+        (offline.name, offline.read_offline) = ("offline".into(), true);
+        for h in [&hidden, &offline] {
+            assert_eq!(h.conflict(std::slice::from_ref(&host)).unwrap(), both);
+        }
         assert_eq!(
-            hidden.conflict(std::slice::from_ref(&host)).unwrap(),
-            "its folder is also repository 1 (host), and only one of the two may be read"
+            offline.conflict(std::slice::from_ref(&hidden)).unwrap(),
+            "its folder is also repository 1 (hidden)"
+        );
+        let mut work = entry("work", "host", r"D:\Code\mono", Professional);
+        assert!(work.conflict(std::slice::from_ref(&hidden)).is_none());
+        work.read_offline = true;
+        assert_eq!(
+            work.conflict(std::slice::from_ref(&hidden)).unwrap(),
+            "its folder is also repository 1 (hidden), and only one of the two may be read"
         );
         let mut again = seen.clone();
         (again.name, again.path) = ("again".into(), "/mnt/D/Code/mono".into());
@@ -971,6 +1097,43 @@ mod tests {
         );
         assert_eq!(list(&[host.clone(), inside]).withheld(&host), ["client"]);
         assert_eq!(list(&[seen.clone(), on_host]).withheld(&seen), ["client"]);
+    }
+
+    /// The kind decides, and where the folder is. What may be read says nothing about it.
+    #[test]
+    fn only_a_personal_repository_outside_professional_ones_can_be_online() {
+        use Kind::{Personal, Professional};
+        let mine = entry("mine", "wsl:Work", "/home/user/mine", Personal);
+        let mut client = entry("client", "wsl:Work", "/home/user/Client", Professional);
+        let inside = entry("inside", "wsl:Work", "/home/user/client/tools/x", Personal);
+        let beside = entry("beside", "wsl:Work", "/home/user/client-x", Personal);
+        for read_offline in [false, true] {
+            client.read_offline = read_offline;
+            let list = [&mine, &client, &inside, &beside].map(Repository::clone);
+            let all = Repositories {
+                list: list.into(),
+                exists: true,
+            };
+            let why: Vec<Option<String>> = all.list.iter().map(|r| all.never_online(r)).collect();
+            assert_eq!(
+                why,
+                [
+                    None,
+                    Some(NEVER_ONLINE.into()),
+                    Some("its folder is inside the professional repository client".into()),
+                    None
+                ]
+            );
+        }
+        if cfg!(windows) {
+            let host = entry("host", "host", r"D:\Work\client", Professional);
+            let seen = entry("seen", "wsl:Work", "/mnt/d/work/client/x", Personal);
+            let all = Repositories {
+                list: vec![host, seen],
+                exists: true,
+            };
+            assert!(all.never_online(&all.list[1]).is_some());
+        }
     }
 
     /// Every script answers with an empty listing.
@@ -1001,12 +1164,9 @@ mod tests {
                 d("docker-desktop", "Running"),
             ])
         };
-        let at = |distro: &str| Repository {
-            name: "x".into(),
-            environment: format!("wsl:{distro}"),
-            path: "/home/user/x".into(),
-            kind: Kind::Personal,
-            read_offline: false,
+        let at = |distro: &str| {
+            let env = format!("wsl:{distro}");
+            entry("x", &env, "/home/user/x", Kind::Personal)
         };
         for (distro, listed, says) in [
             (
@@ -1049,17 +1209,10 @@ mod tests {
     #[tokio::test]
     async fn only_the_own_environment_is_read_outside_windows() {
         let s = setup();
-        let r = Repository {
-            name: "x".into(),
-            environment: "wsl:steward-no-such-distro".into(),
-            path: s.repo.clone(),
-            kind: Kind::Personal,
-            read_offline: false,
-        };
+        let r = entry("x", "wsl:steward-no-such-distro", &s.repo, Kind::Personal);
         let why = read(&r, &[], &s.db).await.unwrap_err();
         assert!(why.contains("steward can look only into"), "{why}");
-        let env = r.environment.clone();
-        let e = add(&s.file, &s.db, None, env, &s.repo, Kind::Personal, false).await;
+        let e = add(&s.file, &s.db, None, r).await;
         assert!(
             e.unwrap_err()
                 .to_string()

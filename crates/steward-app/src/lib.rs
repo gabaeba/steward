@@ -19,6 +19,7 @@ pub mod appearance;
 pub mod apply;
 pub mod authorize;
 pub mod check;
+pub mod dependencies;
 pub mod maintain;
 pub mod policy;
 mod products;
@@ -628,6 +629,8 @@ mod tests {
             path: path.into(),
             kind,
             read_offline: false,
+            public_npm_registry: false,
+            public_scopes: Vec::new(),
         };
         let registered = repos::Repositories {
             list: vec![
@@ -637,14 +640,14 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered).unwrap();
-        assert_eq!(doc["schema_version"], 10);
+        assert_eq!(doc["schema_version"], 11);
         assert_eq!(
             doc["repositories"],
             json!([{
                 "environment": "host",
                 "path": "/code/x",
                 "read_at": "1970-01-01T00:00:00Z",
-                "reading": { "projects": [], "left_out": [] },
+                "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false },
             }])
         );
         let actions = doc["actions"].as_array().unwrap();

@@ -28,7 +28,7 @@ data and settings.
 | `history` | Shows every approval, start and result | No |
 | `policy`, `authorization` | Show what may be prepared, and approve routine updates in advance | No |
 | `update` | Updates steward itself | Yes |
-| `repo` | Registers repositories and shows which packages they use | No |
+| `repo` | Registers repositories and shows which packages they use. `check`, `updates` and `explain` take them with `--repo` | No |
 | `config`, `data` | Locate the settings and the data; export or delete the data | No |
 
 These options work with most commands:
@@ -270,7 +270,7 @@ path` prints where it is.
 
 steward can list the packages your projects use, from the lock files and manifests of Cargo, npm and
 pnpm. It reads only the repositories you register, offline, and runs and writes nothing in them.
-`steward scan` and `steward check` leave them out.
+`steward scan` leaves them out, and `steward check` too unless you [name one](#check-a-repository-online).
 
 ```bash
 steward repo add D:\code\my-app --personal
@@ -288,7 +288,7 @@ read, and steward does not even check that its folder exists, unless you pass `-
 allow it later in the file. The folder must have `.git` at its top. `--name` gives a repository
 another name than its folder's.
 
-A professional folder inside a personal repository is left out when that one is read. Its packages can
+A professional folder inside a personal repository is always left out when that one is read. Its packages can
 be in a lock file of the personal one, so steward then keeps only the packages the other members ask
 for themselves.
 
@@ -308,7 +308,7 @@ a project without a lock file get.
 
 The registrations are in `repositories.json` beside the settings file, which you can also edit.
 `steward repo path` prints where it is. An unknown field, a missing `kind` or an invalid value stops
-the `repo` commands with an error that names the entry.
+the `repo` commands, `--repo` and the export with an error that names the entry.
 
 ```json
 {
@@ -332,9 +332,51 @@ the `repo` commands with an error that names the entry.
 | `path` | The folder's real, absolute path in that environment |
 | `kind` | `personal` or `professional` |
 | `read_offline` | `true` lets steward read a professional repository. Not allowed on a personal one |
+| `public_npm_registry` | `true` confirms that its pnpm projects use npm's public registry. Only on a personal one |
+| `public_scopes` | npm scopes whose packages are public, such as `["@me"]` for its own. Only on a personal one |
 
 When you remove an entry, change its path or take `read_offline` away, its last reading is deleted by
 the next `repo` command.
+
+### Check a repository online
+
+```bash
+steward repo scan my-app                    # the check works from this reading
+steward check --repo my-app --dry-run       # lists every name it would send, and what stays and why
+steward check --repo my-app                 # prints the same list and asks before sending it
+steward updates --repo my-app
+steward explain serde --repo my-app
+```
+
+`--repo` can be repeated. Alone it asks about the repositories only; add `--env` to ask about an environment
+too. `updates` and `explain` contact nothing.
+
+For a package your projects ask for themselves steward shows the newest version their requirements allow, the
+newest of all, whether the locked version was withdrawn or deprecated, and the advisories that cover it. For the
+packages that only other packages need it asks OSV.dev alone, for their advisories. npm's peer dependencies
+count as such. steward never changes a
+repository and never updates its packages.
+
+A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
+says why:
+
+- packages from git, a local folder, a download address or another registry;
+- packages of a project without a lock file;
+- every package of a pnpm project, until you confirm with `steward repo add --public-npm-registry` or in the file
+  that it uses npm's public registry, since pnpm's lock file does not say it;
+- npm packages in the scope of your own packages (`@me/app` keeps `@me/lib` here), also of another registered
+  repository, unless `--public-scope @me` or the file says that the scope is public;
+- npm packages in any scope, when one of your own could be hidden: a `package.json` or an npm or pnpm lock file could
+  not be read, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
+  npm's; `public_scopes` can name the public ones, such as `@types`;
+- packages that only other packages need, when the lock file also covers another folder or one that was not read,
+  such as a path dependency on the folder beside it: they can be that project's;
+- names in `check.exclude`.
+
+Read the dry run before the first check. A lock file can make a private package look public, for example one on
+npmjs.com. [SECURITY.md](SECURITY.md#known-limitations) lists the cases.
+
+A reading older than a day gets a note, because the lock files may have changed since.
 
 ## Update steward
 

@@ -11,8 +11,9 @@ use steward_store::Store;
 
 use crate::check::{
     CheckOptions, DAY_MS, Failed, ItemReport, NotAsked, Notes, OPERATING_SYSTEM, StoredReports,
-    Support, Topic, stored_reports,
+    Support, Topic, stored_dependencies, stored_reports,
 };
+use crate::dependencies::{Dependency, Named};
 use crate::settings::UpdateSettings;
 
 /// Answers older than this are not used for a label (decided 2026-12-17).
@@ -362,6 +363,11 @@ fn reasons(
     let later = r.newest_line.as_ref();
     // The label is about the later line.
     let moves = r.newer.is_none();
+    let installed = if r.dependency.is_some() {
+        "locked"
+    } else {
+        "installed"
+    };
 
     if s.withdrawn {
         let why = r.newer_withdrawn.as_deref().unwrap_or_default();
@@ -407,7 +413,7 @@ fn reasons(
     }
     if !added.is_empty() {
         let text = format!(
-            "{} of its own, not about the installed version: {}",
+            "{} of its own, not about the {installed} version: {}",
             advisories(added.len()),
             added.join(", ")
         );
@@ -490,6 +496,11 @@ fn reasons(
         let text = "by its version number it may have breaking changes";
         say(&[Topic::Versions], text.into());
     }
+    if let Some(d) = &r.dependency
+        && let Some(text) = requirement(d, r.newer.as_deref())
+    {
+        say(&[Topic::Versions], text);
+    }
     let open = [
         Label::SafeToUpdate,
         Label::UpdateWithCaution,
@@ -497,8 +508,10 @@ fn reasons(
     ];
     if label.is_some_and(|l| open.contains(&l)) && !s.fixes && !s.adds {
         if r.added_by_newer.is_some() {
-            let text = "no listed advisory covers it without covering the installed version too; that is not proof that there is none";
-            say(&[Topic::Advisories], text.into());
+            let text = format!(
+                "no listed advisory covers it without covering the {installed} version too; that is not proof that there is none"
+            );
+            say(&[Topic::Advisories], text);
         } else if later.is_some_and(|l| moves && l.security) {
             let text = "its vendor marks it as a security release of its own line, which says nothing about the installed one";
             say(&[Topic::Versions], text.into());
@@ -520,8 +533,15 @@ fn reasons(
         say(&[Topic::Versions], text);
     }
     if let Some(why) = &r.installed_withdrawn {
-        let text = format!("its source advises against the installed version ({why})");
+        let text = format!("its source advises against the {installed} version ({why})");
         say(&[Topic::Versions], text);
+    } else if let Some(d) = &r.dependency
+        && d.newest.is_some()
+        && !d.locked_listed
+    {
+        // steward keeps no pre-releases and not every old release.
+        let text = "not known: whether its source advises against the locked version";
+        say(&[Topic::Versions], text.into());
     }
     let covering = r.advisories.as_ref().map_or(0, Vec::len);
     let left = covering.saturating_sub(fixed.len());
@@ -529,11 +549,14 @@ fn reasons(
         let ending = match (s.newer || s.later_line, &r.fixed_by_newer) {
             (true, Some(_)) => " that it does not fix",
             (true, None) => ", and whether it fixes them is not known",
+            (false, _) if r.dependency.as_ref().is_some_and(|d| !d.is_direct()) => {
+                "; steward does not look for newer versions of what only other packages need"
+            }
             (false, _) => " without a known update",
         };
         say(
             &[Topic::Advisories],
-            format!("the installed version has {}{ending}", advisories(left)),
+            format!("the {installed} version has {}{ending}", advisories(left)),
         );
     }
     let insufficient = label == Some(Label::InsufficientInformation);
@@ -553,6 +576,26 @@ fn reasons(
             text,
         })
         .collect()
+}
+
+/// What a repository's requirements say about `newer`, the version the label is about.
+fn requirement(d: &Dependency, newer: Option<&str>) -> Option<String> {
+    if let Some(why) = &d.allowed_unknown {
+        return Some(format!(
+            "not known: what its requirement allows, since {why}"
+        ));
+    }
+    let (allowed, newer) = (d.allowed.as_deref()?, newer?);
+    if allowed != newer {
+        let requirement = d.requirement();
+        return Some(format!(
+            "its requirement {requirement} does not allow it, so the manifest would have to change"
+        ));
+    }
+    let latest = d.newest.as_deref().filter(|v| *v != newer)?;
+    Some(format!(
+        "the newest its requirement allows; its registry names {latest} as the latest"
+    ))
 }
 
 /// What has to be known before an update is called safe, early or one to be careful with.
@@ -858,6 +901,63 @@ pub fn updates(
         items,
         not_asked,
     } = stored_reports(store, selectors, opts, max_age, now_ms)?;
+    let (items, evidence) = judged(store, items, periods, now_ms)?;
+    Ok(Updates {
+        environments,
+        items,
+        not_asked,
+        evidence,
+    })
+}
+
+/// The packages of registered repositories, judged from stored answers. A type of its own:
+/// [`crate::actions::plan`] starts from [`Updates`], so none of these can become an action.
+pub struct RepositoryUpdates {
+    pub named: Named,
+    pub items: Vec<Judged>,
+    pub evidence: HashMap<i64, Evidence>,
+}
+
+impl RepositoryUpdates {
+    /// The packages called `name`, in any case.
+    pub fn find(&self, name: &str) -> Vec<&Judged> {
+        let same = |i: &&Judged| i.report.package.eq_ignore_ascii_case(name);
+        self.items.iter().filter(same).collect()
+    }
+
+    /// Why no source is asked about a package that a named repository has.
+    pub fn why_not_asked(&self, name: &str) -> Option<&str> {
+        let all = self.named.repositories.iter().flat_map(|c| &c.not_sent);
+        let mut of = all.filter(|n| n.names.iter().any(|x| x.eq_ignore_ascii_case(name)));
+        of.next().map(|n| n.reason.as_str())
+    }
+}
+
+/// Judges the packages of the repositories in `named` from stored answers.
+pub fn repository_updates(
+    store: &Store,
+    named: Named,
+    opts: &CheckOptions,
+    periods: &UpdateSettings,
+    now_ms: i64,
+) -> Result<RepositoryUpdates> {
+    let max_age = MAX_ANSWER_AGE_DAYS * DAY_MS;
+    let items = stored_dependencies(store, &named, opts, max_age, now_ms)?;
+    let (items, evidence) = judged(store, items, periods, now_ms)?;
+    Ok(RepositoryUpdates {
+        named,
+        items,
+        evidence,
+    })
+}
+
+/// Each report with its verdict, and every stored answer by id.
+fn judged(
+    store: &Store,
+    items: Vec<ItemReport>,
+    periods: &UpdateSettings,
+    now_ms: i64,
+) -> Result<(Vec<Judged>, HashMap<i64, Evidence>)> {
     let evidence: HashMap<i64, Evidence> = store
         .all_evidence()?
         .into_iter()
@@ -879,12 +979,7 @@ pub fn updates(
             }
         })
         .collect();
-    Ok(Updates {
-        environments,
-        items,
-        not_asked,
-        evidence,
-    })
+    Ok((items, evidence))
 }
 
 #[cfg(test)]

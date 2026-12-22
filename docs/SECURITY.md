@@ -207,14 +207,16 @@ yourself has those effects, whatever steward checked.
 What is read:
 
 - Only a folder the user registered with `steward repo add` or in `repositories.json`, and only when
-  `steward repo scan` is run. `steward scan` and `steward check` never look at repositories.
+  `steward repo scan` is run. `steward scan` and `steward check` never look at repositories;
+  `steward check --repo` works from the stored reading.
 - A professional repository is not read, and its folder not even looked at, unless its entry says
   `"read_offline": true`. There is no default kind, and an invalid file stops every command that uses
   it.
-- When such a folder lies inside a personal repository, reading that one leaves it out: steward does not
-  enter it, and keeps only the packages that the other members ask for themselves, since a lock file of
-  the repository can list the folder's own package and what it needs. A personal repository inside a
-  professional folder is read, because its own entry says so.
+- When a professional folder lies inside a personal repository, reading that one leaves it out, also when
+  `read_offline` allows reading it by itself: steward does not enter it, and keeps only the packages that
+  the other members ask for themselves, since a lock file of the repository can list the folder's own
+  package and what it needs. A personal repository inside a professional folder is read, because its own
+  entry says so, but nothing about it is ever sent.
 - The folder needs `.git` at its top. A drive or file system root, the home folder and a network path
   are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
   real path; a registered path that leads through a link is refused at every reading.
@@ -230,16 +232,51 @@ A hostile file cannot end steward or fill the memory: sizes, counts and names ar
 over a limit is left out by name.
 
 What is stored, in the local database and in an export: the repository's path, and of its last reading
-the project folders, the package names, versions and requirements, and a word for where each package
-came from. Never an address, a token, a hash or a path from a lock file. A name or a version the
-ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
+the project folders, the package names, versions and requirements, a word for where each package
+came from, the npm scopes of the repository's own packages and whether there can be more, whether a lock file
+covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
+leads out of the repository. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
 
 An export leaves out a reading that `repositories.json` does not allow any more, and stops when that file
 is invalid.
 
-A package counts as public, which a later online check will need, only when its lock file names the
-public registry for it. Whatever is unclear counts as private, and so does everything in a project
-without a usable lock file.
+A package counts as public only when its lock file names the public registry for it, or, in a pnpm project,
+when the repository's entry confirms the registry. Whatever is unclear counts as private, and so does
+everything in a project without a usable lock file.
+
+What is sent (ADR-032):
+
+- Nothing, unless `steward check --repo <name>` names the repository. The window's Check online and a plain
+  `steward check` cannot name one.
+- Nothing about a professional repository, whatever may be read of it, nor about a personal one whose folder lies
+  inside a professional one. `repositories.json` decides at that moment: it is read when the list is made and
+  again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
+  the settings changed.
+- Names of direct packages to crates.io's index or the npm registry. Names and locked versions of the
+  direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
+  GitHub.
+- No name from a pnpm project without `"public_npm_registry": true` in the repository's entry, because pnpm's lock
+  file does not say which registry it used.
+- No npm package in a scope that is the repository's own, or the own one of another registered repository steward has
+  read, unless `"public_scopes"` in the entry of the repository that is checked, or of the one that owns the
+  scope, names it. The scope of a package from a local folder or another registry counts as own, except where that
+  registry stands in for npm's own by serving packages without a scope too.
+- No npm package in any scope when steward found a file that could name an own one and did not read it, unless
+  `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a
+  folder that pnpm's lock file lists and steward did not read, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For
+  the other registered repositories the list only names those whose scopes are not, or not all, known.
+- No package that only other packages need when the lock file also covers another folder or one that was not read: a
+  path dependency on a folder beside it, another repository inside it, a local tarball. Such a folder can be a
+  professional project, and a lock file does not say whose the packages are.
+- No name in `check.exclude`.
+- Never the repository's name, path, address, project folders or requirements.
+
+Everything that stays is in the printed list with its reason. Entries with a name or version that is not valid, and
+what a professional folder inside can need, are counted instead of named. These lines are about the repository: with
+`--env` the same name can be sent because it is installed too. The list also says why it is worth
+reading: what a lock file cannot tell is under "Known limitations".
+
+A repository's packages are never updated by steward: `plan`, `apply` and `maintain` do not see them.
 
 ## Network access (Phase 2)
 
@@ -264,6 +301,8 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   (tested: every request of simulated checks is compared with the list, also
   when part of the answers is already stored). Without a terminal to ask on it sends
   nothing unless `--yes` is passed (decided 2026-12-17).
+- A registered repository takes part only when `--repo` names it, and a professional one never does:
+  "Registered repositories" above has the rules. The same comparison of requests and list is tested for them.
 - With no network, or a source down, the check reports that source as
   unavailable and its items as "insufficient information".
 - `steward updates` and `steward explain` contact nothing. They use stored answers
@@ -306,6 +345,8 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   `github.com/...` module path, or is Node.js's own; steward never guesses one.
   The list names each repository, so one that a registry names for the first time
   during a check is not asked until the next check, whose list has it.
+- Of a repository that `--repo` names, the packages that count as public under the rules in "Registered
+  repositories".
 - Names that stay here: packages the manager says did not come from its public
   registry (linked npm packages, every pnpm package pnpm does not say is from
   the registry, editable pip installs, cargo, uv and
@@ -383,7 +424,8 @@ steward's own releases on GitHub were added with the updater (ADR-028,
 - The pace also holds between two checks, counted from the last stored answer.
   Requests that failed do not count for it, so checks repeated by hand while a
   source is down can exceed it.
-- A check reads at most 40 advisory records; the next one reads the rest.
+- A check reads at most 40 advisory records; the next one reads the rest. A repository's direct packages come
+  before the others.
 - Answers not asked for again within 90 days after they expired are deleted.
 - A question that got no answer is stored as a failed attempt: the source, the
   question, the error text (the source's or steward's own, cleaned and cut to 500
@@ -603,22 +645,36 @@ and cannot change a classification or start an action.
   the distro too: steward sees where it leads only by asking Windows for the real path, and refuses it
   then.
 - Any program running as the user can write `repositories.json` and so allow a professional repository
-  to be read, offline.
+  to be read, offline, or call it personal. A check still asks with the whole list before it sends anything,
+  unless `--yes` is passed.
 - To leave a professional folder out of a personal repository steward compares the text of their paths,
   because it does not look at a professional folder. A professional entry whose path leads through a
   link or uses a short Windows name (`CLIENT~1`), and a distro that mounts Windows drives somewhere other
-  than `/mnt`, are not recognized as the same folder.
+  than `/mnt`, are not recognized as the same folder. Its packages are then part of the personal one's
+  reading, and `steward check --repo` lists and sends those that look public.
 - The other members of a personal repository can name a professional folder's package in their own
   manifests. That name stays, as a local folder's.
 - npm's documentation calls `registry.npmjs.org` in a lock file a stand-in for the registry that is
   configured. When a project uses another registry that hands such addresses on, a private package can
-  look public.
+  look public, and `steward check --repo` would send its name.
 - A cloud folder that is only filled when it is opened is left alone when its provider marks it so. One
   without the mark is not recognized, and listing it can download it.
-- A crate or npm package counts as public by where its lock file says it came from. The name of a
-  private package on npmjs.com counts as public, since its address is the same. So does a crate from a
-  registry that `.cargo/config.toml` puts in the place of crates.io, since Cargo still writes crates.io
-  into the lock file and steward does not read that file.
+- A crate or npm package counts as public by where its lock file says it came from. A private package on
+  npmjs.com has the same address as a public one. steward keeps those in the scopes of your own packages here,
+  and cannot tell one without a scope or in another organization's. A crate from a registry that
+  `.cargo/config.toml` puts in the place of crates.io looks public too, since Cargo still writes crates.io
+  into the lock file and steward does not read that file. Read the list of `steward check --repo <name>
+  --dry-run` first and add such names to `check.exclude`.
+- steward knows the npm scopes of a registered repository only from its reading. Until a repository is read,
+  always for a professional one without `read_offline`, and where a registry stands in for npm's own, its private
+  packages on npmjs.com are not recognized where another repository uses them. The list names such repositories.
+- An own npm scope is not known when only a folder steward does not enter has it: a hidden one, `vendor`, `dist`, test
+  data, another repository inside, a linked folder, or one more than 8 levels down. Nor when the only sign of it is a
+  package from git or a download address, or a local folder in yarn's `resolutions`.
+- What a dependency from git or from another registry needs is in the lock file like everything else and is sent
+  when it is public, also when that dependency is a private project. Its own name stays.
+- The answers about a repository's packages stay in the database when the repository is removed or becomes
+  professional, up to 90 days after they expired. They name public packages, not the repository.
 - Any program running as the user can write `authorizations.json`, as it can `policies.json`
   and the settings: a valid entry it adds is honoured by the next `steward maintain`, which
   still lists each action with its authorization and asks before it runs anything.

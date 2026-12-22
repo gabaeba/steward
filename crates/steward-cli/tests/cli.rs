@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 10);
+    assert_eq!(export["schema_version"], 11);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -539,6 +539,7 @@ fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::
             facts: Facts::Releases(Releases {
                 latest,
                 releases,
+                older_left_out: false,
                 repository: None,
             }),
             text: None,
@@ -660,7 +661,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 10);
+    assert_eq!(export["schema_version"], 11);
     assert_eq!(export["actions"], before);
 }
 
@@ -929,15 +930,33 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         (&[][..], "<--personal|--professional>"),
         (&["--personal", "--professional"], "cannot be used with"),
         (&["--personal", "--read-offline"], "only for a professional"),
+        (
+            &["--professional", "--public-npm-registry"],
+            "only for a personal",
+        ),
+        (
+            &["--professional", "--public-scope", "@me"],
+            "only for a personal",
+        ),
     ] {
         let (ok, _, stderr) = steward(&db, &[&["repo", "add", mine_path], kinds].concat());
         assert!(!ok && stderr.contains(says), "{kinds:?}: {stderr}");
     }
     assert!(!file.exists());
 
-    let (ok, text, stderr) = steward(&db, &["repo", "add", mine_path, "--personal"]);
+    let add = [
+        "repo",
+        "add",
+        mine_path,
+        "--personal",
+        "--public-npm-registry",
+        "--public-scope",
+        "@me",
+    ];
+    let (ok, text, stderr) = steward(&db, &add);
     assert!(
-        ok && text.contains("run `steward repo scan mine`"),
+        ok && text.contains("run `steward repo scan mine`")
+            && text.contains("personal, uses npm's public registry, public scopes @me)"),
         "{text}{stderr}"
     );
     let (ok, text, stderr) = steward(&db, &["repo", "add", work_path, "--professional"]);
@@ -999,6 +1018,65 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         (&2.into(), &1.into())
     );
 
+    // Named in a check, the personal one is listed and the professional one is not. A dry run
+    // contacts nothing. The own crate, the one from another registry and every name of `work` stay.
+    let (ok, list, stderr) = steward(
+        &db,
+        &["check", "--repo", "mine", "--repo", "work", "--dry-run"],
+    );
+    assert!(
+        ok && list.contains("index.crates.io (crates.io index): 1 package name\n    serde\n")
+            && list.contains("    serde 1.0.230\n")
+            && list.contains("Not sent from mine:\n  1 from another registry\n    serde_core\n")
+            && list.contains("  1 not read: not valid JSON (line 1)\n    package.json\n")
+            && list.contains("Repository work")
+            && list.contains("professional repositories are never part of an online check")
+            && !list.contains("demo"),
+        "{list}{stderr}"
+    );
+    let dry = json(&db, &["check", "--repo", "mine", "--dry-run", "--json"]);
+    assert_eq!(dry["environments"], Value::Array(Vec::new()));
+    let named = &dry["repositories"][0];
+    assert_eq!(
+        (&named["name"], &named["direct"]),
+        (&"mine".into(), &1.into())
+    );
+    let (ok, text, stderr) = steward(&db, &["updates", "--repo", "mine"]);
+    assert!(
+        ok && text.contains("run `steward check --repo mine` first")
+            && text.contains("Insufficient information (1):")
+            && text.contains("steward changes nothing in a repository"),
+        "{text}{stderr}"
+    );
+    let updates = json(&db, &["updates", "--repo", "mine", "--json"]);
+    assert_eq!(
+        updates["dependencies"][0]["dependency"]["used_by"][0]["requirement"],
+        "1"
+    );
+    assert_eq!(
+        updates["dependencies"][0]["verdict"]["label"],
+        "insufficient_information"
+    );
+    let (ok, text, _) = steward(&db, &["explain", "serde", "--repo", "mine"]);
+    assert!(
+        ok && text.contains("  required by .: 1 (normal)\n")
+            && text.contains("[reading] steward repo scan of"),
+        "{text}"
+    );
+    for (name, repo, says) in [
+        ("serde_core", "mine", "from another registry"),
+        (
+            "nope",
+            "mine",
+            "no lock file of the repository has \"nope\"",
+        ),
+        ("serde", "work", "never part of an online check"),
+        ("serde", "nope", "no repository \"nope\""),
+    ] {
+        let (ok, _, stderr) = steward(&db, &["explain", name, "--repo", repo]);
+        assert!(!ok && stderr.contains(says), "{name} {repo}: {stderr}");
+    }
+
     // Allowed in the file by hand, and refused again: its reading goes with the next command.
     let registered = std::fs::read_to_string(&file).unwrap();
     let allowed = registered.replace(
@@ -1027,6 +1105,8 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         &["repo", "show", "mine"],
         &["repo", "remove", "mine"],
         &["data", "export"],
+        &["check", "--repo", "mine", "--dry-run"],
+        &["updates", "--repo", "mine"],
     ] {
         let (ok, _, stderr) = steward(&db, args);
         assert!(

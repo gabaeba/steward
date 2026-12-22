@@ -18,8 +18,9 @@ use crate::{Source, github};
 pub const MAX_TEXT: usize = 64 << 10;
 /// Longest one-line string kept: ids, versions, summaries, deprecation messages.
 const MAX_LINE: usize = 500;
-/// Stable releases kept per package besides the latest.
-const MAX_RELEASES: usize = 100;
+/// Stable releases kept per package besides the latest. A project can require an old line: `@types/node`
+/// has dozens of releases for each major version.
+const MAX_RELEASES: usize = 1000;
 
 pub const OSV_BATCH: &str = "https://api.osv.dev/v1/querybatch";
 
@@ -119,12 +120,13 @@ pub fn releases(source: Source, package: &str, body: &[u8]) -> Result<Facts, Str
         },
         _ => return Err("not a registry".into()),
     };
-    Ok(Facts::Releases(newest(found)))
+    Ok(Facts::Releases(newest(source, found)))
 }
 
 /// Keeps the latest release and the newest stable ones, newest first. Versions the scheme
 /// cannot read are dropped: they could never be compared with an installed one.
 fn newest(
+    source: Source,
     Found {
         scheme,
         latest,
@@ -142,6 +144,9 @@ fn newest(
     kept.sort_by(|a, b| {
         compare(scheme, &b.version, &a.version).unwrap_or(std::cmp::Ordering::Equal)
     });
+    // Their answers name one version.
+    let only_latest = matches!(source, Source::GoProxy | Source::Chocolatey);
+    let older_left_out = only_latest || kept.len() > MAX_RELEASES;
     let mut n = 0;
     kept.retain(|r| {
         n += 1;
@@ -150,6 +155,7 @@ fn newest(
     Releases {
         latest,
         releases: kept,
+        older_left_out,
         repository,
     }
 }
@@ -878,7 +884,7 @@ mod tests {
 
     #[test]
     fn keeps_a_bounded_number_of_releases() {
-        let versions: Vec<String> = (0..300).map(|i| format!(r#""1.{i}.0":{{}}"#)).collect();
+        let versions: Vec<String> = (0..1300).map(|i| format!(r#""1.{i}.0":{{}}"#)).collect();
         let doc = format!(
             r#"{{"name":"x","dist-tags":{{"latest":"1.2.0"}},"versions":{{{}}}}}"#,
             versions.join(",")
@@ -887,8 +893,15 @@ mod tests {
             panic!("not releases")
         };
         assert_eq!(r.releases.len(), MAX_RELEASES + 1);
-        assert_eq!(r.releases[0].version, "1.299.0");
+        assert_eq!(r.releases[0].version, "1.1299.0");
         assert_eq!(r.releases[MAX_RELEASES].version, "1.2.0", "latest is kept");
+        assert!(r.older_left_out);
+        assert!(!read(Source::Npm, "npm-codex.json").older_left_out);
+        assert!(!read(Source::CratesIo, "crates-serde.txt").older_left_out);
+        assert!(
+            read(Source::GoProxy, "go-gopls.json").older_left_out,
+            "it names one"
+        );
     }
 
     #[test]

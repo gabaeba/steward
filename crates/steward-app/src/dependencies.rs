@@ -1,0 +1,520 @@
+//! What of a registered repository an online check may ask about (ADR-032). [`choose`] alone decides
+//! it, from `repositories.json` as it is at that moment and the stored reading. It contacts nothing
+//! and looks at no repository.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use serde::Serialize;
+use steward_core::evidence::{Release, Releases};
+use steward_core::range::Range;
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, scope};
+use steward_core::version::{Scheme, compare, is_prerelease};
+use steward_core::{ecosystem, text};
+use steward_online::{Source, parse};
+use steward_store::Store;
+
+use crate::check::{CheckOptions, NotAsked};
+use crate::repos::{Repositories, Repository};
+
+/// A reading older than this is shown with the advice to read the repository again.
+const OLD_READING_MS: i64 = 24 * 3600 * 1000;
+
+/// The repositories a check names. The default names none.
+#[derive(Debug, Default)]
+pub struct Named {
+    /// The registration file, and what it said when this was made.
+    registered: Option<(PathBuf, Repositories)>,
+    pub repositories: Vec<Chosen>,
+    /// Registered repositories whose private npm scopes steward does not know, or not all of them.
+    pub scopes_unknown: Vec<String>,
+}
+
+/// One named repository, and what of its last reading may be asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Chosen {
+    pub entry: Repository,
+    /// Why nothing about it is sent. Its reading is then not even looked at.
+    pub refused: Option<String>,
+    /// When it was read. `None` with `refused`.
+    pub read_at_ms: Option<i64>,
+    /// Packages that are not asked about and files that were not read, with why.
+    pub not_sent: Vec<NotAsked>,
+    pub(crate) packages: Vec<Locked>,
+}
+
+/// A package in a lock file that may be asked about.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Locked {
+    /// The folder of its lock file, below the repository.
+    pub project: String,
+    pub manager: Manager,
+    pub name: String,
+    pub version: String,
+    /// Empty: only another package needs it.
+    pub used_by: Vec<Use>,
+}
+
+/// How a repository uses a package a check asked about.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Dependency {
+    pub repository: String,
+    /// The folder of its lock file, below the repository.
+    pub project: String,
+    /// The members that ask for it themselves. Empty: only another package needs it, and then only
+    /// its advisories are asked for.
+    pub used_by: Vec<Use>,
+    /// The newest version that all their requirements allow, which can be the locked one.
+    pub allowed: Option<String>,
+    /// Why that is not known, when its registry answered.
+    pub allowed_unknown: Option<String>,
+    /// The newest version of all.
+    pub newest: Option<String>,
+    /// The registry's answer names the locked version, so it is known whether it was withdrawn.
+    pub locked_listed: bool,
+}
+
+impl Dependency {
+    pub fn is_direct(&self) -> bool {
+        !self.used_by.is_empty()
+    }
+
+    /// What its members require, `^1.2 and 1.2.3`.
+    pub fn requirement(&self) -> String {
+        let all: BTreeSet<&str> = self
+            .used_by
+            .iter()
+            .filter_map(|u| u.requirement.as_deref())
+            .collect();
+        all.into_iter().collect::<Vec<_>>().join(" and ")
+    }
+}
+
+/// Works out what a check may ask about the repositories `names` of the file at `file`. An invalid
+/// file, an unknown name and a repository that was not read yet are errors.
+pub fn choose(file: &Path, store: &Store, names: &[String], opts: &CheckOptions) -> Result<Named> {
+    let repos = Repositories::load(file)?;
+    let (private, scopes_unknown) = private_scopes(&repos, store)?;
+    let mut repositories: Vec<Chosen> = Vec::new();
+    // What stays of each, in their order.
+    let mut stays: Vec<Vec<Stays>> = Vec::new();
+    for name in names {
+        let entry = repos.find(name)?;
+        if repositories.iter().any(|c| c.entry == *entry) {
+            continue;
+        }
+        let mut chosen = Chosen {
+            entry: entry.clone(),
+            refused: repos.never_online(entry),
+            read_at_ms: None,
+            not_sent: Vec::new(),
+            packages: Vec::new(),
+        };
+        let mut left = Vec::new();
+        if chosen.refused.is_none() {
+            let stored = store.reading(&entry.environment, &entry.path)?;
+            let stored = stored.filter(|s| repos.allows(s)).with_context(|| {
+                format!(
+                    "{0} has not been read yet; run `steward repo scan {0}`",
+                    entry.name
+                )
+            })?;
+            chosen.read_at_ms = Some(stored.read_at_ms);
+            (chosen.packages, left) = sorted_out(entry, &stored.reading, &private, opts);
+        }
+        repositories.push(chosen);
+        stays.push(left);
+    }
+    // A name can be sent for one lock file and stay for another. Its line then says which one stays.
+    let packages = || repositories.iter().flat_map(|c| &c.packages);
+    let of = |p: &Locked| (registry(p.manager).0, p.name.clone());
+    let names: HashSet<_> = packages().map(of).collect();
+    let versions: HashSet<_> = packages().map(|p| (of(p), p.version.clone())).collect();
+    let line = |s: &Stays| match (&s.package, &s.version) {
+        (package, _) if !names.contains(package) => package.1.clone(),
+        (package, None) => format!("{} of {}", package.1, s.project),
+        (package, Some(v)) if versions.contains(&(package.clone(), v.clone())) => {
+            format!("{} {v} (another use of it is sent)", package.1)
+        }
+        (package, Some(v)) => format!("{} {v}", package.1),
+    };
+    let not_sent = |left: &Vec<Stays>| -> Vec<NotAsked> {
+        let mut by_reason: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+        for s in left {
+            by_reason.entry(&s.why).or_default().insert(line(s));
+        }
+        let one = |(reason, names): (&str, BTreeSet<String>)| NotAsked {
+            reason: reason.to_string(),
+            names: names.into_iter().collect(),
+        };
+        by_reason.into_iter().map(one).collect()
+    };
+    let not_sent: Vec<_> = stays.iter().map(not_sent).collect();
+    for (c, not_sent) in std::iter::zip(&mut repositories, not_sent) {
+        c.not_sent = not_sent;
+    }
+    Ok(Named {
+        registered: Some((file.to_path_buf(), repos)),
+        repositories,
+        scopes_unknown,
+    })
+}
+
+/// A package that is not asked about, or a file that was not read.
+struct Stays {
+    why: String,
+    /// The ecosystem, empty for a file, and the name.
+    package: (&'static str, String),
+    version: Option<String>,
+    project: String,
+}
+
+/// What of a reading may be asked about, and what stays.
+fn sorted_out(
+    entry: &Repository,
+    reading: &Reading,
+    private: &HashSet<String>,
+    opts: &CheckOptions,
+) -> (Vec<Locked>, Vec<Stays>) {
+    let (mut packages, mut stays) = (Vec::new(), Vec::new());
+    for p in &reading.projects {
+        for package in &p.packages {
+            match sendable(entry, p, package, private, reading.scopes_unknown, opts) {
+                Ok(locked) => packages.push(locked),
+                Err(why) => stays.push(Stays {
+                    why,
+                    package: (registry(p.manager).0, package.name.clone()),
+                    version: package.version.clone(),
+                    project: p.dir.clone(),
+                }),
+            }
+        }
+    }
+    stays.extend(reading.left_out.iter().map(|l| Stays {
+        why: format!("not read: {}", l.why),
+        package: ("", l.file.clone()),
+        version: None,
+        project: String::new(),
+    }));
+    (packages, stays)
+}
+
+/// The package as it may be asked about, or why it may not. What is not proven to be public ends here.
+fn sendable(
+    entry: &Repository,
+    project: &Project,
+    package: &Package,
+    private: &HashSet<String>,
+    scopes_unknown: bool,
+    opts: &CheckOptions,
+) -> Result<Locked, String> {
+    let (_, source) = registry(project.manager);
+    match package.origin {
+        Origin::Public | Origin::Unnamed => {}
+        Origin::Registry | Origin::Git | Origin::Url | Origin::Path => {
+            return Err(format!("from {}", package.origin.text()));
+        }
+    }
+    let Some(version) = package.version.as_ref().filter(|_| project.lock.is_some()) else {
+        return Err("without a lock file, which would say its version and where it is from".into());
+    };
+    // About every name from a pnpm project, also where an address in its lock file looks public.
+    if project.manager == Manager::Pnpm && !entry.public_npm_registry {
+        return Err(
+            "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
+             in the repository's entry of repositories.json would confirm npm's public one"
+                .into(),
+        );
+    }
+    if project.manager != Manager::Pnpm && package.origin == Origin::Unnamed {
+        return Err(package.origin.text().into());
+    }
+    if let Some(scope) = scope(&package.name).filter(|s| !entry.frees(s)) {
+        if private.contains(&scope.to_lowercase()) {
+            return Err(
+                "in the npm scope of a registered repository's own packages, which counts as private \
+                 unless \"public_scopes\" in this repository's entry names it"
+                    .into(),
+            );
+        }
+        if scopes_unknown {
+            return Err(
+                "in an npm scope that can be the repository's own: not every file that names one was read, \
+                 or a registry stands in for npm's; \"public_scopes\" in this repository's entry can name it"
+                    .into(),
+            );
+        }
+    }
+    // Such a folder can be a professional project, and the lock file does not say whose the packages are
+    // that no member steward read asks for.
+    // ponytail: all of them; follow the lock file's graph if projects with path dependencies need more.
+    let read = |u: &Use| !project.unread.contains(&u.member);
+    if (project.covers_others || !project.unread.is_empty()) && !package.used_by.iter().any(read) {
+        return Err(
+            "not required by a part of the repository that was read, and the lock file also covers another \
+             folder, which can be what needs them"
+                .into(),
+        );
+    }
+    if opts.excludes(&package.name) {
+        return Err("excluded in the settings".into());
+    }
+    if parse::package_url(source, &package.name).is_none() {
+        return Err("not a name its registry could have".into());
+    }
+    if compare(Scheme::Semver, version, version).is_none() {
+        return Err("the locked version cannot be read".into());
+    }
+    Ok(Locked {
+        project: project.dir.clone(),
+        manager: project.manager,
+        name: package.name.clone(),
+        version: version.clone(),
+        used_by: package.used_by.clone(),
+    })
+}
+
+/// The npm scopes, in lower case, that are the own ones of some registered repository and that its entry
+/// does not call public. Every reading counts, named in the check or not and also of professional
+/// repositories that may be read: a private package stays private where another repository uses it. With
+/// them the names of the repositories that have no such reading or one that does not tell all scopes.
+fn private_scopes(repos: &Repositories, store: &Store) -> Result<(HashSet<String>, Vec<String>)> {
+    let (mut scopes, mut unknown) = (HashSet::new(), Vec::new());
+    for r in &repos.list {
+        let stored = store.reading(&r.environment, &r.path)?;
+        let Some(s) = stored.filter(|s| repos.allows(s)) else {
+            unknown.push(r.name.clone());
+            continue;
+        };
+        if s.reading.scopes_unknown {
+            unknown.push(r.name.clone());
+        }
+        scopes.extend(s.reading.own_scopes.into_iter().filter(|s| !r.frees(s)));
+    }
+    Ok((scopes, unknown))
+}
+
+/// The ecosystem of a manager's packages, and the registry that serves it.
+pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
+    match manager {
+        Manager::Cargo => (ecosystem::CRATES_IO, Source::CratesIo),
+        Manager::Npm | Manager::Pnpm => (ecosystem::NPM, Source::Npm),
+    }
+}
+
+impl Named {
+    /// An error when the registration file is not what it was: a repository can have become
+    /// professional, or a folder in one, while the list waited for its answer.
+    pub(crate) fn unchanged(&self) -> Result<()> {
+        if let Some((file, before)) = &self.registered
+            && Repositories::load(file)? != *before
+        {
+            bail!(
+                "nothing was sent: {} changed since the list was made; run the check again",
+                file.display()
+            );
+        }
+        Ok(())
+    }
+}
+
+impl Chosen {
+    /// How many packages its members ask for themselves, and how many others may be asked about.
+    pub fn counts(&self) -> (usize, usize) {
+        let versions = |direct: bool| -> BTreeSet<(&str, &str, &str)> {
+            let of = self.packages.iter();
+            of.filter(|p| p.used_by.is_empty() != direct)
+                .map(|p| (registry(p.manager).0, p.name.as_str(), p.version.as_str()))
+                .collect()
+        };
+        let direct = versions(true);
+        // One can be direct in one project and not in another.
+        let others = versions(false).difference(&direct).count();
+        (direct.len(), others)
+    }
+
+    /// `its reading of 2026-12-22 14:00 UTC (3 hours ago)`.
+    pub fn reading_text(&self, now_ms: i64) -> String {
+        self.read_at_ms.map_or_else(String::new, |ms| {
+            let (at, age) = (text::format_utc(ms), text::ago(now_ms - ms));
+            format!("its reading of {at} ({age} ago)")
+        })
+    }
+
+    /// What to say about a reading that may not be what the lock files are now.
+    pub fn old_text(&self, now_ms: i64) -> Option<String> {
+        let old = self.read_at_ms.filter(|ms| now_ms - ms >= OLD_READING_MS)?;
+        Some(format!(
+            "That reading is {} old, and its lock files may have changed since: `steward repo scan {}` \
+             reads them again.",
+            text::ago(now_ms - old),
+            self.entry.name
+        ))
+    }
+}
+
+/// The newest release that every requirement in `used_by` allows, or why that is not known. As the
+/// package managers choose: the one the registry calls the latest when it is allowed and not older than
+/// the locked one, else the highest. npm installs a deprecated one when there is no other; Cargo never
+/// moves to a yanked one. The locked version when nothing newer is allowed.
+pub(crate) fn newest_allowed(
+    releases: &Releases,
+    manager: Manager,
+    locked: &str,
+    used_by: &[Use],
+) -> Result<String, String> {
+    let read = match manager {
+        Manager::Cargo => Range::cargo,
+        Manager::Npm | Manager::Pnpm => Range::npm,
+    };
+    let mut ranges = Vec::new();
+    for u in used_by {
+        let Some(text) = &u.requirement else {
+            return Err(format!(
+                "what {} requires is not a plain version range",
+                member(u)
+            ));
+        };
+        let range = read(text).ok_or_else(|| format!("{text:?} is not a version range"))?;
+        // A lock file and a manifest of different states, or a version the manifest overrides.
+        if range.allows(locked) != Some(true) {
+            return Err(format!(
+                "the locked version is outside {text}, which {} requires",
+                member(u)
+            ));
+        }
+        ranges.push(range);
+    }
+    let allowed = |r: &&Release| ranges.iter().all(|x| x.allows(&r.version) == Some(true));
+    let good = |r: &&Release| r.withdrawn.is_none();
+    let of = || releases.releases.iter().filter(allowed);
+    let order = |r: &Release| compare(Scheme::Semver, &r.version, locked);
+    let latest = of().find(|r| Some(&r.version) == releases.latest.as_ref());
+    let latest = latest.filter(|r| order(r).is_some_and(std::cmp::Ordering::is_ge));
+    // Newest first.
+    let best = latest.filter(good).or_else(|| of().find(good));
+    if best.is_none() && releases.older_left_out {
+        return Err("its releases are older than the ones steward keeps".into());
+    }
+    let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
+    let deprecated = || of().next().filter(|_| manager != Manager::Cargo);
+    match best.or_else(deprecated).filter(newer) {
+        Some(r) => Ok(r.version.clone()),
+        None if is_prerelease(Scheme::Semver, locked) == Some(true) => {
+            Err("the locked version is a pre-release, and steward keeps only releases".into())
+        }
+        None => Ok(locked.to_string()),
+    }
+}
+
+/// `the top project` or the member's folder.
+fn member(u: &Use) -> &str {
+    match u.member.as_str() {
+        "." => "the project",
+        m => m,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use steward_core::repo::UseKind;
+
+    fn uses(requirements: &[&str]) -> Vec<Use> {
+        let one = |r: &&str| Use {
+            member: ".".into(),
+            kind: UseKind::Normal,
+            requirement: (!r.is_empty()).then(|| r.to_string()),
+        };
+        requirements.iter().map(one).collect()
+    }
+
+    /// Newest first, as they are stored. `!` marks a withdrawn one.
+    fn releases(latest: &str, versions: &[&str]) -> Releases {
+        let one = |v: &&str| Release {
+            version: v.trim_end_matches('!').into(),
+            published_ms: None,
+            withdrawn: v.ends_with('!').then(|| "yanked".into()),
+        };
+        Releases {
+            latest: Some(latest.into()),
+            releases: versions.iter().map(one).collect(),
+            ..Releases::default()
+        }
+    }
+
+    #[test]
+    fn the_newest_version_the_requirements_allow() {
+        use Manager::{Cargo, Npm};
+        let all = releases(
+            "3.0.0",
+            &["3.0.0", "2.4.0!", "2.3.0", "2.0.0", "1.9.0", "1.2.0"],
+        );
+        for (manager, locked, requirements, want) in [
+            (Cargo, "2.0.0", &["2"][..], "2.3.0"),
+            (Cargo, "2.3.0", &["2"], "2.3.0"),
+            (Cargo, "1.2.0", &["1.2.0"], "1.9.0"),
+            // npm means this very version.
+            (Npm, "1.2.0", &["1.2.0"], "1.2.0"),
+            (Npm, "1.2.0", &["^1.2.0"], "1.9.0"),
+            (Npm, "1.2.0", &[">=1.2.0"], "3.0.0"),
+            // Each of them has to allow it.
+            (Cargo, "2.0.0", &["2", ">=2, <2.3"], "2.0.0"),
+        ] {
+            let got = newest_allowed(&all, manager, locked, &uses(requirements));
+            assert_eq!(got.as_deref(), Ok(want), "{locked} {requirements:?}");
+        }
+
+        // npm installs the version tagged as the latest, when it is allowed.
+        let tagged = releases("2.1.0", &["2.9.0", "2.1.0", "1.0.0"]);
+        for (locked, requirement, want) in [
+            ("2.1.0", "^2.0.0", "2.1.0"),
+            ("1.0.0", ">=1", "2.1.0"),
+            ("2.9.0", "^2.0.0", "2.9.0"),
+            // Not back to the tagged one, and not stuck at the locked one either.
+            ("2.5.0", "^2.0.0", "2.9.0"),
+            ("2.1.0", ">=2.1.0 <2.1.1 || 2.9.0", "2.1.0"),
+        ] {
+            let got = newest_allowed(&tagged, Npm, locked, &uses(&[requirement]));
+            assert_eq!(got.as_deref(), Ok(want), "{locked} {requirement}");
+        }
+
+        // With nothing else to install, one its source advises against.
+        let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);
+        let got = newest_allowed(&given_up, Npm, "1.2.0", &uses(&["^1.0.0"]));
+        assert_eq!(got.as_deref(), Ok("1.5.0"));
+        // Cargo does not move to a yanked one.
+        let got = newest_allowed(&given_up, Cargo, "1.2.0", &uses(&["1"]));
+        assert_eq!(got.as_deref(), Ok("1.2.0"));
+    }
+
+    #[test]
+    fn what_cannot_be_told_is_not_known() {
+        let cut = |older_left_out: bool| Releases {
+            older_left_out,
+            ..releases("9.0.0", &["9.0.0", "8.0.0"])
+        };
+        for (releases, locked, requirements, says) in [
+            (cut(false), "8.0.0", &["latest"][..], "not a version range"),
+            (
+                cut(false),
+                "8.0.0",
+                &["^8.0.0", ""],
+                "not a plain version range",
+            ),
+            (cut(false), "8.0.0", &["^7.0.0"], "outside ^7.0.0"),
+            (cut(true), "1.0.0", &["^1.0.0"], "older than the ones"),
+            (cut(false), "9.1.0-rc.1", &["^9.1.0-rc.1"], "pre-release"),
+        ] {
+            let e = newest_allowed(&releases, Manager::Npm, locked, &uses(requirements));
+            assert!(e.as_ref().is_err_and(|e| e.contains(says)), "{says}: {e:?}");
+        }
+        // The kept ones are the highest: an allowed one among them is the answer all the same.
+        let got = newest_allowed(&cut(true), Manager::Npm, "8.0.0", &uses(&[">=8"]));
+        assert_eq!(got.as_deref(), Ok("9.0.0"));
+        // Complete, and nothing newer in the line.
+        let got = newest_allowed(&cut(false), Manager::Npm, "1.0.0", &uses(&["^1.0.0"]));
+        assert_eq!(got.as_deref(), Ok("1.0.0"));
+    }
+}

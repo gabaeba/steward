@@ -1488,6 +1488,52 @@ that filled the memory, and private crates called public without a lock file. Th
 those fixes only, found two small ones in unusual layouts. All were fixed or are in the known
 limitations of `SECURITY.md`, and the two last fixes have tests.
 
+## Phase 4, milestone 2: repositories in the online check (2026-12-22)
+
+ADR-032: `check`, `updates` and `explain` with `--repo`, two new fields in `repositories.json`, version ranges
+of Cargo and npm, up to 1,000 releases per package, schema 11.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | not run |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass, whole workspace | pass, core, discovery, store, app and cli |
+| `cargo test --locked` | pass, whole workspace: 436 passed, 4 ignored | pass, the same five crates: 330 passed, 2 ignored |
+| `cargo build --workspace --locked`, `cargo deny check` | pass | not run |
+
+Checked for real, with a temporary database and settings file, from Windows: this repository and another Cargo
+workspace on the same PC. The printed list was read first and compared with an independent reading of the three
+`Cargo.lock` files.
+
+| What | Result |
+|---|---|
+| Names in the list | 719 names in 819 versions at OSV.dev, exactly the 819 crates.io versions of the lock files; none of the 15 crates of the two projects |
+| Asked at crates.io's index | the 77 crates the projects ask for themselves |
+| First check | 101.6 s: 77 requests to index.crates.io (11,078.5 KiB), 24 to api.osv.dev, 3 to github.com for steward's own feed |
+| The same check again | 2.1 s, only steward's own feed |
+| `--refresh`, before the last changes to the npm rules | 86.7 s, 77 of 77 crates confirmed with "not modified" |
+| Crates with more than 100 stable releases, which the old limit would have cut | 16 of 77, at most 442 (`clap`) |
+| Stored | 324 KiB of facts for the 77 crates; the whole database with both readings 909 KB |
+| `steward updates --repo` for both, debug build, three runs | 353 to 421 ms |
+| The same repository read from Windows and through `wsl.exe`, named together in a dry run | nothing asked twice |
+| Git status of both repositories before and after | unchanged |
+
+No npm or pnpm project was checked outside the tests. The npm ranges were compared once with npm's own `semver`
+7.8.4: 2,037 ranges with 35 versions, 69,930 answers equal, none different, and 39 ranges with `>*` or `<*`, which
+allow nothing, called "not known". The first comparison had found 93 differences next to pre-releases that no table
+of the documentation shows.
+
+172 rules that protect privacy or trust were each broken once in a copy of the sources, and a test failed for
+every one; they include those of milestone 1 on the changed sources.
+
+Four reviews came before the push, the first three in fresh contexts of their own, each over the fixes of the one
+before. The first found six defects, two of them serious: a repository's own npm scope was forgotten unless it
+used another package of it, and what a professional folder beside a personal repository needs was sent through a
+path dependency. The second found eleven, the third six: nested repositories, unread files, company mirrors and one
+repository beside another still opened such ways, one of them through a fix. The rule for npm scopes was then
+replaced by a simpler and stricter one, and the fourth review looked at that rule only. Its ten findings and the two
+that its second look added are fixed or in the known limitations of `SECURITY.md`. The last two fixes have tests and
+were not reviewed again.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

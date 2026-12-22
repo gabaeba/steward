@@ -190,6 +190,13 @@ CREATE TABLE repository_readings (
     PRIMARY KEY (environment, path)
 );
 "#,
+    // v11 (Phase 4, milestone 2): registry answers hold up to 1,000 releases and say when that is not
+    // all; a 304 would keep the short lists. Readings say which npm packages are in the scope of the
+    // repository's own; one without that would call them public.
+    r#"
+DELETE FROM evidence WHERE source IN ('npm', 'crates.io', 'pypi', 'go-proxy', 'chocolatey');
+DELETE FROM repository_readings;
+"#,
 ];
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
@@ -1093,10 +1100,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 10,
+                    found: 11,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 10 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 11 > {supported}, got {other:?}"),
             }
         }
     }

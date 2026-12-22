@@ -15,10 +15,19 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   It is offline, runs nothing from a repository and writes nothing into it. You say for each one
   whether it is personal or professional, and a professional one is not read unless you allow it.
 - `steward data export` includes the last reading of each registered repository that may still be read.
+- `steward check --repo <name>` asks about the packages of a registered personal repository, after printing
+  every name it would send and what stays and why. Packages its projects ask for themselves go to their
+  registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
+  `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
+  says they are public.
+- `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
+  of all, withdrawn locked versions and the advisories, also for packages only other packages need. They never
+  become updates steward runs.
 
 ### Changed
 
-- The database moves to schema 10; an older steward refuses the upgraded file.
+- The database moves to schema 11; an older steward refuses the upgraded file. The stored answers of the package
+  registries are deleted, so the next check asks them again.
 - `steward data delete` keeps `repositories.json` and says so.
 
 ## [0.2.0] - 2026-12-22

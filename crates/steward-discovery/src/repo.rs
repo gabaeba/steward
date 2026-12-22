@@ -72,6 +72,8 @@ const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
 const TOO_MANY_FOLDERS: &str = "only the first 20000 folders were searched";
 const PROFESSIONAL: &str = "registered as professional, not read";
+const ODD_ENTRIES: &str =
+    "entries left out for a name, a version or a folder steward does not accept";
 
 fn limit(name: &str) -> Option<u64> {
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
@@ -301,7 +303,13 @@ fn reading(
             Err(why) => left_out.push(LeftOut::new(path, why)),
         }
     }
-    let (mut projects, more) = parse(&files);
+    let Reading {
+        mut projects,
+        left_out: more,
+        own_scopes,
+        mut scopes_unknown,
+    } = parse(&files);
+    scopes_unknown |= !withheld.is_empty() || left_out.iter().any(hides_scopes);
     left_out.extend(more);
     // A lock file can cover such a folder too, with its own package and all it needs. Only what the
     // other members ask for themselves is surely not the folder's.
@@ -316,6 +324,7 @@ fn reading(
                 !p.used_by.is_empty()
             });
             dropped += all - p.packages.len();
+            p.unread.retain(|m| !apart.holds(m));
         }
         if dropped > 0 {
             let why = format!(
@@ -333,7 +342,27 @@ fn reading(
     if more > 0 {
         left_out.push(LeftOut::new(".", format!("more that was left out: {more}")));
     }
-    Reading { projects, left_out }
+    Reading {
+        projects,
+        left_out,
+        own_scopes,
+        scopes_unknown,
+    }
+}
+
+/// Whether what was left out could have named an npm scope of the repository's own packages. Folders far
+/// down are common and hardly ever hold the only package of a scope, so they do not count.
+fn hides_scopes(l: &LeftOut) -> bool {
+    // A folder in the cloud can hold one, and a path that is not accepted can be cut before its name.
+    let anything = [FOLDER_NOT_HERE, ODD_PATH].contains(&l.why.as_str());
+    match l.file.as_str() {
+        _ if anything => true,
+        "." => l.why != TOO_DEEP,
+        f => matches!(
+            file_name(f),
+            "package.json" | "package-lock.json" | "pnpm-lock.yaml"
+        ),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -825,7 +854,7 @@ fn parse_frames(mut bytes: &[u8], files: &[&str]) -> Result<Vec<Result<Vec<u8>, 
 /// On a thread of its own for its stack: `toml` accepts 80 tables in each other with 80 names in
 /// each key, so about 6,600 levels from a few hundred bytes, and reads and drops them recursively.
 /// That overflows a usual stack, which ends the process.
-pub fn parse(files: &[(String, Vec<u8>)]) -> (Vec<Project>, Vec<LeftOut>) {
+pub fn parse(files: &[(String, Vec<u8>)]) -> Reading {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK)
@@ -833,25 +862,32 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> (Vec<Project>, Vec<LeftOut>) {
             .ok()
             .and_then(|t| t.join().ok())
     })
-    .unwrap_or_else(|| {
-        (
-            Vec::new(),
-            vec![LeftOut::new(".", "its files could not be parsed")],
-        )
+    .unwrap_or_else(|| Reading {
+        left_out: vec![LeftOut::new(".", "its files could not be parsed")],
+        scopes_unknown: true,
+        ..Reading::default()
     })
 }
 
-fn parse_here(files: &[(String, Vec<u8>)]) -> (Vec<Project>, Vec<LeftOut>) {
+fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
     let mut out = Parsed::default();
     cargo::projects(files, &mut out);
     let mut covered = HashSet::new();
     npm::locks(files, &mut covered, &mut out);
     pnpm::locks(files, &mut covered, &mut out);
     npm::manifests(files, &covered, &mut out);
+    out.complete();
     out.projects
         .sort_by(|a, b| (&a.dir, a.manager.as_str()).cmp(&(&b.dir, b.manager.as_str())));
     out.left_out.sort_by(|a, b| a.file.cmp(&b.file));
-    (out.projects, out.left_out)
+    let mut own_scopes: Vec<String> = out.scopes.into_iter().collect();
+    own_scopes.sort();
+    Reading {
+        projects: out.projects,
+        left_out: out.left_out,
+        own_scopes,
+        scopes_unknown: out.scopes_unknown,
+    }
 }
 
 #[derive(Default)]
@@ -859,6 +895,12 @@ struct Parsed {
     projects: Vec<Project>,
     left_out: Vec<LeftOut>,
     uses: Uses,
+    /// The npm scopes of the repository's own packages, in lower case.
+    scopes: HashSet<String>,
+    /// There can be more of them.
+    scopes_unknown: bool,
+    /// The folders whose `package.json` was read.
+    manifests: HashSet<String>,
 }
 
 /// How many declared dependencies the repository's files have so far. A file that is left out for
@@ -906,6 +948,21 @@ impl Parsed {
         }
     }
 
+    /// What can be told of the npm scopes only when every file was parsed.
+    fn complete(&mut self) {
+        for p in &mut self.projects {
+            p.unread.retain(|m| !self.manifests.contains(m));
+            p.unread.sort();
+            p.unread.dedup();
+            // Only npm's lock file names the members.
+            self.scopes_unknown |= p.manager == Manager::Pnpm && !p.unread.is_empty();
+        }
+        self.scopes
+            .retain(|s| valid_name(Manager::Npm, &format!("{s}/x")));
+        let unused = |l: &&LeftOut| !l.why.starts_with(ODD_ENTRIES);
+        self.scopes_unknown |= self.left_out.iter().filter(unused).any(hides_scopes);
+    }
+
     /// Adds the project `file` describes. `bad`: how much of it was already left out.
     fn add(&mut self, file: &str, mut project: Project, found: Vec<Package>, mut bad: usize) {
         project.members.sort();
@@ -944,9 +1001,7 @@ impl Parsed {
             .collect();
         self.projects.push(project);
         if bad > 0 {
-            let why = format!(
-                "entries left out for a name, a version or a folder steward does not accept: {bad}"
-            );
+            let why = format!("{ODD_ENTRIES}: {bad}");
             self.left_out.push(LeftOut::new(file, why));
         }
     }

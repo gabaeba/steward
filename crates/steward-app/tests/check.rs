@@ -3,17 +3,24 @@
 #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use steward_app::check::{
-    CheckOptions, CheckReport, ItemReport, Plan, Topic, plan, run, stored_reports,
+    CheckOptions, CheckReport, ItemReport, Plan, Topic, disclosure_text, plan, plan_with, run,
+    stored_reports,
 };
+use steward_app::dependencies::{Named, choose};
 use steward_app::settings::UpdateSettings;
-use steward_app::updates::{Confidence, Judged, Label, Security, Updates, judge, updates};
+use steward_app::updates::{
+    Confidence, Judged, Label, RepositoryUpdates, Security, Updates, judge, repository_updates,
+    updates,
+};
 use steward_core::evidence::{EvidenceKind, Facts, Subject};
+use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Reading, Use, UseKind};
 use steward_core::text::{format_day, parse_utc};
 use steward_core::version::Scheme;
 use steward_core::{
@@ -21,7 +28,7 @@ use steward_core::{
     Hardware, Machine, OsInfo, ScanReport,
 };
 use steward_online::{Request, Response, Source, Transport, TransportError, steward};
-use steward_store::{FailedAttempt, Store};
+use steward_store::{FailedAttempt, Store, StoredReading};
 
 const HOUR: i64 = 3_600_000;
 /// A stop flag nobody sets.
@@ -121,6 +128,7 @@ fn osv_ids(name: &str, version: &str) -> &'static [&'static str] {
         ("lodash", "4.17.21") => &["GHSA-r5fr-rjxr-66jc", "GHSA-xxjr-mmjv-4gpg"],
         ("dpkg", "1.23.7ubuntu1") => &["UBUNTU-CVE-2026-91094", "USN-1-1"],
         ("dpkg", "1.23.7ubuntu1.1") => &["UBUNTU-CVE-2026-91094"],
+        ("memchr", "2.5.0") => &["RUSTSEC-2026-0001"],
         // Two of 28 and two of 15.
         ("stdlib", "1.26.5") => &["GO-2026-5026", "GO-2026-5942"],
         ("toolchain", "1.26.5") => &["GO-2026-6179", "GO-2026-6601"],
@@ -156,6 +164,8 @@ fn recorded(r: &Request) -> Result<Response, TransportError> {
             r#"{"name":"lodash","dist-tags":{"latest":"4.17.21"},"versions":{"4.17.15":{},"4.17.21":{}},
                 "time":{"4.17.21":"2021-02-20T15:42:16.891Z"}}"#,
         ),
+        "https://registry.npmjs.org/left-pad" => ok(fixture("npm-left-pad.json")),
+        "https://index.crates.io/se/rd/serde" => ok(fixture("crates-serde.txt")),
         "https://pypi.org/pypi/requests/json" => ok(fixture("pypi-requests.json")),
         "https://nodejs.org/dist/index.json" => ok(fixture("node-index.json")),
         // Go's list comes without validators.
@@ -355,9 +365,9 @@ fn names_listed(plan: &Plan) -> BTreeSet<(String, String)> {
             let documents = d.document.iter().filter(|d| !d.fresh);
             sent.map(|a| a.package.clone())
                 .chain(documents.map(|d| d.url.to_string()))
-                // Chocolatey is asked in lower case.
+                // Chocolatey and the crates.io index are asked in lower case.
                 .map(|n| match d.source {
-                    "chocolatey" => n.to_lowercase(),
+                    "chocolatey" | "crates.io" => n.to_lowercase(),
                     _ => n,
                 })
                 .map(|n| (d.host.to_string(), n))
@@ -393,6 +403,10 @@ fn names_sent(sent: &[Request]) -> BTreeSet<(String, String)> {
                     .strip_prefix("pypi/")
                     .and_then(|p| p.strip_suffix("/json"));
                 vec![name.unwrap().to_string()]
+            }
+            // `se/rd/serde`
+            None if host == "index.crates.io" => {
+                vec![path.rsplit('/').next().unwrap().to_string()]
             }
             None if host == "community.chocolatey.org" => {
                 let mut quoted = path.split('\'');
@@ -2243,4 +2257,803 @@ fn a_stopped_check_sends_nothing_more_and_blames_no_source() {
     assert!(!r.stopped);
     assert_eq!(stopped(&r), 0);
     assert_eq!(store.all_evidence().unwrap().len(), 3);
+}
+
+// ---------------------------------------------------------------- Registered repositories
+
+/// The root of the repositories' paths. Nothing is ever looked at there.
+const CODE: &str = if cfg!(windows) { "D:/code" } else { "/code" };
+
+/// A package as a lock file has it, required as `requirement` says. Without one only another
+/// package needs it.
+fn package(name: &str, version: &str, origin: Origin, requirement: &str) -> Package {
+    let used = Use {
+        member: ".".into(),
+        kind: UseKind::Normal,
+        requirement: Some(requirement.into()),
+    };
+    Package {
+        name: name.into(),
+        version: Some(version.into()),
+        origin,
+        used_by: (!requirement.is_empty())
+            .then_some(used)
+            .into_iter()
+            .collect(),
+    }
+}
+
+fn project(manager: Manager, dir: &str, packages: Vec<Package>) -> Project {
+    Project {
+        manager,
+        dir: dir.into(),
+        lock: Some(Lock {
+            file: format!("{dir}/lock"),
+            version: "1".into(),
+        }),
+        members: vec![dir.into()],
+        packages,
+        covers_others: false,
+        unread: Vec::new(),
+    }
+}
+
+/// Registered repositories in a temporary folder and what steward stored of them.
+struct Registered {
+    file: PathBuf,
+    entries: Vec<Value>,
+}
+
+impl Registered {
+    fn new(dir: &tempfile::TempDir) -> Self {
+        Self {
+            file: dir.path().join("repositories.json"),
+            entries: Vec::new(),
+        }
+    }
+
+    /// `more`: the kind and what else the entry says. `own`: the npm scope of its own packages.
+    fn add(
+        &mut self,
+        store: &Store,
+        name: &str,
+        path: &str,
+        (more, own): (Value, Option<&str>),
+        projects: Vec<Project>,
+    ) {
+        let path = format!("{CODE}/{path}");
+        let mut entry = json!({ "name": name, "environment": "host", "path": path });
+        for (k, v) in more.as_object().unwrap() {
+            entry[k] = v.clone();
+        }
+        self.entries.push(entry);
+        self.write();
+        let reading = Reading {
+            projects,
+            left_out: vec![LeftOut::new("a/package.json", "a link")],
+            own_scopes: own.map(String::from).into_iter().collect(),
+            scopes_unknown: name == "damaged",
+        };
+        store
+            .save_reading(&StoredReading {
+                environment: "host".into(),
+                path,
+                read_at_ms: 990 * HOUR,
+                reading,
+            })
+            .unwrap();
+    }
+
+    fn write(&self) {
+        let text = json!({ "repositories": self.entries }).to_string();
+        std::fs::write(&self.file, text).unwrap();
+    }
+
+    fn choose(&self, store: &Store, names: &[&str], opts: &CheckOptions) -> Named {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        choose(&self.file, store, &names, opts).unwrap()
+    }
+}
+
+fn personal() -> Value {
+    json!({ "kind": "personal" })
+}
+
+/// Six repositories. Everything called `marker` must stay here.
+fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
+    use Manager::{Cargo, Npm, Pnpm};
+    use Origin::{Git, Path, Public, Registry, Unnamed, Url};
+    let mut r = Registered::new(dir);
+    let mut declared = project(
+        Npm,
+        "declared",
+        vec![package("marker-declared", "1.0.0", Public, "^1.0.0")],
+    );
+    declared.lock = None;
+    // It has a path dependency on a folder beside the repository, which can be a professional one.
+    let mut beside = project(
+        Cargo,
+        "beside",
+        vec![
+            package("serde", "1.0.229", Public, "1"),
+            package("marker-beside", "0.1.0", Path, "0.1"),
+            package("marker-beside-needs", "1.0.0", Public, ""),
+        ],
+    );
+    beside.covers_others = true;
+    // Another repository is one of its workspaces. steward did not read it.
+    let mut nested = project(
+        Npm,
+        "nested",
+        vec![
+            package("lodash", "4.17.15", Public, "^4.17.0"),
+            package("marker-nested-direct", "1.0.0", Public, "^1.0.0"),
+            package("marker-nested-needs", "1.0.0", Public, ""),
+        ],
+    );
+    nested.packages[1].used_by[0].member = "nested/libs/client".into();
+    nested.unread = vec!["nested/libs/client".into()];
+    // The same version of a package the other lock file has, and one without a lock file.
+    let mut fuzz = project(Cargo, "fuzz", vec![package("memchr", "2.5.0", Public, "")]);
+    fuzz.covers_others = true;
+    declared
+        .packages
+        .push(package("ms", "2.1.3", Unnamed, "^2.0.0"));
+    declared.packages[1].version = None;
+    let app = vec![
+        project(
+            Npm,
+            "web",
+            vec![
+                package("lodash", "4.17.15", Public, "^4.17.0"),
+                package("@openai/codex", "0.175.0", Public, "^0.175.0"),
+                package("ms", "2.1.3", Public, ""),
+                package("marker-git", "1.0.0", Git, "^1.0.0"),
+                package("marker-path", "1.0.0", Path, "^1.0.0"),
+                package("marker-registry", "1.0.0", Registry, "^1.0.0"),
+                package("marker-url", "1.0.0", Url, "^1.0.0"),
+                package("marker-unnamed", "1.0.0", Unnamed, "^1.0.0"),
+                package("marker-indirect", "1.0.0", Registry, ""),
+                package("@marker-own/ui", "1.0.0", Public, "^1.0.0"),
+                // Of a repository that uses nothing of its scope, and of a professional one.
+                package("@marker-lib/secret", "1.0.0", Public, "^1.0.0"),
+                package("@marker-client/core", "1.0.0", Public, ""),
+                package("left-pad", "1.2.0", Registry, ""),
+                // Another version of it is sent.
+                package("lodash", "3.0.0", Registry, ""),
+                package("@acme/marker", "1.0.0", Public, "^1.0.0"),
+                package("marker odd name", "1.0.0", Public, "^1.0.0"),
+                package("marker-version", "latest", Public, ""),
+                // The other repository's entry says that this scope is public.
+                package("@me/icons", "1.0.0", Public, ""),
+            ],
+        ),
+        project(
+            Cargo,
+            "core",
+            vec![
+                package("serde", "1.0.229", Public, "1"),
+                package("memchr", "2.5.0", Public, ""),
+                package("marker-crate", "0.1.0", Path, "0.1"),
+            ],
+        ),
+        // Its lock file even gives addresses on registry.npmjs.org.
+        project(
+            Pnpm,
+            "docs",
+            vec![
+                package("marker-pnpm", "1.0.0", Unnamed, "^1.0.0"),
+                package("marker-pnpm-address", "1.0.0", Public, "^1.0.0"),
+            ],
+        ),
+        declared,
+        beside,
+        nested,
+        fuzz,
+    ];
+    r.add(store, "app", "app", (personal(), Some("@marker-own")), app);
+    let confirmed = json!({
+        "kind": "personal",
+        "public_npm_registry": true,
+        "public_scopes": ["@me"],
+    });
+    let site = vec![
+        project(
+            Pnpm,
+            ".",
+            vec![
+                package("left-pad", "1.2.0", Unnamed, "~1.2.0"),
+                package("lodash", "4.17.15", Unnamed, "4.17.15"),
+                package("@me/public", "1.0.0", Public, "^1.0.0"),
+                // Private in the other repository, and nothing says so here.
+                package("@Marker-Own/theme", "1.0.0", Unnamed, "^1.0.0"),
+                package("marker-other", "1.0.0", Registry, "^1.0.0"),
+                package("lodash", "3.0.0", Registry, ""),
+            ],
+        ),
+        // The confirmation is about pnpm.
+        project(
+            Npm,
+            "old",
+            vec![package("marker-bundled", "1.0.0", Unnamed, "^1.0.0")],
+        ),
+    ];
+    r.add(store, "site", "site", (confirmed, Some("@me")), site);
+    let marker = |name: &str| {
+        let direct = package(name, "1.0.0", Public, "1");
+        vec![project(Cargo, ".", vec![direct])]
+    };
+    let work = json!({ "kind": "professional", "read_offline": true });
+    let client = marker("marker-client");
+    let scope = Some("@marker-client");
+    r.add(store, "client", "client", (work, scope), client);
+    let inner = marker("marker-inner");
+    r.add(store, "inner", "Client/tools", (personal(), None), inner);
+    // A `package.json` was not read, so any scope can be an own one.
+    let unknown = package("@marker-unknown/ui", "1.0.0", Public, "^1.0.0");
+    let damaged = vec![project(Npm, ".", vec![unknown])];
+    r.add(store, "damaged", "damaged", (personal(), None), damaged);
+    let lib = marker("marker-of-lib");
+    r.add(store, "lib", "lib", (personal(), Some("@marker-lib")), lib);
+    r
+}
+
+const ALL: [&str; 5] = ["app", "site", "client", "inner", "damaged"];
+
+/// A check of `selectors` and the repositories `names`.
+fn check_repos(
+    store: &mut Store,
+    selectors: &[String],
+    r: &Registered,
+    names: &[&str],
+    net: &Net,
+) -> (Plan, CheckReport) {
+    let named = r.choose(store, names, &options());
+    let p = plan_with(store, selectors, named, &options(), net.now_ms()).unwrap();
+    assert!(net.take().is_empty(), "planning contacts nothing");
+    let report = run(store, &p, &options(), net, &GO).unwrap();
+    (p, report)
+}
+
+/// (package, version) of every question to OSV.dev.
+fn osv_versions(sent: &[Request]) -> Vec<(String, String)> {
+    let bodies = sent.iter().filter_map(|r| r.body.as_deref());
+    bodies
+        .flat_map(|b| {
+            let body: Value = serde_json::from_str(b).unwrap();
+            body["queries"].as_array().unwrap().clone()
+        })
+        .map(|q| {
+            let text = |v: &Value| v.as_str().unwrap().to_string();
+            (text(&q["package"]["name"]), text(&q["version"]))
+        })
+        .collect()
+}
+
+fn dependency<'a>(r: &'a CheckReport, name: &str, project: &str) -> &'a ItemReport {
+    let used = |i: &&ItemReport| {
+        let d = i.dependency.as_ref().unwrap();
+        i.name == name && d.project == project
+    };
+    r.dependencies.iter().find(used).unwrap()
+}
+
+/// The list names everything that is sent, and nothing private is in it. Also in later checks, as
+/// answers get old, and next to the packages of the host.
+#[test]
+fn a_check_of_repositories_sends_only_what_the_list_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = repositories(&dir, &store);
+    let net = Net::new(recorded);
+    let (p, _) = check_repos(&mut store, &[], &repos, &ALL, &net);
+    let sent = net.take();
+    assert_eq!(names_sent(&sent), names_listed(&p));
+    let list = |host: &str| -> BTreeSet<String> {
+        let all = names_listed(&p).into_iter();
+        all.filter(|(h, _)| h == host).map(|(_, n)| n).collect()
+    };
+    // Direct ones go to their registry, all of them to OSV.dev, and each is one question.
+    assert_eq!(list("index.crates.io"), ["serde".into()].into());
+    assert_eq!(
+        list("registry.npmjs.org"),
+        ["@me/public", "@openai/codex", "left-pad", "lodash"]
+            .map(String::from)
+            .into()
+    );
+    assert_eq!(
+        list("api.osv.dev"),
+        [
+            "@me/icons",
+            "@me/public",
+            "@openai/codex",
+            "left-pad",
+            "lodash",
+            "memchr",
+            "ms",
+            "serde"
+        ]
+        .map(String::from)
+        .into()
+    );
+    let lodash = |r: &&Request| r.url.ends_with("/lodash");
+    assert_eq!(sent.iter().filter(lodash).count(), 1);
+    // The locked version is in the list. The other is one its registry named.
+    let mut versions = osv_versions(&sent);
+    let asked = versions.len();
+    versions.sort();
+    versions.dedup();
+    assert_eq!(versions.len(), asked, "no version is asked about twice");
+    let osv = p.disclosures.iter().find(|d| d.source == "osv").unwrap();
+    versions.retain(|(name, version)| {
+        let ask = osv.asks.iter().find(|a| a.package == *name).unwrap();
+        !ask.versions.contains(version)
+    });
+    let named = |n: &str, v: &str| (n.to_string(), v.to_string());
+    assert_eq!(
+        versions,
+        [
+            named("@openai/codex", "0.178.0"),
+            named("left-pad", "1.3.0"),
+            named("lodash", "4.17.21"),
+            named("serde", "1.0.230"),
+        ]
+    );
+
+    let mut everything = format!("{sent:?}");
+    for (hours, selectors) in [(0, 0), (1, 0), (0, 1), (12, 1), (24, 0)] {
+        net.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
+        let selectors = &both()[..selectors];
+        let (p, _) = check_repos(&mut store, selectors, &repos, &ALL, &net);
+        let sent = net.take();
+        assert!(names_sent(&sent).is_subset(&names_listed(&p)), "{sent:?}");
+        // npm names a repository of codex. GitHub is asked about what is installed only.
+        let github = sent.iter().any(|r| r.source == Source::GitHub);
+        assert!(!github || !selectors.is_empty(), "{sent:?}");
+        everything.push_str(&format!("{sent:?}"));
+    }
+    for private in ["marker", "acme", "code/", "declared", "client", "inner"] {
+        let found = everything.to_lowercase().contains(private);
+        assert!(!found, "{private} was sent");
+    }
+
+    // A check that names no repository asks about none.
+    net.clock.fetch_add(24 * HOUR, Ordering::SeqCst);
+    let (p, r) = check(&mut store, &options(), &net);
+    let sent = names_sent(&net.take());
+    assert!(!sent.iter().any(|(_, n)| n == "serde" || n == "memchr"));
+    assert!(r.dependencies.is_empty() && p.named.repositories.is_empty());
+}
+
+#[test]
+fn what_is_not_sent_is_listed_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let mut repos = repositories(&dir, &store);
+    let named = repos.choose(
+        &store,
+        &["APP", "app", "site", "client", "inner", "damaged"],
+        &options(),
+    );
+    let says = |n: usize, name: &str, why: &str| {
+        let all = named.repositories[n].not_sent.iter();
+        let mut of = all.filter(|n| n.names.iter().any(|x| x == name));
+        let reason = &of
+            .next()
+            .unwrap_or_else(|| panic!("{name}: {:?}", of))
+            .reason;
+        assert!(reason.contains(why), "{name}: {reason}");
+        assert!(of.next().is_none());
+    };
+    assert_eq!(named.repositories.len(), 5, "one named twice counts once");
+    says(4, "@marker-unknown/ui", "not every file that names one");
+    for (name, why) in [
+        ("marker-git", "from git"),
+        ("marker-path", "from a local folder"),
+        ("marker-crate", "from a local folder"),
+        ("marker-registry", "from another registry"),
+        ("marker-indirect", "from another registry"),
+        ("marker-url", "from a download address"),
+        ("marker-unnamed", "registry not known"),
+        ("marker-declared", "without a lock file"),
+        ("marker-pnpm", "\"public_npm_registry\": true"),
+        ("marker-pnpm-address", "\"public_npm_registry\": true"),
+        ("@marker-own/ui", "own packages"),
+        ("@marker-lib/secret", "own packages"),
+        ("@marker-client/core", "own packages"),
+        ("marker-beside", "from a local folder"),
+        ("marker-beside-needs", "which can be what needs them"),
+        ("marker-nested-direct", "which can be what needs them"),
+        ("marker-nested-needs", "which can be what needs them"),
+        ("lodash 3.0.0", "from another registry"),
+        ("ms of declared", "without a lock file"),
+        // Only the other repository sends it.
+        (
+            "left-pad 1.2.0 (another use of it is sent)",
+            "from another registry",
+        ),
+        (
+            "memchr 2.5.0 (another use of it is sent)",
+            "can be what needs them",
+        ),
+        ("@acme/marker", "excluded in the settings"),
+        ("marker odd name", "not a name its registry could have"),
+        ("marker-version", "cannot be read"),
+        ("a/package.json", "not read: a link"),
+    ] {
+        says(0, name, why);
+    }
+    // What is sent is in no line that says it stays.
+    let app = &named.repositories[0].not_sent;
+    let lines: Vec<&String> = app.iter().flat_map(|n| &n.names).collect();
+    assert!(
+        !lines
+            .iter()
+            .any(|l| ["memchr", "memchr 2.5.0", "lodash", "ms"].contains(&l.as_str()))
+    );
+    for (name, why) in [
+        ("@Marker-Own/theme", "own packages"),
+        ("marker-bundled", "registry not known"),
+        ("marker-other", "from another registry"),
+        // The other repository sends it.
+        ("lodash 3.0.0", "from another registry"),
+    ] {
+        says(1, name, why);
+    }
+    // Nothing of these two is even looked at.
+    for (n, why) in [
+        (
+            2,
+            "professional repositories are never part of an online check",
+        ),
+        (3, "its folder is inside the professional repository client"),
+    ] {
+        let c = &named.repositories[n];
+        assert_eq!(c.refused.as_deref(), Some(why));
+        assert_eq!((c.counts(), c.read_at_ms), ((0, 0), None));
+        assert!(c.not_sent.is_empty());
+    }
+
+    let text = |repos: &Registered, hours: i64| {
+        let named = repos.choose(&store, &ALL, &options());
+        let p = plan_with(&store, &[], named, &options(), hours * HOUR).unwrap();
+        disclosure_text(&p)
+    };
+    let now = text(&repos, 1_000);
+    for says in [
+        "from its reading of 1970-02-11T06:00:00Z (10 hours ago)",
+        "3 packages its projects ask for themselves, at their registry and OSV.dev; 3 others",
+        "Read the names below before they are sent.",
+        "Not sent from app:\n",
+        "\"public_npm_registry\": true",
+        "nothing of it is sent, professional repositories are never part of an online check",
+    ] {
+        assert!(now.contains(says), "{says}: {now}");
+    }
+    assert!(!now.contains("reads them again"));
+    let unknown =
+        |names: &str| format!("does not know every private npm scope of {names}: not read");
+    assert!(now.contains(&unknown("damaged")), "{now}");
+    repos.entries.push(json!({
+        "name": "unread", "environment": "host", "path": format!("{CODE}/unread"),
+        "kind": "professional",
+    }));
+    repos.write();
+    let now = text(&repos, 1_000);
+    assert!(now.contains(&unknown("damaged, unread")), "{now}");
+    let later = text(&repos, 990 + 24);
+    assert!(
+        later.contains("That reading is 24 hours old") && later.contains("`steward repo scan app`"),
+        "{later}"
+    );
+}
+
+/// The question "Send this?" can wait for hours. What the file says then counts.
+#[test]
+fn nothing_is_sent_when_the_registrations_changed_since_the_list_was_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = repositories(&dir, &store);
+    let net = Net::new(recorded);
+    let before = repos.entries.clone();
+    let folder = json!({
+        "name": "folder", "environment": "host", "kind": "professional",
+        "path": format!("{CODE}/app/web"),
+    });
+    let mut professional = before.clone();
+    professional[0]["kind"] = json!("professional");
+    let mut unconfirmed = before.clone();
+    unconfirmed[1]
+        .as_object_mut()
+        .unwrap()
+        .remove("public_npm_registry");
+    let with_folder = [&before[..], &[folder][..]].concat();
+    for changed in [professional, unconfirmed, with_folder, Vec::new()] {
+        repos.entries = before.clone();
+        repos.write();
+        let named = repos.choose(&store, &["app", "site"], &options());
+        let p = plan_with(&store, &both(), named, &options(), net.now_ms()).unwrap();
+        repos.entries = changed;
+        repos.write();
+        let e = run(&mut store, &p, &options(), &net, &GO).unwrap_err();
+        assert!(e.to_string().starts_with("nothing was sent"), "{e}");
+    }
+    // A file that cannot be read says nothing about what may be sent.
+    repos.entries = before;
+    repos.write();
+    let named = repos.choose(&store, &["app"], &options());
+    let p = plan_with(&store, &both(), named, &options(), net.now_ms()).unwrap();
+    std::fs::write(&repos.file, r#"{"repositories": [{"name": "app"}]}"#).unwrap();
+    assert!(run(&mut store, &p, &options(), &net, &GO).is_err());
+    let names = ["app".to_string()];
+    let e = choose(&repos.file, &store, &names, &options()).unwrap_err();
+    assert!(format!("{e:#}").contains("missing field"), "{e:#}");
+    assert!(net.take().is_empty());
+    assert!(store.all_evidence().unwrap().is_empty());
+}
+
+/// Made when the folder was not registered as professional yet, a reading has its packages.
+#[test]
+fn a_reading_that_has_a_professional_folder_in_it_is_not_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let mut repos = repositories(&dir, &store);
+    repos.entries.push(json!({
+        "name": "folder", "environment": "host", "path": format!("{CODE}/app/Web"),
+        "kind": "professional", "read_offline": true,
+    }));
+    repos.write();
+    let names = |n: &str| [n.to_string()];
+    let e = choose(&repos.file, &store, &names("app"), &options()).unwrap_err();
+    assert!(e.to_string().contains("`steward repo scan app`"), "{e}");
+    let e = choose(&repos.file, &store, &names("nope"), &options()).unwrap_err();
+    assert!(e.to_string().contains("no repository \"nope\""), "{e}");
+}
+
+fn repo_updates_at(
+    store: &Store,
+    r: &Registered,
+    names: &[&str],
+    now_ms: i64,
+) -> RepositoryUpdates {
+    let named = r.choose(store, names, &options());
+    let periods = UpdateSettings::default();
+    repository_updates(store, named, &options(), &periods, now_ms).unwrap()
+}
+
+#[test]
+fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = repositories(&dir, &store);
+    let net = Net::new(recorded);
+    in_december_2026(&net);
+    let host = &both()[..1];
+    let (_, r) = check_repos(&mut store, host, &repos, &ALL, &net);
+    let versions = |i: &ItemReport| {
+        let d = i.dependency.clone().unwrap();
+        (i.newer.clone(), d.allowed, d.newest)
+    };
+    let v = |v: &str| Some(v.to_string());
+
+    let lodash = dependency(&r, "lodash", "web");
+    assert_eq!(versions(lodash), (v("4.17.21"), v("4.17.21"), v("4.17.21")));
+    assert_eq!(lodash.advisories.as_ref().unwrap().len(), 5);
+    assert_eq!(lodash.fixed_by_newer.as_ref().unwrap().len(), 3);
+    assert!(lodash.missing.is_empty() && lodash.notes_missing.is_none());
+    // The other repository requires this very version.
+    let pinned = dependency(&r, "lodash", ".");
+    assert_eq!(versions(pinned), (v("4.17.21"), v("4.17.15"), v("4.17.21")));
+    let codex = dependency(&r, "@openai/codex", "web");
+    assert_eq!(versions(codex), (v("0.178.0"), v("0.175.0"), v("0.178.0")));
+    let serde = dependency(&r, "serde", "core");
+    assert_eq!(versions(serde), (v("1.0.230"), v("1.0.230"), v("1.0.230")));
+    assert_eq!(serde.installed_withdrawn.as_deref(), Some("yanked"));
+    let left_pad = dependency(&r, "left-pad", ".");
+    assert_eq!(versions(left_pad), (v("1.3.0"), v("1.2.0"), v("1.3.0")));
+    assert!(left_pad.installed_withdrawn.is_some() && left_pad.newer_withdrawn.is_some());
+    // npm does not have it: that is not "up to date".
+    let gone = dependency(&r, "@me/public", ".");
+    assert_eq!(
+        missing(gone),
+        [(Topic::Versions, "npm registry does not have this package")]
+    );
+
+    // Only OSV.dev was asked about the others, and its records are read for them too.
+    let memchr = dependency(&r, "memchr", "core");
+    assert_eq!(versions(memchr), (None, None, None));
+    assert_eq!(memchr.advisories, Some(vec!["RUSTSEC-2026-0001".into()]));
+    assert!(memchr.missing.is_empty());
+    assert_eq!(dependency(&r, "ms", "web").advisories, Some(vec![]));
+    let stored = store.all_evidence().unwrap();
+    assert!(stored.iter().any(|e| e.url.ends_with("/RUSTSEC-2026-0001")));
+
+    // The stored answers say the same, with ADR-021's labels.
+    let u = repo_updates_at(&store, &repos, &ALL, net.now_ms());
+    let reports: Vec<&ItemReport> = u.items.iter().map(|i| &i.report).collect();
+    assert_eq!(reports, r.dependencies.iter().collect::<Vec<_>>());
+    use Label::*;
+    let labels: Vec<(&str, &str, Option<Label>)> = u
+        .items
+        .iter()
+        .map(|i| {
+            let d = i.report.dependency.as_ref().unwrap();
+            (i.report.name.as_str(), d.project.as_str(), i.verdict.label)
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("lodash", "web", Some(SecurityUpdateRecommended)),
+            ("@openai/codex", "web", Some(WaitForFurtherValidation)),
+            ("serde", "core", Some(SafeToUpdate)),
+            ("serde", "beside", Some(SafeToUpdate)),
+            ("lodash", "nested", Some(SecurityUpdateRecommended)),
+            ("left-pad", ".", Some(SkipThisRelease)),
+            ("lodash", ".", Some(SecurityUpdateRecommended)),
+            ("@me/public", ".", Some(InsufficientInformation)),
+            ("ms", "web", None),
+            ("@me/icons", "web", None),
+            ("memchr", "core", None),
+        ]
+    );
+    let reasons = |name: &str, project: &str| -> String {
+        let of = |i: &&Judged| {
+            let d = i.report.dependency.as_ref().unwrap();
+            i.report.name == name && d.project == project
+        };
+        let i = u.items.iter().find(of).unwrap();
+        let all = i.verdict.reasons.iter().map(|r| r.text.as_str());
+        all.collect::<Vec<_>>().join("\n")
+    };
+    assert!(reasons("lodash", ".").contains("its requirement 4.17.15 does not allow it"));
+    assert!(!reasons("lodash", "web").contains("requirement"));
+    let serde = reasons("serde", "core");
+    assert!(
+        serde.contains("against the locked version (yanked)"),
+        "{serde}"
+    );
+
+    // plan, apply and maintain start from these, and a repository's packages are not among them.
+    let installed = updates_at(&store, net.now_ms());
+    assert!(
+        installed
+            .items
+            .iter()
+            .all(|i| i.report.dependency.is_none())
+    );
+    assert!(!installed.items.iter().any(|i| i.report.name == "serde"));
+}
+
+/// npm and pnpm install a deprecated version when there is no other, Cargo never moves to a yanked one.
+/// Neither is recommended, also when the registry names no latest version.
+#[test]
+fn a_withdrawn_version_is_never_recommended_for_what_it_fixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = Registered::new(&dir);
+    let packages = |manager, dir: &str| {
+        let left = package("given-up", "1.0.0", Origin::Public, "^1.0.0");
+        project(manager, dir, vec![left])
+    };
+    let projects = vec![
+        packages(Manager::Npm, "web"),
+        packages(Manager::Cargo, "core"),
+    ];
+    repos.add(&store, "old", "old", (personal(), None), projects);
+    let net = Net::new(|r: &Request| match (r.source, &r.body) {
+        (Source::Npm, _) => ok(
+            r#"{"name":"given-up","versions":{"1.0.0":{"deprecated":"no"},"1.1.0":{"deprecated":"no"}}}"#,
+        ),
+        (Source::CratesIo, _) => {
+            ok("{\"vers\":\"1.0.0\",\"yanked\":true}\n{\"vers\":\"1.1.0\",\"yanked\":true}")
+        }
+        // Only the locked version has an advisory.
+        (_, Some(b)) => {
+            let body: Value = serde_json::from_str(b).unwrap();
+            let of = |q: &Value| match q["version"].as_str() {
+                Some("1.0.0") => {
+                    json!({ "vulns": [{ "id": "X-1", "modified": "2026-10-17T02:55:38Z" }] })
+                }
+                _ => json!({}),
+            };
+            let results: Vec<Value> = body["queries"].as_array().unwrap().iter().map(of).collect();
+            ok(json!({ "results": results }).to_string())
+        }
+        _ => status(404),
+    });
+    check_repos(&mut store, &[], &repos, &["old"], &net);
+    let u = repo_updates_at(&store, &repos, &["old"], net.now_ms());
+    let of = |project: &str| {
+        let i = u
+            .items
+            .iter()
+            .find(|i| i.report.dependency.as_ref().unwrap().project == project);
+        let i = i.unwrap();
+        (
+            i.verdict.label,
+            i.report.newer.as_deref(),
+            i.report.newer_withdrawn.is_some(),
+        )
+    };
+    assert_eq!(
+        of("web"),
+        (Some(Label::SkipThisRelease), Some("1.1.0"), true)
+    );
+    assert_eq!(
+        of("core"),
+        (Some(Label::InsufficientInformation), None, false)
+    );
+}
+
+/// A source that did not answer is named, and nothing reads as "no advisory" or "up to date".
+#[test]
+fn a_failed_source_never_reads_as_nothing_found_in_a_repository() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = repositories(&dir, &store);
+    let net = Net::new(|_: &Request| Err(TransportError::Network("down".into())));
+    let (_, r) = check_repos(&mut store, &[], &repos, &["app"], &net);
+    let u = repo_updates_at(&store, &repos, &["app"], net.now_ms());
+    let judged: Vec<&ItemReport> = u.items.iter().map(|i| &i.report).collect();
+    for i in r.dependencies.iter().chain(judged) {
+        let about: Vec<Topic> = missing(i).into_iter().map(|m| m.0).collect();
+        let direct = i.dependency.as_ref().unwrap().is_direct();
+        assert_eq!(about.contains(&Topic::Versions), direct, "{}", i.name);
+        assert!(about.contains(&Topic::Advisories), "{}", i.name);
+        assert_eq!((&i.advisories, &i.newer), (&None, &None), "{}", i.name);
+    }
+    for i in &u.items {
+        let direct = i.report.dependency.as_ref().unwrap().is_direct();
+        let label = direct.then_some(Label::InsufficientInformation);
+        assert_eq!(i.verdict.label, label, "{}", i.report.name);
+    }
+
+    // Before any check the way to ask names the option.
+    store.delete_evidence_expired_before(i64::MAX).unwrap();
+    let u = repo_updates_at(&store, &repos, &["app"], net.now_ms());
+    let why = missing(&u.items[0].report)[0].1;
+    assert_eq!(why, "not asked yet: run `steward check --repo`");
+}
+
+/// One check reads 40 advisory records, those of direct packages first, and says how many are left.
+#[test]
+fn advisory_records_of_a_large_lock_file_are_read_over_several_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = Registered::new(&dir);
+    let mut packages: Vec<Package> = (0..50)
+        .map(|n| package(&format!("indirect-{n}"), "1.0.0", Origin::Public, ""))
+        .collect();
+    packages.push(package("zz-direct", "1.0.0", Origin::Public, "1"));
+    let large = vec![project(Manager::Cargo, ".", packages)];
+    repos.add(&store, "large", "large", (personal(), None), large);
+    // Every package has an advisory of its own name.
+    let net = Net::new(|r: &Request| match &r.body {
+        Some(b) => {
+            let body: Value = serde_json::from_str(b).unwrap();
+            let of = |q: &Value| {
+                let id = format!("X-{}", q["package"]["name"].as_str().unwrap());
+                json!({ "vulns": [{ "id": id, "modified": "2026-10-17T02:55:38Z" }] })
+            };
+            let results: Vec<Value> = body["queries"].as_array().unwrap().iter().map(of).collect();
+            ok(json!({ "results": results }).to_string())
+        }
+        None if r.url.contains("/v1/vulns/") => {
+            let id = r.url.rsplit('/').next().unwrap();
+            ok(json!({ "id": id, "modified": "2026-10-17T02:55:38Z" }).to_string())
+        }
+        None => status(404),
+    });
+    let records = |sent: &[Request]| -> Vec<String> {
+        let urls = sent.iter().filter_map(|r| r.url.rsplit_once("/v1/vulns/"));
+        urls.map(|(_, id)| id.to_string()).collect()
+    };
+    let (_, r) = check_repos(&mut store, &[], &repos, &["large"], &net);
+    let read = records(&net.take());
+    assert_eq!((read.len(), r.advisories_unread), (40, 11));
+    assert_eq!(read[0], "X-zz-direct");
+    let (p, r) = check_repos(&mut store, &[], &repos, &["large"], &net);
+    assert_eq!((records(&net.take()).len(), r.advisories_unread), (11, 0));
+    assert!(contacted(&p).contains("api.osv.dev"), "the list says so");
 }

@@ -36,7 +36,8 @@ can:
   *Security update recommended*, with the reasons and their sources.
 - **Install updates from npm, pipx and uv** after you approve the exact command.
 - **See which packages your projects use**, from the lock files of the
-  repositories you register, with `steward repo` on the
+  repositories you register, and which of them have updates or security
+  advisories, with `steward repo` and `steward check --repo` on the
   [command line](docs/COMMAND_LINE.md#registered-repositories).
 
 steward has a window and a command line for Windows, macOS and Linux. It keeps

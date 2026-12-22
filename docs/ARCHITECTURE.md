@@ -106,6 +106,14 @@ the stop itself, `fetch::STOPPED`, is left out; a request that failed before the
 its failed attempt).
 `CheckReport::stopped` says so.
 
+A repository's packages come in through `plan_with`, which takes a `dependencies::Named`; `plan` calls it with
+none. `dependencies::choose` makes it from the registration file and the stored readings, and alone decides
+what may be sent ("Registered repositories" below). In `check` they are items like the others with `used` set:
+only direct ones have a registry, GitHub is skipped, their advisory records are read as those of installed
+language packages are, and none counts as a distribution's package. The maps that hold the questions merge the
+same package from several places. `run` first calls `Named::unchanged`, which loads the registration file again
+and stops when it differs; the command compares the settings the same way. The report has them apart, in `CheckReport::dependencies`.
+
 `Reader` needs only the store. `run` gives it the questions that failed, so an
 expired answer its source did not confirm does not count; `stored_reports` gives it a
 time window instead.
@@ -192,6 +200,12 @@ report ──► installable? ──► yes from the user ──► install
    brought, release notes or why none, and the numbered sources with their times in
    milliseconds. The CLI and the window word the times and lay it out themselves.
 
+`repository_updates` does steps 1 to 4 for the packages of named repositories (`stored_dependencies`). Its result is
+a type of its own, so the planner, which takes `Updates`, cannot see them. `ItemReport::newer` is the newest
+version the requirements allow when that is newer than the locked one, else the newest of all, and
+`ItemReport::dependency` says who requires what, what is allowed and why that may not be known
+(`dependencies::newest_allowed` over `core::range`).
+
 `steward_app::check::disclosure_text` words what a check sends, the same list for every
 front end; it names no CLI flag, so the CLI adds "(--refresh asks again)" itself.
 
@@ -235,8 +249,8 @@ the clock), which tests replace with recorded answers.
 | GitHub | `GET api.github.com/repos/<owner>/<name>/releases?per_page=15`; for Node.js `/releases/tags/v<version>` | `tag_name`, `name`, `published_at`, `html_url`, `body` as text |
 | OSV.dev | `POST api.osv.dev/v1/querybatch`, `GET /v1/vulns/<id>` | advisory ids and `modified`; aliases, severity, summary, dates, `withdrawn`, details as text |
 
-Of a registry's releases the latest and the 100 newest stable ones are kept, and
-the GitHub repository it names (npm `repository`; PyPI `project_urls` labelled as
+Of a registry's releases the latest and the 1,000 newest stable ones are kept, with a mark when there are
+older ones, and the GitHub repository it names (npm `repository`; PyPI `project_urls` labelled as
 source code or home page).
 
 ## Policies (`steward_app::policy`)
@@ -476,7 +490,8 @@ means none. `Repositories::load` is strict: `deny_unknown_fields` on the file an
 field given twice refused, a BOM tolerated, and each entry checked (name, environment, the text of
 the path with `check_path`, `read_offline` only on a professional one, no name or folder twice). Every
 error names the file and the entry's number. `add` and `remove` load the file first and write it
-with `settings::write_atomic`.
+with `settings::write_atomic`. `public_npm_registry` and `public_scopes` are for sending, and refused on a
+professional entry.
 
 `Repository::readable` is the one decision about whether steward may look into a folder: personal, or
 professional with `read_offline`. `add` of a readable one checks the folder and stores its real path;
@@ -486,8 +501,8 @@ too). `add` loads the file again after looking at the folder, so a change made m
 
 `Repository::place` is where an entry's folder is, from its text: environment and path parts, with
 `/mnt/<letter>` of a distro as the host's drive on Windows. It finds the same folder registered twice,
-and the folders inside a repository that are registered as professional and may not be read
-(`withheld`). Those are not entered, and `select` drops whatever a listing still has of them. With one,
+which needs the same kind, and the folders inside a repository that are not a part of it (`withheld`):
+those that may not be read, and inside a personal repository every professional one. Those are not entered, and `select` drops whatever a listing still has of them. With one,
 only the packages that the members read ask for themselves are kept, because a lock file does not say
 which indirect ones are the folder's. The reading names each folder it left out, and a stored one that
 does not name all of today's is deleted (`made_without`).
@@ -523,6 +538,29 @@ A reading (`repos::scan`, `steward repo scan`):
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
    100,000 declared dependencies in all files of a repository that are kept; a file over one of these is left out. At
    most 200 lines say what was left out.
+
+What may be sent (`steward_app::dependencies`):
+
+1. `Repositories::never_online` refuses a professional repository and one whose folder lies inside a professional
+   one. Its reading is then not even loaded. It does not use `readable`.
+2. The stored reading counts only when `Repositories::allows` it.
+3. `sendable` goes through each package: origin, lock file, pnpm's confirmation, npm scope, folders that are not the
+   repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
+   reason it stays.
+4. The scopes that are private in any allowed reading are private for all (`private_scopes`), except those an entry's
+   `public_scopes` frees. The repositories without such a reading, or with one that does not tell all scopes, are
+   named in the list (`Named::scopes_unknown`).
+
+The readers give the facts for it, completed when every file was parsed (`Parsed::complete`). `Reading::own_scopes`:
+the scopes of every `package.json` and of the local folders it asks for, of the workspaces and links in npm's lock
+file, and of packages from a local folder or another registry (`npm::foreign_scopes`). `Reading::scopes_unknown`:
+there can be more, because one of the three npm and pnpm files, a folder in the cloud or something over a limit was
+left out (`hides_scopes`), npm's lock file has a folder steward does not accept, a pnpm member's `package.json` was
+not read or lies outside, a folder was withheld, or packages come from a registry that stands in for npm's. `Project::covers_others`:
+for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
+the same name and version elsewhere); for npm and pnpm a folder outside the repository, a package from a local
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file. `Project::unread`: folders of the repository in npm's or pnpm's
+lock file whose `package.json` was not read.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of
 crates.io's two sources, or an address on registry.npmjs.org with this very name. Another registry,
@@ -1020,6 +1058,7 @@ only.
 | 8 | New table `failed_attempts`: one row per question of a check that got no answer (`url`, `ecosystem`, `package`, `version`, the primary key) with `source`, `why` (cleaned, at most 500 bytes), `failed_at` and `asked` (whether the request was sent). A later failure replaces the row, an answer to the question deletes it, and it is deleted 90 days after it failed. |
 | 9 | New table `action_history`: one row per step of a maintenance action (`action_id`, `state` checked against `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`, `at`, `machine`, `environment`, `key`, `manager`, `package`, `installed`, `target`, `argv` as JSON, `exit_code`, `duration_ms`, `detail` cleaned and at most 500 bytes), indexed by `action_id`. Append-only: triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id (which `INSERT OR REPLACE` would otherwise turn into a silent delete). No foreign key, never pruned; `steward data delete` removes it with the file. |
 | 10 | New table `repository_readings (environment, path, read_at, report)`, primary key `(environment, path)`: the last reading of each registered repository, `report` as JSON (`steward_core::repo::Reading`). Replaced by the next reading, deleted when no entry of `repositories.json` allows it any more. |
+| 11 | Deletes the `evidence` rows of npm, crates.io, PyPI, the Go module proxy and Chocolatey, whose facts now hold up to 1,000 releases and say when older ones were left out, and all `repository_readings`, which now hold the npm scopes of the own packages and say which folders a lock file also covers. No table changes. |
 
 ## Environments
 
