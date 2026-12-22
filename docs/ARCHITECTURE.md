@@ -483,7 +483,7 @@ and renames it over the old one. Fields: `theme`, `open_on`,
 `last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
 `wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources`,
 `check.exclude`, `updates.wait_days`, `updates.new_runtime_line_wait_days` and
-`notifications.enabled` (GUI only); see `README.md`. `Settings::validate` is public,
+`notifications.enabled` (GUI only); see `COMMAND_LINE.md`. `Settings::validate` is public,
 so the window checks a value with the same rules before it saves it.
 
 `appearance` (`steward_app::appearance`, GUI only) is the exception to the strict rules

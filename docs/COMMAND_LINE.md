@@ -1,0 +1,391 @@
+# Command line
+
+`steward` scans, checks for updates and runs them, as the window does. Standing
+authorizations are only here, and themes are only in the window. Both use the same
+data and settings.
+
+| System | Where `steward` is |
+|---|---|
+| Windows setup and MSI | On your `PATH`; open a new terminal after installing |
+| `.deb` | `/usr/bin/steward` |
+| macOS app | `/Applications/steward.app/Contents/MacOS/steward` |
+| Archives | In the unpacked folder |
+
+`steward --help` lists the commands and `steward <command> --help` explains one.
+
+| Command | What it does | Network |
+|---|---|---|
+| `scan` | Scans this computer | No |
+| `environments` | Lists the host and the WSL distros | No |
+| `inventory` | Shows what the latest scan found | No |
+| `changes` | Compares the latest scan with the previous one | No |
+| `health` | Shows problems from the latest scan | No |
+| `capabilities` | Shows what each part of the scan could and could not do | No |
+| `check` | Asks about newer versions and security advisories | Yes |
+| `updates`, `explain` | Label the updates and give the reasons | No |
+| `plan` | Shows the exact command of each update | No |
+| `apply`, `maintain` | Run updates you approve | The package manager's |
+| `history` | Shows every approval, start and result | No |
+| `policy`, `authorization` | Show what may be prepared, and approve routine updates in advance | No |
+| `update` | Updates steward itself | Yes |
+| `config`, `data` | Locate the settings and the data; export or delete the data | No |
+
+These options work with most commands:
+
+| Option | Effect |
+|---|---|
+| `--json` | Prints JSON |
+| `--env host`, `--env wsl:<distro>` | Picks the environment. The default is the one steward runs in, which is the distro when it runs inside WSL. `check`, `updates`, `explain`, `plan`, `apply` and `maintain` accept it more than once |
+| `--db <path>` | Uses another database; `STEWARD_DB` does the same |
+| `--config <path>` | Uses another settings file; `STEWARD_CONFIG` does the same |
+
+Set `STEWARD_LOG=debug` to print each command steward runs to stderr.
+
+## Scan
+
+```bash
+steward scan                        # this computer
+steward scan --wsl Ubuntu-24.04     # Windows: also one running distro
+steward scan --all-running-wsl      # Windows: also every running distro except Docker Desktop's
+```
+
+A scan is offline and read-only. It never starts a stopped WSL distro unless you
+pass `--allow-start`, and it skips one that is busy, for example `Compacting`.
+
+It collects:
+
+- the system's name, version and build, its hardware, memory, uptime and disks
+- developer tools and package managers on the `PATH`, each confirmed by running its
+  version command
+- installed apps: the Windows uninstall entries and macOS `.app` bundles
+- system packages: dpkg, rpm, pacman, Flatpak and Snap on Linux, Chocolatey on
+  Windows
+- language packages: npm and pnpm globals, `cargo install` crates, pip user
+  installs, pipx applications, uv tools, Go binaries and rustup toolchains
+- the updates apt would install, from the package lists already on disk
+- WSL distros with their state and disk size, and any setting in `.wslconfig`
+  or `/etc/wsl.conf` that is unknown or invalid
+
+It does not run winget, because `winget list` goes online.
+
+## Look at the results
+
+```bash
+steward inventory --kind tool       # tool, package-manager, app or package
+steward inventory --search python
+steward changes
+steward health
+```
+
+`changes` marks a version change as an upgrade or a downgrade by the version rules
+of its ecosystem. It does not compare versions those rules cannot read.
+
+`steward health --expect <finding-id>` marks a finding as expected. It then shows
+apart, until its items change: another missing folder, for example, brings it back.
+`--unexpect <finding-id>` removes the mark.
+
+## Check online
+
+```bash
+steward check --dry-run             # lists every host, name and version; contacts nothing
+steward check                       # prints the same list and asks before sending it
+steward check --yes                 # sends it without asking, for scripts
+steward check --refresh             # asks again before the stored answers expire
+```
+
+| Source | Asked about |
+|---|---|
+| npm, crates.io, PyPI, Go module proxy | The newest version, its release date and withdrawn releases |
+| Chocolatey community repository | The newest version and its release date, one package every 6 seconds |
+| Node.js, Go and [endoflife.date](https://endoflife.date) | New releases and support dates of Node.js, Go, Python, Java, Rust, .NET and the operating system. These are whole public lists, so no name is sent |
+| [OSV.dev](https://osv.dev) | Security advisories for npm, crates.io, PyPI, Go, Ubuntu and Debian packages |
+| GitHub releases | Release notes, from repositories the registries name; at most 30 requests per check |
+| steward's releases | Whether a newer steward exists |
+
+Names of packages that did not come from a public registry stay on the computer
+when the package manager says so. It cannot say so for every private package, so
+read the dry run first and add those names to `check.exclude` in the
+[settings](#settings).
+
+steward reuses answers for an hour, or a day for Chocolatey, endoflife.date and
+GitHub. A GitHub repository must be in the printed list before steward asks it, so
+most release notes arrive with the second check. [SECURITY.md](SECURITY.md) has the
+full rules.
+
+## Decide on updates
+
+```bash
+steward updates
+steward explain "@openai/codex"     # a name, a package name, or a key from --json
+```
+
+Both answer from the latest scan and the stored answers, and contact nothing. They
+do not use answers older than 7 days. Fixed rules give each update one of seven
+labels:
+
+| Label | When |
+|---|---|
+| Security update recommended | It fixes a listed advisory, or its vendor marks it as a security release. There is no waiting period |
+| Manual migration required | The installed release line is past its end of support and has no newer release |
+| Safe to update | None of the other labels applies |
+| Update with caution | It is a new major version (also 0.x to 0.y), a pre-release, or a new release line of a runtime |
+| Wait for further validation | It was released less than 7 days ago, or its runtime's release line started less than 30 days ago |
+| Skip this release | Its source withdrew it, or an advisory covers it and not the installed version |
+| Insufficient information | Its versions, release date or advisories are not known |
+
+"Safe to update" means that nothing listed speaks against it, not that nothing can
+go wrong. `explain` lists the reasons with their sources, their age, and whether
+each is a fact, a vendor's claim or a community report.
+
+Chocolatey packages, Python, Java, Rust and .NET have no source of advisories, so
+their updates stay "Insufficient information".
+
+## Plan updates
+
+```bash
+steward plan                        # every action, grouped by status
+steward plan <id>                   # everything about one action
+```
+
+`plan` turns the labels into actions with the exact command of each. It runs
+nothing. An action's id changes when its command or versions change.
+
+It plans npm and pnpm globals, pipx applications, uv tools, stable rustup
+toolchains, `cargo install` crates, pip user packages, and apt and Chocolatey
+packages. No policy can make it propose:
+
+- an update labelled "Skip this release", "Insufficient information", "Manual
+  migration required" or "Wait for further validation"
+- kernel, driver and firmware packages
+- anything in Docker Desktop's distros
+
+apt, Chocolatey and an npm under `/usr/` need administrator or root rights. steward
+never asks for them, so you run those commands yourself.
+
+### Policies
+
+`policies.json` sits beside the settings file. `steward policy path` prints where,
+and `steward policy show` prints its rules. Without the file, steward recommends
+every action and runs none.
+
+```json
+{
+  "rules": [
+    { "manager": "npm", "level": 2 },
+    { "environment": "wsl:Ubuntu-26.04", "block": "work machine: updates go through IT" },
+    { "environment": "wsl:Ubuntu-26.04", "manager": "npm", "level": 2 },
+    { "manager": "pipx", "package": "black", "level": 0 }
+  ]
+}
+```
+
+A rule can name an `environment` (`host` or `wsl:<distro>`), a `manager` (`npm`,
+`pipx`, `uv`, `rustup`, `cargo`, `pip`, `pnpm`, `apt`, `choco`) and, with its
+manager, a `package`. It gives either a `block` with its reason or a `level`:
+
+| Level | Effect |
+|---|---|
+| 0 | Counts the action and does not list it |
+| 1 | Recommends it, and you run the command yourself. This is the default |
+| 2 | Prepares it, so that `steward apply` can run it after your yes. Only npm, pipx and uv can run |
+
+The order of the rules does not matter. A rule that names everything another one
+names, and more, overrides it. Of the rules left, a block beats a level and the
+lower level wins. In the example, npm is allowed in every environment, everything
+else is blocked in Ubuntu, and `black` from pipx is never proposed.
+
+steward reads the file strictly. An unknown field or value stops `plan`, `apply` and
+`maintain` with an error, because an ignored rule could allow more than you meant.
+
+## Run an update
+
+```bash
+steward apply <id> --env wsl:Ubuntu-26.04
+steward history
+```
+
+`apply` runs one action that a policy prepared, on this computer or, from Windows,
+in a running WSL distro. It shows everything about the action and asks `Run this
+action now? [y/N]`. Without a terminal, and with `--json`, it needs `--yes`.
+
+After your yes, steward plans again and stops if anything changed. It then runs the
+command with your user's rights, checks that the new version is installed and scans
+that environment. Ctrl+C cancels until the command starts. After that only the
+10-minute timeout stops it.
+
+It refuses when the online answers are older than 24 hours, while another action
+runs, or when the command would run as root.
+
+`history` keeps every approval, start and result. steward never changes or shortens
+it. After a verified update, `plan` also offers a reinstall of the version it
+replaced, with an id of its own.
+
+## Approve routine updates in advance
+
+A standing authorization lets `steward maintain` run several prepared updates after
+one yes for the whole list. A policy must still allow each of them at level 2.
+Nothing runs by itself, because steward has no schedule.
+
+```bash
+steward authorization add --manager npm --package semver
+steward authorization add --env wsl:Ubuntu-26.04 --manager uv --label safe-to-update --label security-update-recommended --days 7
+steward authorization show
+steward authorization revoke <id>
+steward maintain --dry-run          # lists what would run
+steward maintain                    # lists it, asks once, then runs it
+```
+
+An authorization covers one environment and one of npm, pipx or uv, and one package
+if you name it. It lasts 30 days unless you give `--days`, from 1 to 90. It allows
+only "Safe to update" unless you add `security-update-recommended`.
+
+It never covers a new major version, a pre-release, a downgrade, a reinstall or an
+update you undid. For 0.x versions, a new minor version counts as major.
+
+`maintain` runs the updates one at a time, each as `apply` does, and stops at the
+first one that does not end verified.
+
+Authorizations are in `authorizations.json` beside the settings file, which you can
+also edit. steward reads it as strictly as `policies.json`. `steward authorization
+path` prints where it is.
+
+```json
+{
+  "authorizations": [
+    {
+      "id": "3f2a1b0c9d8e",
+      "created": "2026-12-19T10:00:00Z",
+      "expires": "2027-01-18T10:00:00Z",
+      "environment": "host",
+      "manager": "npm",
+      "package": "semver",
+      "labels": ["safe_to_update"]
+    }
+  ]
+}
+```
+
+## Update steward
+
+```bash
+steward update                      # shows the newest release and asks before installing it
+steward update --check              # only reports
+steward update --yes                # installs without asking
+```
+
+steward asks github.com for its latest release, downloads the file that matches how
+you installed it, and installs it only if its signature is valid.
+
+| Installed with | What happens |
+|---|---|
+| Windows setup | The setup closes a running window and replaces steward |
+| MSI | Windows Installer asks for administrator rights and does not start steward again |
+| AppImage, macOS app, archive | steward replaces its own files; run it again afterwards. An archive keeps the old files as `<name>.old` until the next update |
+| `.deb` | steward shows the download address and the `apt` command |
+| Built from source | It cannot update itself |
+
+The exit code is not 0 when the check, the download or the install failed, and when
+there is an update but steward could not ask and `--yes` was not passed.
+
+## Settings
+
+The window's **Settings** edit this file and save each change right away. The file is
+optional. `steward config path` prints where it is, and `steward config show` prints
+the settings in effect.
+
+| System | Default location |
+|---|---|
+| Windows | `%APPDATA%\steward\config\config.json` |
+| macOS | `~/Library/Application Support/steward/config.json` |
+| Linux | `$XDG_CONFIG_HOME/steward/config.json`, usually `~/.config/steward/config.json` |
+
+A file that is not valid JSON or has an invalid value stops steward with an error.
+steward ignores fields it does not know. These are the defaults:
+
+```json
+{
+  "theme": "system",
+  "appearance": {
+    "light_theme": "Lookout",
+    "dark_theme": "Catppuccin Mocha",
+    "custom_themes": [],
+    "increase_contrast": false,
+    "font": null,
+    "text_size": 15,
+    "rows": "default",
+    "corners": "subtle",
+    "reduce_motion": false
+  },
+  "open_on": "all",
+  "last_environment": null,
+  "scan_on_launch": false,
+  "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
+  "history": { "scans_per_environment": 50 },
+  "check": { "disabled_sources": [], "exclude": [] },
+  "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
+  "notifications": { "enabled": true }
+}
+```
+
+| Field | Values |
+|---|---|
+| `wsl.scan` | Distros to scan without `--wsl` or `--all-running-wsl`: `none`, `all_running` or `selected`, which takes the names in `wsl.distros` |
+| `wsl.stopped` | `skip`, or `ask` to have the window ask before starting a stopped distro. The command line never asks; pass `--allow-start` |
+| `history.scans_per_environment` | Scans to keep per environment, 2 to 1000 |
+| `check.disabled_sources` | Sources never contacted: `npm`, `crates.io`, `pypi`, `go-proxy`, `chocolatey`, `nodejs`, `go-releases`, `endoflife`, `osv`, `github`, `steward` |
+| `check.exclude` | Package names never sent, each an exact name or a prefix ending in `*`, such as `@your-company/*` |
+| `updates.wait_days` | Days after its release before an update can be safe, 0 to 365. Security updates do not wait |
+| `updates.new_runtime_line_wait_days` | The same for a new release line of a runtime, such as Node.js 26 |
+
+The other fields are for the window only:
+
+| Field | Values |
+|---|---|
+| `theme` | `system`, `light` or `dark` |
+| `appearance` | The theme of each mode, your own themes, `text_size` 13 to 20, `rows` `default` or `compact`, and `corners` `square`, `subtle` or `round`. A value that cannot be used falls back to its default instead of stopping steward |
+| `open_on` | The environment to open on: `all`, `host` or `last` |
+| `scan_on_launch` | Whether to scan when the window opens |
+| `notifications.enabled` | Whether to show a system notification when an online check finds something that needs attention |
+
+## Data
+
+Everything steward finds and records is in one SQLite file. `steward data path`
+prints where it is.
+
+| System | Default location |
+|---|---|
+| Windows | `%LOCALAPPDATA%\steward\data\steward.db` |
+| macOS | `~/Library/Application Support/steward/steward.db` |
+| Linux | `$XDG_DATA_HOME/steward/steward.db`, usually `~/.local/share/steward/steward.db` |
+
+```bash
+steward data export --output steward-export.json
+steward data delete --yes
+```
+
+The export is one JSON document with every environment, its kept scans, the stored
+answers, the update history, and the computer's name and hardware. It does not
+overwrite a file unless you pass `--force`.
+
+`data delete` deletes the database with the update history. It keeps the settings,
+`policies.json` and `authorizations.json`. **Delete all steward data** in the window
+also deletes the settings.
+
+The same folder holds an empty `actions.lock`, which keeps two updates from running
+at once, and on Windows an empty `probe-cwd` folder, where steward runs version
+commands. On Windows, steward's first notification adds the registry key
+`HKCU\Software\Classes\AppUserModelId\steward.gui`, and deleting the default
+database removes it.
+
+A newer steward upgrades the file when it opens it. An older steward then refuses to
+open it.
+
+## Start the window from a terminal
+
+```bash
+steward-gui
+steward-gui --display 1 --no-activate
+```
+
+It accepts `--db` and `--config` like `steward`. `--display <n>` picks the monitor,
+counted from 0, and `--no-activate` opens the window without taking the focus.
