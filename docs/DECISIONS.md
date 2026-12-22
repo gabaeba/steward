@@ -1132,7 +1132,9 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    and every setup install, action and cleanup needs its own yes, with throwaway packages as
    before (npm `semver` 7.6.3 on the host; uv `cowsay` 6.0 in Ubuntu-26.04 from Windows). No test
    creates an authorization outside a temporary `--config` or passes a yes to `steward maintain`.
-   The 0.1.4 release waits for those runs and its own release request.
+   The 0.1.4 release waits for those runs and its own release request. Changed on 2026-12-22: the
+   release that ships it, 0.2.0, does not wait. It does nothing without an authorization created
+   on purpose, and runs through `apply::approved`, which has had real runs. The runs stay open.
 8. `steward data delete` keeps `authorizations.json`, as it keeps `policies.json`, and says so,
    naming the file, since it still lets `steward maintain` run what it covers.
 

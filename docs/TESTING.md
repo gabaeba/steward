@@ -66,8 +66,7 @@ cargo test --workspace --locked
 On Windows: 372 tests pass and 4 are ignored (opt-in), measured 2026-12-22
 with the redesigned window. On Linux and macOS the PATH-walk test is Windows-only, the
 locate-script test and the stand-in `minisign` test are unix-only and the real-WSL
-file is empty: 362 passed and 2 were ignored in Phase 3's fourth pass (Ubuntu-26.04 on WSL2,
-2026-12-19), before 12 tests were added.
+file is empty: 374 pass and 2 are ignored (Ubuntu-26.04 on WSL2, same day).
 
 ## Linux gates from Windows
 

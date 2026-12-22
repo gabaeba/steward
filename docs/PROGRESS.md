@@ -1383,16 +1383,16 @@ twelve built-in themes with copies to color, name, import and export
 (`steward_app::appearance`, `theme`). No dependency was added and no guard on scans, checks,
 deletion, updates or actions was removed.
 
-| Gate | Windows 11 |
-|---|---|
-| `cargo fmt --all --check` | pass |
-| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
-| `cargo test --workspace --locked` | pass: 372 passed, 4 ignored |
-| `cargo build --workspace --locked` | pass |
-| `cargo deny check` | pass |
+| Gate (on the 0.2.0 tree) | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 372 passed, 4 ignored | pass: 374 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
 
-The Linux gates and the macOS type-check were not run for this change, and no window was opened
-on either.
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`. The redesigned
+window was not opened on Linux or macOS.
 
 Every run of the window was on a Windows desktop of its own (`own-desktop.ps1`), with made-up
 databases and temporary settings files; the scans it was asked for were real ones, read-only and
@@ -1425,6 +1425,12 @@ selection checked, results hidden before they could be read, dialogs mixing up t
 database, the color picker's drag reaching the hue, a select opening again when it was pressed
 to close, the Tab key after a notification, one wrong explanation and a text position between
 letters.
+
+Release 0.2.0 prepared on 2026-12-22: the version was bumped with `xtask version` and its notes
+shortened. `cargo update` offered 11 updates and a new package (`zoter`, which zbus 6.8 can use);
+all had been published in the last 5 days and no advisory applies to the versions in use, so
+none was taken, and read-fonts 0.47 and skrifa 0.50 stay back as before. It is the first release
+with standing authorizations, whose real runs are still open (ADR-029, item 7).
 
 ## Local validation on the development PC
 

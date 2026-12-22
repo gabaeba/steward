@@ -8,45 +8,36 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-22
+
+The window has a new design with themes, and steward can run updates you authorized in advance.
+
 ### Added
 
-- Themes in the window: twelve built-in ones, a preferred one for light and for dark mode, and
-  your own copies, which you can color, name, duplicate, delete, export and import. Settings >
-  Appearance also sets the interface font, text size, row height, corners, more contrast and
-  reduced motion.
-- The window's Overview previews an online check in one click, opens each finding directly, and
-  marking a finding as expected can be undone.
-- Settings > Scanning and environments can include every running WSL distro, as
-  `--all-running-wsl` does.
-- The settings file has an `appearance` part. A value in it that cannot be used falls back to its
-  default instead of making the file invalid.
-- In the window, text fields have a caret and a selection, the arrow keys move through the
-  inventory and scroll the pages, and long pages show where they are scrolled to.
-- Standing authorizations: `steward authorization add` creates one for an environment, npm,
-  pipx or uv, optionally one package, the labels Safe to update and Security update
-  recommended, and at most a minor-version jump, for up to 90 days, after showing what it
-  grants and your yes; `show` and `revoke` list and remove them. They live in
-  `authorizations.json` beside the settings file.
-- `steward maintain` runs, after one yes for the whole list, the actions prepared for approval
-  that an authorization covers, one at a time as `steward apply` runs one, and stops at the
-  first that does not end verified; `--dry-run` shows what it would run.
-- `steward plan`, an action's details and the window's Actions page name the authorization that
-  covers an action; the window's Policies page lists the authorizations and what each covers,
-  and the Overview says how many prepared actions they cover.
+- Themes for the window: twelve built in, one for light and one for dark mode, and your own
+  copies to color, name, export and import. Settings > Appearance also sets the font, text size,
+  spacing, corners, contrast and motion.
+- The Overview opens each finding directly, previews an online check in one click, and lets you
+  undo marking a finding as expected.
+- Settings can include every running WSL distro in a scan.
+- The window adapts to narrow sizes and larger text, and the arrow keys move through the
+  inventory and scroll the pages.
+- Standing authorizations: `steward authorization add` approves certain npm, pipx or uv updates
+  in advance, for at most 90 days and never a major version. `steward maintain` then runs them
+  one at a time after one yes for the list; `--dry-run` shows what it would run.
+- `steward plan` and the window's Actions and Policies pages show which authorization covers an
+  action.
 
 ### Changed
 
-- The window has a new design. The Overview starts with what needs attention, then the
-  environments and the versions that changed; the environment selector moved to the top; Settings
-  has eight sections; findings, inventory items, environments and actions open as dialogs. In a
-  narrow window the pages move into a menu.
-- Dark mode uses the Catppuccin Mocha theme and light mode the new Lookout theme until you choose
-  others.
-- The Environments page is gone: an environment's row on the Overview opens everything it showed.
-  Sections of later phases are no longer listed.
-- A policy rule with `"level": 3` is still refused, now pointing to `steward authorization add`.
-- `steward data delete` says that `authorizations.json` stays, and the window's Delete all steward
-  data names both `policies.json` and `authorizations.json` as staying.
+- The Overview starts with what needs attention, the environment selector is at the top,
+  Settings has eight sections, and findings, inventory items, environments and actions open as
+  dialogs. An environment's row on the Overview opens what the Environments page showed.
+- Light mode uses the new Lookout theme and dark mode Catppuccin Mocha until you choose others.
+- Settings for how the window looks that cannot be used fall back to their defaults instead of
+  making the settings file invalid.
+- A policy rule with level 3 is still refused, now pointing to `steward authorization add`.
+- Deleting steward's data says that your policies and authorizations stay.
 
 ## [0.1.3] - 2026-12-19
 
