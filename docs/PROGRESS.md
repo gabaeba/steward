@@ -1325,7 +1325,7 @@ disclosure and the approval row naming the authorization; and the window showing
 read-only (the Actions rows, the Policies page, the Overview's count). No schema change.
 `steward data delete` keeps `authorizations.json` and says so.
 
-Built on `development`, not released. No real maintenance run yet: every test uses fake
+Released in 0.2.0 on 2026-12-22. No real maintenance run yet: every test uses fake
 runners, temp files and a temp `--config`, and none passes a yes to `steward maintain`.
 
 | Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
@@ -1431,6 +1431,23 @@ shortened. `cargo update` offered 11 updates and a new package (`zoter`, which z
 all had been published in the last 5 days and no advisory applies to the versions in use, so
 none was taken, and read-fonts 0.47 and skrifa 0.50 stay back as before. It is the first release
 with standing authorizations, whose real runs are still open (ADR-029, item 7).
+
+## Release 0.2.0 (2026-12-22)
+
+Run 50993018915 on `1bd15ad` published `v0.2.0` as the latest release 9 min 3 s after it started:
+plan 18 s; builds Linux 4 min 54 s, Windows 6 min 26 s, macOS 3 min 58 s; sign 1 min 4 s; verify
+29 s; release 35 s. Its tests passed on all three: Linux 374 (2 ignored), Windows 372 (4
+ignored), macOS 374 (2 ignored). It holds the ten packages, a `.minisig` for each and
+`latest.json` naming 0.2.0 with ten signatures.
+
+Checked afterwards on this PC:
+
+- The downloaded Windows zip, NSIS setup and `latest.json` match the SHA-256 GitHub shows.
+- The zip's `steward --version` says 0.2.0 and its `steward update --check` says it is the latest;
+  its window, on a desktop of its own with made-up data, showed 0.2.0 in About and opened the
+  Overview.
+- The 0.1.3 zip's `steward update --check` named 0.2.0, its notes and its file. The update was not
+  installed, and no 0.2.0 installer was run on any system.
 
 ## Local validation on the development PC
 
