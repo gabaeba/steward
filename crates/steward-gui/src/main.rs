@@ -14,8 +14,10 @@ use gpui::{
 use gpui_platform::application;
 use steward_app::settings::{self, Settings};
 
+mod assets;
 mod input;
 mod model;
+mod theme;
 mod view;
 
 #[derive(Parser)]
@@ -58,7 +60,8 @@ fn main() -> anyhow::Result<()> {
         Err(e) => (Settings::default(), Some(format!("{e:#}"))),
     };
 
-    application().run(move |cx: &mut App| {
+    let app = application().with_assets(assets::Assets);
+    app.run(move |cx: &mut App| {
         // On Windows this names the process; the first notification registers the id.
         cx.set_app_identity(steward_app::APP_ID, steward_app::APP_NAME);
         cx.on_window_closed(|cx, _| {
@@ -72,14 +75,10 @@ fn main() -> anyhow::Result<()> {
             KeyBinding::new("shift-tab", view::TabPrev, None),
             KeyBinding::new("ctrl-k", view::FocusSearch, None),
             KeyBinding::new("escape", view::ClearSearch, None),
-            KeyBinding::new("backspace", input::Backspace, Some("TextInput")),
-            KeyBinding::new("ctrl-v", input::Paste, Some("TextInput")),
         ]);
+        input::bind_keys(cx);
         if cfg!(target_os = "macos") {
-            cx.bind_keys([
-                KeyBinding::new("cmd-k", view::FocusSearch, None),
-                KeyBinding::new("cmd-v", input::Paste, Some("TextInput")),
-            ]);
+            cx.bind_keys([KeyBinding::new("cmd-k", view::FocusSearch, None)]);
         }
         let display = args.display.and_then(|n| {
             let displays = cx.displays();
@@ -92,8 +91,8 @@ fn main() -> anyhow::Result<()> {
             }
             id
         });
-        let dark = view::is_dark(settings.theme, cx.window_appearance());
-        cx.set_global(view::Palette::new(dark));
+        let dark = theme::is_dark(settings.theme, cx.window_appearance());
+        cx.set_global(theme::Palette::new(&settings.appearance, dark));
         let bounds = Bounds::centered(display, size(px(1200.), px(780.)), cx);
         let focus = !args.no_activate;
         cx.open_window(

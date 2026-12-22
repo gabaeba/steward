@@ -433,37 +433,46 @@ signature check first ([docs/SECURITY.md](docs/SECURITY.md), "Updates"); until
 the release key is built in, every file is refused. `steward check` also says
 when a newer steward exists, or that steward's feed could not be read.
 
-In the window, Settings has an Updates card: the running version and how it was
-installed, and Check for updates, which asks the same feed. When this copy can
+In the window, Settings > About and app updates shows the running version and how it was
+installed, and has Check for updates, which asks the same feed. When this copy can
 update itself it offers Install steward X, which downloads, checks and installs
-the release while the card shows how long it has been running, then starts the
+the release while the page shows how long it has been running, then starts the
 new window (or lets the setup start it) and closes. While it installs, the
 window does not close and says to wait for the update. Install waits while a scan,
 an online check or a deletion runs, and those wait for the update. After an
-online check that found a newer steward, the window's status line says so.
+online check that found a newer steward, the window's message says so.
 
 ## Desktop window
 
-`steward-gui` shows the same local data as the CLI in one window: an
-overview that answers "is my machine healthy, is anything urgent, is
-anything using too many resources, which environment is affected", the
-environments (the host apart from its WSL distros), the inventory with
-filter, sort and search, the changes since the previous scan, health
-findings with "Mark as expected", the updates and their evidence, the
-maintenance actions and their history, the policies, and the settings. It reads the database
-through the same library as the CLI and runs the same scan (Scan now).
+`steward-gui` shows the same local data as the CLI in one window. It reads the database
+through the same library as the CLI and runs the same scan (Scan now). Its pages:
 
-Updates and recommendations shows what `steward updates` and `steward explain`
-show: the updates of the selected environments grouped by label, each with its
-first reason and named as the CLI names it (`npm lodash 4.17.15`), then the
-installed release lines past their end of support, and for the selected one every reason with its sources, the
+- Overview: what asks for something (findings, checks that failed, actions awaiting approval,
+  updates that need attention, whether an online check ran), the environments with their disk
+  use, inventory and scan age, and the versions the latest scan found changed. Each row opens
+  what it is about. "No local warnings" shows only when every environment was scanned and every
+  check ran. More answers from this scan has the longer answers: is the machine healthy, is
+  anything urgent, which updates are worth installing or best left for now.
+- Inventory, with search, a filter by kind and sorting by any column; an item opens everything
+  known about it.
+- Changes since the previous scan, and Health: open findings, the ones marked as expected and
+  every volume. A finding opens with its evidence and Mark as expected, which Undo takes back.
+- Updates, Actions and Policies, described below, and Settings.
+
+The environment selector at the top filters every page: everything, this computer, or one WSL
+distro. An environment's row on Overview opens its system, scans, volumes and what each check
+found. In a narrow window the pages move into the menu at the top left.
+
+Updates shows what `steward updates` and `steward explain` show: the updates of the selected
+environments grouped by label, each with its first reason and versions, then the installed
+release lines past their end of support, and under the open one every reason with its sources, the
 dimensions, failed attempts, support dates, advisories, release notes and the
 numbered sources. A label with low confidence has a dashed chip and a "low
 confidence" tag. A release-notes link opens in the browser only when you click it,
 and only for a `https://github.com/` address; every other address shows as
-text. Check online is the window's only way onto the network besides Settings,
-Updates (see [Updating steward](#updating-steward)): it first shows
-the full list of what the check would send, from the same plan as
+text. Check online, on Updates, and Preview online check, on Overview, are the window's only way
+onto the network besides Settings > About and app updates (see
+[Updating steward](#updating-steward)): they first show the full list of what the check would send, from the same plan as
 `steward check --dry-run`, and sends nothing until you press Send this list
 (Cancel sends nothing). While the settings file is invalid it checks nothing,
 as `steward check` refuses to run then. With one environment selected it checks that one; with
@@ -486,8 +495,9 @@ check of the new version and a scan of that environment. Its output shows as it 
 afterwards the window says when its timeout ends it. While an action runs the window does not
 close and starts nothing else, and an action does not start while a scan, an online check, a
 deletion or an update runs or is open. The action history below lists every run, newest first,
-filtered by state, and Overview's "Actions awaiting approval?" counts what is prepared and names
-actions left open or interrupted, and how many of the prepared ones an authorization covers.
+filtered by state, and Overview lists what is
+prepared and names actions left open or interrupted; its "Actions awaiting approval?" says how
+many of the prepared ones an authorization covers.
 Policies shows `policies.json` as steward reads it, or why it is invalid: the rules, most
 specific first, and the actions each decides; then `authorizations.json`: each standing
 authorization with its state and the actions it covers, or why not. Each covered action on
@@ -504,8 +514,22 @@ cargo run --release -p steward-gui
 `--display N` opens the window on display N of the platform's list (0 is the
 first; an index that does not exist is ignored with a warning).
 `--no-activate` opens it without taking keyboard focus. Ctrl+K moves to the
-search field and Escape clears it; Tab and Shift+Tab move between controls,
-and Enter or Space activates the focused one.
+search field; Tab and Shift+Tab move between controls, and Enter or Space
+activates the focused one. The arrow keys move through the inventory and an open
+list of choices, and scroll the page otherwise. Escape closes an open list or
+dialog, or clears the search.
+
+### Themes
+
+Settings > Appearance has a light, a dark and a system mode, with a theme of its own for light and
+for dark: Lookout, Catppuccin Latte, Rosé Pine Dawn and High contrast; Lookout Night, Catppuccin
+Mocha, Nord, Dracula, Tokyo Night, Gruvbox Dark, Rosé Pine and High contrast dark. Built-in themes
+never change: changing a color makes a copy, which you can name, change further, duplicate, export
+to a file, import on another computer and delete. Text colors that would be hard to read on the
+theme's own backgrounds are adjusted on screen, and the page says which; the theme keeps the
+colors you chose. The page also sets the interface font, the text size, the height of rows, the
+corners, more contrast and reduced motion. Everything shows at once and is saved with the
+settings.
 
 Building it needs, per platform (GPUI 0.3.0, ADR-012):
 
@@ -606,7 +630,7 @@ with an error naming the file. Fields steward does not know are ignored.
   and a custom theme that cannot be read stays in the file as it is.
 - `theme`, `appearance`, `open_on` (`all`, `host` or `last`), `last_environment`,
   `scan_on_launch` and `notifications` are for the GUI; the CLI ignores them.
-  The window's Settings page has a control for every field it can set.
+  The window's Settings have a control for every field.
 
 ## Your data
 
@@ -644,9 +668,9 @@ you pass `--force`. `data delete` deletes the action history with the database.
 `data delete` leaves the settings file, `policies.json` and `authorizations.json` in place, and
 says so for `authorizations.json`, which still lets `steward maintain` run what it covers. The
 window's deletion also leaves both files. In the window, Settings >
-Data and privacy has the same export (with a save dialog) and "Delete all
+Privacy and data has the same export (with a save dialog) and "Delete all
 steward data", which asks to confirm and then deletes the database and the
-settings file.
+settings file with its custom themes.
 
 On Windows the window's first system notification registers it with Windows
 under `HKCU\Software\Classes\AppUserModelId\steward.gui` (the name shown on the

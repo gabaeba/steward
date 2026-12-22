@@ -22,8 +22,8 @@ use steward_app::{ScanOptions, ScanResult};
 use steward_core::diff::{Changes, Direction, diff};
 use steward_core::text::{format_day, format_utc};
 use steward_core::{
-    Capability, CapabilityStatus, Component, ComponentKind, EnvKind, Environment, Finding,
-    ScanReport, Severity,
+    Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, EnvKind, Environment,
+    Finding, ScanReport, Severity,
 };
 use steward_discovery::wsl::Disposition;
 use steward_store::{ActionEvent, ActionState, Store};
@@ -239,40 +239,42 @@ pub fn set_expected(db: &Path, selector: &str, finding: &Finding, expected: bool
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Overview,
-    Environments,
     Inventory,
     Changes,
+    Health,
     Updates,
     Actions,
     Policies,
-    Health,
+    /// The settings' landing page.
     Settings,
+    /// One section of the settings.
+    Section(Section),
 }
 
 impl Page {
-    pub const SECTIONS: [Page; 8] = [
-        Page::Overview,
-        Page::Environments,
-        Page::Inventory,
-        Page::Changes,
-        Page::Updates,
-        Page::Actions,
-        Page::Policies,
-        Page::Health,
+    /// The groups of the sidebar; Settings stays at its bottom.
+    pub const GROUPS: [(&'static str, &'static [Page]); 2] = [
+        (
+            "Workspace",
+            &[Page::Overview, Page::Inventory, Page::Changes, Page::Health],
+        ),
+        (
+            "Maintenance",
+            &[Page::Updates, Page::Actions, Page::Policies],
+        ),
     ];
 
     /// Name in the sidebar and in accessible names.
     pub fn name(self) -> &'static str {
         match self {
             Page::Overview => "Overview",
-            Page::Environments => "Environments",
             Page::Inventory => "Inventory",
             Page::Changes => "Changes",
+            Page::Health => "Health",
             Page::Updates => "Updates",
             Page::Actions => "Actions",
             Page::Policies => "Policies",
-            Page::Health => "Health",
-            Page::Settings => "Settings",
+            Page::Settings | Page::Section(_) => "Settings",
         }
     }
 
@@ -280,20 +282,76 @@ impl Page {
     pub fn title(self) -> &'static str {
         match self {
             Page::Overview => "Overview",
-            Page::Environments => "Machines and environments",
             Page::Inventory => "Software inventory",
-            Page::Changes => "Changes since last scan",
-            Page::Updates => "Updates and recommendations",
+            Page::Changes => "Changes",
+            Page::Health => "System health",
+            Page::Updates => "Updates",
             Page::Actions => "Maintenance actions",
             Page::Policies => "Maintenance policies",
-            Page::Health => "System health",
             Page::Settings => "Settings",
+            Page::Section(s) => s.title(),
         }
     }
 
     /// Read again on entering it: `policies.json` is edited by hand, and nothing polls.
     pub fn reloads(self) -> bool {
         matches!(self, Page::Actions | Page::Policies)
+    }
+}
+
+/// The sections of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Appearance,
+    Scanning,
+    Online,
+    Notifications,
+    Rules,
+    Privacy,
+    About,
+}
+
+impl Section {
+    /// As the landing page groups them.
+    pub const GROUPS: [(&'static str, &'static [Section]); 3] = [
+        ("Workspace", &[Section::General, Section::Appearance]),
+        (
+            "Scans and maintenance",
+            &[
+                Section::Scanning,
+                Section::Online,
+                Section::Notifications,
+                Section::Rules,
+            ],
+        ),
+        ("Application", &[Section::Privacy, Section::About]),
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::General => "General",
+            Section::Appearance => "Appearance",
+            Section::Scanning => "Scanning and environments",
+            Section::Online => "Online checks",
+            Section::Notifications => "Notifications",
+            Section::Rules => "Maintenance policies",
+            Section::Privacy => "Privacy and data",
+            Section::About => "About and app updates",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Section::General => "Startup and default environment",
+            Section::Appearance => "Themes, colors and typography",
+            Section::Scanning => "Windows, Linux and scan history",
+            Section::Online => "Sources and excluded packages",
+            Section::Notifications => "Alerts after an online check",
+            Section::Rules => "Waiting periods and approvals",
+            Section::Privacy => "Storage, export and deletion",
+            Section::About => "Version and updates to steward",
+        }
     }
 }
 
@@ -315,13 +373,6 @@ impl Selection {
         match self {
             Selection::All => true,
             Selection::Env(s) => env.selector() == *s,
-        }
-    }
-
-    pub fn selector(&self) -> &str {
-        match self {
-            Selection::All => "all",
-            Selection::Env(s) => s,
         }
     }
 
@@ -412,7 +463,12 @@ pub fn utc(ms: i64) -> String {
 }
 
 pub fn gib(bytes: u64) -> String {
-    format!("{:.1} GiB", bytes as f64 / (1u64 << 30) as f64)
+    let gib = bytes as f64 / (1u64 << 30) as f64;
+    if gib < 1024. {
+        format!("{gib:.1} GiB")
+    } else {
+        format!("{:.1} TiB", gib / 1024.)
+    }
 }
 
 pub fn mib(bytes: u64) -> String {
@@ -510,10 +566,9 @@ pub fn inventory_line(r: &ScanReport) -> String {
     }
 }
 
-/// One environment card on the Environments page.
+/// What one environment's dialog says about it.
 pub struct Card {
     pub kind: &'static str,
-    pub name: String,
     pub os: String,
     pub state: String,
     pub inventory: String,
@@ -534,7 +589,6 @@ pub fn card(e: &EnvData, now_ms: i64) -> Card {
         state.push("never scanned".into());
         return Card {
             kind,
-            name: env_name(e),
             os: "Not scanned yet".into(),
             state: state.join(" · "),
             inventory: "No inventory: scan it to see what is installed".into(),
@@ -569,7 +623,6 @@ pub fn card(e: &EnvData, now_ms: i64) -> Card {
     }
     Card {
         kind,
-        name: env_name(e),
         os,
         state: state.join(" · "),
         inventory: inventory_line(r),
@@ -586,7 +639,7 @@ pub struct Answer {
     pub question: &'static str,
     pub answer: String,
     pub evidence: String,
-    /// Where the evidence is; `None` for questions later milestones answer.
+    /// Where the evidence is, when a page shows it.
     pub page: Option<Page>,
 }
 
@@ -733,7 +786,7 @@ pub fn overview(envs: &[&EnvData], updates: Option<&Updates>) -> Vec<Answer> {
             "Which machine or environment is affected?",
             "Unknown",
             "Nothing has been scanned",
-            Some(Page::Environments),
+            None,
         )
     } else if affected.is_empty() {
         answer(
@@ -744,7 +797,7 @@ pub fn overview(envs: &[&EnvData], updates: Option<&Updates>) -> Vec<Answer> {
             } else {
                 &unscanned
             },
-            Some(Page::Environments),
+            None,
         )
     } else {
         answer(
@@ -812,12 +865,6 @@ pub fn overview(envs: &[&EnvData], updates: Option<&Updates>) -> Vec<Answer> {
             Some(Page::Updates),
         )
     });
-    out.push(answer(
-        "Has performance regressed?",
-        "Not tracked",
-        "Performance history arrives in Phase 4",
-        None,
-    ));
     out
 }
 
@@ -957,12 +1004,19 @@ pub fn action_notes(
     notes
 }
 
-/// One line of "Needs your attention".
+/// One finding or failed capability that needs attention.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attention {
     pub label: &'static str,
+    /// The finding in words, or the capability that could not run.
     pub text: String,
     pub env: String,
+    /// What it is about, in a few words: the first item, or why the capability failed.
+    pub about: String,
+    pub selector: String,
+    /// Which environment and finding or capability it is, for opening it.
+    pub env_id: String,
+    pub id: String,
 }
 
 pub fn severity_label(s: Severity) -> &'static str {
@@ -987,28 +1041,293 @@ pub fn attention(envs: &[&EnvData]) -> Vec<Attention> {
                 rank,
                 Attention {
                     label: severity_label(f.severity),
-                    text: f.summary.clone(),
+                    text: finding_words(f, e).title,
                     env: env_title(e),
+                    about: finding_about(f),
+                    selector: e.env.selector(),
+                    env_id: e.env.id.clone(),
+                    id: f.id.clone(),
                 },
             ));
         }
         for c in e.failed() {
-            let mut text = format!("{} could not run", c.id);
-            if let Some(d) = &c.detail {
-                text.push_str(&format!(": {d}"));
-            }
             out.push((
                 1,
                 Attention {
                     label: "Failed",
-                    text,
+                    text: format!("{} could not run", c.id),
                     env: env_title(e),
+                    about: c.detail.clone().unwrap_or_default(),
+                    selector: e.env.selector(),
+                    env_id: e.env.id.clone(),
+                    id: c.id.clone(),
                 },
             ));
         }
     }
     out.sort_by_key(|(rank, _)| *rank);
     out.into_iter().map(|(_, a)| a).collect()
+}
+
+/// A finding in words for people; its own summary, id and items are shown with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FindingWords {
+    pub title: String,
+    pub meaning: String,
+    pub advice: &'static str,
+}
+
+pub fn finding_words(f: &Finding, e: &EnvData) -> FindingWords {
+    const MARK: &str = "Mark it as expected if this is how you want it. It shows again when its \
+                        items change.";
+    let n = f.items.len();
+    let windows = e
+        .latest
+        .as_ref()
+        .and_then(|r| r.os.as_ref())
+        .is_some_and(|o| o.family == "windows");
+    let words = |title: String, meaning: &str, advice| FindingWords {
+        title,
+        meaning: meaning.into(),
+        advice,
+    };
+    match f.id.as_str() {
+        "path.missing_entries" => {
+            let path = if windows { "Windows PATH" } else { "PATH" };
+            let missing = f.items.iter().all(|i| i.ends_with("(missing)"));
+            let title = match (missing, n) {
+                (true, 1) => format!("Missing folder in {path}"),
+                (true, _) => format!("{n} missing folders in {path}"),
+                (false, _) => format!(
+                    "{} in {path} missing or unexpanded",
+                    plural(n, "entry", "entries")
+                ),
+            };
+            words(
+                title,
+                if n == 1 {
+                    "The system looks for commands in this folder, but it could not be used \
+                     during the scan."
+                } else {
+                    "The system looks for commands in these folders, but they could not be used \
+                     during the scan."
+                },
+                "If you removed the tools on purpose, mark this as expected. The notice returns \
+                 when the list changes.",
+            )
+        }
+        LOW_DISK => words(
+            match f.items.first().and_then(|i| i.split_once(": ")) {
+                Some((mount, _)) if n == 1 => format!("Low disk space on {mount}"),
+                _ => format!("Low disk space on {}", plural(n, "volume", "volumes")),
+            },
+            "Less than 10% and less than 100 GiB is free. Updates and scans need room to work.",
+            MARK,
+        ),
+        "tools.multiple_installations" => words(
+            match f.items.first().and_then(|i| i.split_once(": ")) {
+                Some((name, _)) if n == 1 => format!("{name} is installed more than once"),
+                _ => format!("{} installed more than once", plural(n, "tool", "tools")),
+            },
+            "Which copy runs depends on the order of the search path.",
+            MARK,
+        ),
+        "wsl.config" => words(
+            "WSL settings to look at".into(),
+            &format!("{}.", f.summary),
+            MARK,
+        ),
+        _ => words(f.summary.clone(), "", MARK),
+    }
+}
+
+/// The first item of a finding in a few words, and how many more there are.
+fn finding_about(f: &Finding) -> String {
+    let Some(first) = f.items.first() else {
+        return String::new();
+    };
+    let mut s = if f.id == "path.missing_entries" {
+        let dir = first.rsplit_once(" (").map_or(first.as_str(), |(d, _)| d);
+        // The end of a path names it: `.dotnet\tools`.
+        let cut = dir
+            .rmatch_indices(['\\', '/'])
+            .nth(1)
+            .map_or(0, |(i, _)| i + 1);
+        dir[cut..].to_string()
+    } else {
+        capped(first, 90).0
+    };
+    if f.items.len() > 1 {
+        s.push_str(&format!(" and {} more", f.items.len() - 1));
+    }
+    s
+}
+
+/// After how many days a scan is called old next to its result.
+const OLD_SCAN_DAYS: i64 = 7;
+
+/// The line under the Overview's heading: what the latest scans found, and what is missing from
+/// them. "No local warnings" only when every environment was scanned and every check ran.
+pub fn health_summary(envs: &[&EnvData], now_ms: i64) -> String {
+    let scans: Vec<i64> = envs
+        .iter()
+        .filter_map(|e| e.latest.as_ref())
+        .map(|r| r.started_at_ms)
+        .collect();
+    let Some(oldest) = scans.iter().min() else {
+        return "Not scanned yet".into();
+    };
+    let of = |s: Severity| {
+        envs.iter()
+            .flat_map(|e| &e.open)
+            .filter(|f| f.severity == s)
+            .count()
+    };
+    let (warnings, notices, infos) = (
+        of(Severity::Warning),
+        of(Severity::Notice),
+        of(Severity::Info),
+    );
+    let failed: usize = envs.iter().map(|e| e.failed().len()).sum();
+    let unscanned = envs.len() - scans.len();
+    let mut parts: Vec<String> = [
+        (warnings, "warning", "warnings"),
+        (failed, "check failed", "checks failed"),
+        (notices, "notice", "notices"),
+        (infos, "note", "notes"),
+    ]
+    .into_iter()
+    .filter(|(n, _, _)| *n > 0)
+    .map(|(n, one, many)| plural(n, one, many))
+    .collect();
+    if warnings + failed + unscanned == 0 {
+        parts.push("No local warnings".into());
+    }
+    if unscanned > 0 {
+        parts.push(format!(
+            "{} not scanned",
+            plural(unscanned, "environment", "environments")
+        ));
+    }
+    if now_ms - oldest > OLD_SCAN_DAYS * 86_400_000 {
+        parts.push(format!("Oldest scan {}", ago(now_ms, *oldest)));
+    }
+    parts.join(" · ")
+}
+
+/// One environment in a list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvRow {
+    pub selector: String,
+    /// The host of Windows, whose row shows the Windows mark.
+    pub windows: bool,
+    pub name: String,
+    /// `Host · 26H2` or `WSL 2 · Running`.
+    pub about: String,
+    /// Share of the system disk in use, 0 to 100, with its words; `None` when it was not
+    /// measured.
+    pub disk: Option<(u8, String)>,
+    /// `None` when never scanned.
+    pub items: Option<usize>,
+    pub when: String,
+    /// Checks that failed in the latest scan.
+    pub failed: usize,
+}
+
+pub fn env_row(e: &EnvData, now_ms: i64) -> EnvRow {
+    let os = e.latest.as_ref().and_then(|r| r.os.as_ref());
+    let host = e.env.kind == EnvKind::Host;
+    let name = match os {
+        Some(o) if host => o.name.clone(),
+        _ => env_name(e),
+    };
+    let about = if host {
+        let version = os.and_then(|o| o.version.clone());
+        [Some("Host".to_string()), version]
+            .into_iter()
+            .flatten()
+            .collect()
+    } else {
+        // The WSL version first: it says what kind of environment this is.
+        let mut notes = wsl_notes(&e.env);
+        notes.sort_by_key(|n| !n.starts_with("WSL"));
+        if !notes.iter().any(|n| n.starts_with("WSL")) {
+            notes.insert(0, "WSL".into());
+        }
+        notes
+    };
+    let disks = e.latest.as_ref().map_or(&[][..], |r| &r.resources.disks);
+    let disk = disks
+        .iter()
+        .find(|d| d.mount.eq_ignore_ascii_case("c:\\") || d.mount == "/")
+        .or_else(|| disks.iter().max_by_key(|d| d.total_bytes))
+        .and_then(|d| {
+            let (share, _) = disk_use(d)?;
+            Some((share, format!("{share}% disk used")))
+        });
+    EnvRow {
+        selector: e.env.selector(),
+        windows: host && os.is_some_and(|o| o.family == "windows"),
+        name,
+        about: about.join(" · "),
+        disk,
+        items: e.latest.as_ref().map(|r| r.components.len()),
+        when: e
+            .latest
+            .as_ref()
+            .map_or("Never scanned".into(), |r| ago(now_ms, r.started_at_ms)),
+        failed: e.failed().len(),
+    }
+}
+
+/// Share of a volume in use, 0 to 100, and the bytes; `None` for one without a size.
+fn disk_use(d: &DiskInfo) -> Option<(u8, u64)> {
+    let used = d
+        .used_bytes
+        .unwrap_or_else(|| d.total_bytes.saturating_sub(d.available_bytes));
+    let share = (used as f64 * 100. / d.total_bytes as f64).clamp(0., 100.);
+    (d.total_bytes > 0).then_some((share.round() as u8, used))
+}
+
+/// Every volume of the latest scan: name, share in use and `1.1 TiB of 1.8 TiB used`.
+pub fn disk_lines(e: &EnvData) -> Vec<(String, u8, String)> {
+    let disks = e.latest.as_ref().map_or(&[][..], |r| &r.resources.disks);
+    disks
+        .iter()
+        .filter_map(|d| {
+            let (share, used) = disk_use(d)?;
+            let kind = if d.removable { ", removable" } else { "" };
+            Some((
+                format!("{} ({}{kind})", d.mount, d.fs),
+                share,
+                format!("{share}%: {} of {} used", gib(used), gib(d.total_bytes)),
+            ))
+        })
+        .collect()
+}
+
+/// Everything known about one component, as (what, value, whether it is a path or an id).
+pub fn component_facts(e: &EnvData, c: &Component) -> Vec<(&'static str, String, bool)> {
+    let mut out = vec![
+        ("Version", version_text(c), true),
+        ("Kind", kind_label(c.kind).to_string(), false),
+        ("Environment", env_title(e), false),
+    ];
+    let more = [
+        ("Location", c.location.clone(), true),
+        ("Resolves to", c.canonical.clone(), true),
+        ("Found via", Some(found_via(c)), false),
+        ("Publisher", c.publisher.clone(), false),
+        ("Ecosystem", c.ecosystem.clone(), false),
+        ("Package", c.package_id.clone(), true),
+        ("Package version", c.package_version.clone(), true),
+        ("Key", Some(c.key.clone()), true),
+    ];
+    out.extend(
+        more.into_iter()
+            .filter_map(|(what, v, mono)| Some((what, v?, mono))),
+    );
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1173,13 +1492,43 @@ pub fn kind_counts(envs: &[EnvData], sel: &Selection, query: &str) -> (usize, [u
     (counts.iter().sum(), counts)
 }
 
+/// One change: what happened to what, with the versions it went between.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChangeLine {
+    /// "Upgrade", "Added", "Not compared", …
+    pub label: &'static str,
+    pub name: String,
+    /// Which source shows it, or why it was not compared.
+    pub about: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// The component of the latest scan it is about; `None` for one that is gone.
+    pub key: Option<String>,
+    pub kind: Option<ComponentKind>,
+}
+
+impl ChangeLine {
+    fn note(label: &'static str, name: &str, about: &str) -> Self {
+        Self {
+            label,
+            name: name.into(),
+            about: about.into(),
+            from: None,
+            to: None,
+            key: None,
+            kind: None,
+        }
+    }
+}
+
 /// Changes of one environment, latest scan against the previous one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChangeGroup {
+    pub env_id: String,
+    pub selector: String,
     pub env: String,
     pub when: String,
-    /// (label, text).
-    pub lines: Vec<(&'static str, String)>,
+    pub lines: Vec<ChangeLine>,
     /// Lines left out beyond [`MAX_CHANGE_LINES`].
     pub more: usize,
 }
@@ -1199,6 +1548,8 @@ pub fn change_groups(envs: &[&EnvData]) -> Vec<ChangeGroup> {
                     "Not scanned yet."
                 };
                 return ChangeGroup {
+                    env_id: e.env.id.clone(),
+                    selector: e.env.selector(),
                     env,
                     when: when.into(),
                     lines: Vec::new(),
@@ -1206,19 +1557,25 @@ pub fn change_groups(envs: &[&EnvData]) -> Vec<ChangeGroup> {
                 };
             };
             let mut lines = Vec::new();
+            let version = |v: &Option<String>| Some(v.clone().unwrap_or_else(|| "?".into()));
             if let Some(os) = &c.os {
-                lines.push(("OS", format!("{} → {}", os.from, os.to)));
+                lines.push(ChangeLine {
+                    from: Some(os.from.clone()),
+                    to: Some(os.to.clone()),
+                    ..ChangeLine::note("OS", "Operating system", "os")
+                });
             }
-            let item = |x: &Component| {
-                format!(
-                    "{} {} ({})",
-                    x.name,
-                    x.version.as_deref().unwrap_or("?"),
-                    x.source
-                )
-            };
-            lines.extend(c.added.iter().map(|x| ("Added", item(x))));
-            lines.extend(c.removed.iter().map(|x| ("Removed", item(x))));
+            lines.extend(c.added.iter().map(|x| ChangeLine {
+                to: version(&x.version),
+                key: Some(x.key.clone()),
+                kind: Some(x.kind),
+                ..ChangeLine::note("Added", &x.name, &x.source)
+            }));
+            lines.extend(c.removed.iter().map(|x| ChangeLine {
+                from: version(&x.version),
+                kind: Some(x.kind),
+                ..ChangeLine::note("Removed", &x.name, &x.source)
+            }));
             lines.extend(c.changed.iter().map(|x| {
                 let label = match x.direction {
                     Direction::Upgrade => "Upgrade",
@@ -1226,28 +1583,31 @@ pub fn change_groups(envs: &[&EnvData]) -> Vec<ChangeGroup> {
                     Direction::Equivalent => "Equivalent",
                     Direction::Unknown => "Changed",
                 };
-                (
-                    label,
-                    format!(
-                        "{}: {} → {} ({})",
-                        x.name,
-                        x.from.as_deref().unwrap_or("?"),
-                        x.to.as_deref().unwrap_or("?"),
-                        x.source
-                    ),
-                )
+                ChangeLine {
+                    from: version(&x.from),
+                    to: version(&x.to),
+                    key: Some(x.key.clone()),
+                    kind: Some(x.kind),
+                    ..ChangeLine::note(label, &x.name, &x.source)
+                }
             }));
             if c.is_empty() {
-                lines.push(("No changes", "Nothing was added, removed or changed".into()));
+                lines.push(ChangeLine::note(
+                    "No changes",
+                    "No changes",
+                    "Nothing was added, removed or changed",
+                ));
             }
             lines.extend(
                 c.not_compared
                     .iter()
-                    .map(|n| ("Not compared", format!("{}: {}", n.source, n.reason))),
+                    .map(|n| ChangeLine::note("Not compared", &n.source, &n.reason)),
             );
             let more = lines.len().saturating_sub(MAX_CHANGE_LINES);
             lines.truncate(MAX_CHANGE_LINES);
             ChangeGroup {
+                env_id: e.env.id.clone(),
+                selector: e.env.selector(),
                 env,
                 when: format!(
                     "Scan of {} compared with {}",
@@ -1273,6 +1633,19 @@ pub fn distro_on(wsl: &WslSettings, name: &str, docker: bool) -> bool {
         WslScan::AllRunning => !docker,
         WslScan::Selected => wsl.distros.iter().any(|d| d.eq_ignore_ascii_case(name)),
     }
+}
+
+/// Whether a scan with these settings covers the environment: the host always, a distro when it
+/// is chosen and, as last seen, runs or may be started.
+pub fn scanned_next(s: &Settings, e: &EnvData) -> bool {
+    let stopped = e
+        .env
+        .attributes
+        .get("state")
+        .is_some_and(|st| st.eq_ignore_ascii_case("stopped"));
+    e.env.kind == EnvKind::Host
+        || (distro_on(&s.wsl, &e.env.name, is_docker(&e.env))
+            && (!stopped || s.wsl.stopped == Stopped::Ask))
 }
 
 /// Turns a distro's scan toggle on or off. `known` lists every known distro with whether it
@@ -1459,6 +1832,18 @@ pub fn attention_now(u: &Updates, names: &[(String, String)]) -> Option<String> 
 /// online, or not in the last 7 days.
 pub fn checked(items: &[&Judged]) -> bool {
     items.iter().any(|i| i.answered_ms.is_some())
+}
+
+/// The environments of `envs` that have something to ask online about and no answer: what is
+/// said about the others is not about them.
+pub fn never_answered(u: &Updates, envs: &[&EnvData]) -> Vec<String> {
+    envs.iter()
+        .filter(|e| {
+            let items = of_envs(u, &[*e]);
+            !items.is_empty() && !checked(&items)
+        })
+        .map(|e| env_title(e))
+        .collect()
 }
 
 /// Installs whose release line has ended (`Judged::out_of_support`), grouped as `same_update`
@@ -1659,7 +2044,7 @@ pub fn check_summary(r: &CheckReport) -> String {
     }
     if let Some(Latest::Newer(feed)) = &r.steward {
         s.push_str(&format!(
-            ". steward {} is available: see Settings, Updates",
+            ". steward {} is available: see Settings, About and app updates",
             feed.version
         ));
     }
@@ -1948,6 +2333,11 @@ pub fn applied_lines(spec: &Spec, result: &std::result::Result<Applied, String>)
 pub struct ActionRow {
     pub id: String,
     pub heading: String,
+    pub environment: String,
+    pub manager: &'static str,
+    pub package: String,
+    pub installed: String,
+    pub target: String,
     /// The label in words for an action, the status for a reinstall.
     pub label: String,
     /// The command to run, or why there is none.
@@ -1974,6 +2364,11 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
                 .map(|a| ActionRow {
                     id: a.id.clone(),
                     heading: actions::action_heading(a),
+                    environment: a.environment.clone(),
+                    manager: a.manager.id(),
+                    package: a.package.clone(),
+                    installed: a.installed.clone(),
+                    target: a.target.clone(),
                     label: actions::label_words(a),
                     line: match (&a.command, status) {
                         (Some(c), Status::PreparedForApproval | Status::Recommended) => {
@@ -2008,6 +2403,11 @@ pub fn action_groups(plan: &Plan, selectors: &[String]) -> Vec<(&'static str, Ve
         .map(|r| ActionRow {
             id: r.id.clone(),
             heading: actions::reinstall_heading(r),
+            environment: r.environment.clone(),
+            manager: r.manager.id(),
+            package: r.package.clone(),
+            installed: r.installed.clone(),
+            target: r.target.clone(),
             label: capitalized(r.status.text()),
             // Prepared: its command, as for an action; otherwise why it is not.
             line: if r.status == Status::PreparedForApproval {
@@ -2048,6 +2448,47 @@ pub fn disclosure(plan: &Plan, id: &str) -> Option<String> {
             })
         }),
     }
+}
+
+/// A disclosure's text taken apart for a dialog: nothing is added or left out, only its line
+/// breaks and indents go.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fact {
+    /// The line itself.
+    pub text: String,
+    /// The lines under it, further in: a command, or the names sent to a host, joined where the
+    /// text was only wrapped.
+    pub under: Vec<String>,
+}
+
+/// The lines of a disclosure without an indent ([`Fact::under`] empty), and those with one, each
+/// with what is under it. A wrapped list is one line again; `wrapped` says that lines four
+/// spaces in are such a list, not commands of their own.
+pub fn facts(text: &str, wrapped: bool) -> Vec<(bool, Fact)> {
+    let mut out: Vec<(bool, Fact)> = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let indent = line.len() - line.trim_start().len();
+        let words = line.trim().to_string();
+        let Some((_, last)) = out.last_mut().filter(|_| indent > 2) else {
+            out.push((
+                indent == 0,
+                Fact {
+                    text: words,
+                    under: Vec::new(),
+                },
+            ));
+            continue;
+        };
+        match last.under.last_mut() {
+            // Three spaces start a list of their own.
+            Some(list) if wrapped && indent > 3 => {
+                list.push(' ');
+                list.push_str(&words);
+            }
+            _ => last.under.push(words),
+        }
+    }
+    out
 }
 
 /// What the plan counts without listing, in `sel`: not proposed, no action, observe only.
@@ -2531,7 +2972,6 @@ mod tests {
         assert_eq!(a[2].answer, "Nothing found");
         assert_eq!(a[3].answer, "None");
         assert_eq!(a[3].evidence, "Every scanned environment is clear");
-        assert!(a[6..].iter().all(|x| x.page.is_none()), "later phases");
         assert!(attention(&picked).is_empty());
     }
 
@@ -2561,7 +3001,8 @@ mod tests {
         let lines = attention(&picked);
         let labels: Vec<_> = lines.iter().map(|l| l.label).collect();
         assert_eq!(labels, ["Warning", "Failed", "Info"]);
-        assert_eq!(lines[1].text, "packages.npm could not run: exit 1");
+        assert_eq!(lines[1].text, "packages.npm could not run");
+        assert_eq!(lines[1].about, "exit 1");
         assert_eq!(lines[1].env, "WSL · Ubuntu");
 
         let only_host = Selection::Env("host".into()).pick(&envs);
@@ -2571,6 +3012,113 @@ mod tests {
             "1 finding; nothing at warning level"
         );
         assert_eq!(attention(&only_host).len(), 1);
+    }
+
+    /// The line under the Overview never calls a machine clear when a check failed, an
+    /// environment was not scanned or the scan is old.
+    #[test]
+    fn the_summary_claims_no_more_than_the_scans_show() {
+        let now = 1_000_000 + 60_000;
+        let clear = [host(), wsl("Ubuntu", "Running", true)];
+        let picked = Selection::All.pick(&clear);
+        assert_eq!(health_summary(&picked, now), "No local warnings");
+        assert_eq!(
+            health_summary(&picked, now + 8 * 86_400_000),
+            "No local warnings · Oldest scan 8 days ago"
+        );
+
+        let mut u = wsl("Ubuntu", "Running", true);
+        u.latest
+            .as_mut()
+            .unwrap()
+            .capabilities
+            .push(Capability::new("packages.npm", CapabilityStatus::Failed));
+        let mut h = host();
+        h.open = vec![finding("path.missing_entries", Severity::Notice)];
+        let envs = [h, u, wsl("Debian", "Stopped", false)];
+        assert_eq!(
+            health_summary(&Selection::All.pick(&envs), now),
+            "1 check failed · 1 notice · 1 environment not scanned"
+        );
+        let debian = Selection::Env("wsl:Debian".into()).pick(&envs);
+        assert_eq!(health_summary(&debian, now), "Not scanned yet");
+    }
+
+    #[test]
+    fn an_environment_row_says_what_was_not_measured() {
+        let now = 1_000_000 + 60_000;
+        let mut h = host();
+        let r = h.latest.as_mut().unwrap();
+        let disk = |mount: &str, total, available, used| DiskInfo {
+            mount: mount.into(),
+            fs: "NTFS".into(),
+            total_bytes: total,
+            available_bytes: available,
+            removable: false,
+            used_bytes: used,
+        };
+        // The system disk counts, not the largest; a volume without a size counts for nothing.
+        r.resources.disks = vec![
+            disk("E:\\", 0, 0, None),
+            disk("D:\\", 4000, 4000, None),
+            disk("C:\\", 1000, 390, None),
+        ];
+        let row = env_row(&h, now);
+        assert_eq!(row.disk, Some((61, "61% disk used".into())));
+        assert_eq!((row.name.as_str(), row.windows), ("Windows 11 Pro", true));
+        assert_eq!((row.items, row.when.as_str()), (Some(3), "1 min ago"));
+        assert_eq!(disk_lines(&h).len(), 2);
+
+        // WSL reports what is used; free space there counts blocks kept for root.
+        let mut u = wsl("Ubuntu", "Running", true);
+        u.latest.as_mut().unwrap().resources.disks = vec![disk("/", 1000, 845, Some(111))];
+        assert_eq!(env_row(&u, now).disk.unwrap().0, 11);
+
+        let row = env_row(&wsl("Debian", "Stopped", false), now);
+        assert_eq!((row.disk, row.items), (None, None));
+        assert_eq!(row.when, "Never scanned");
+        assert_eq!(row.about, "WSL · Stopped");
+        assert_eq!(env_row(&host(), now).disk, None, "no disk in the scan");
+    }
+
+    #[test]
+    fn findings_are_worded_for_people_and_keep_their_count() {
+        let h = host();
+        let title = |id: &str, items: &[&str]| {
+            let f = Finding {
+                items: items.iter().map(|s| s.to_string()).collect(),
+                ..finding(id, Severity::Notice)
+            };
+            (finding_words(&f, &h).title, finding_about(&f))
+        };
+        assert_eq!(
+            title(
+                "path.missing_entries",
+                &[r"C:\Users\u\.dotnet\tools (missing)"]
+            ),
+            (
+                "Missing folder in Windows PATH".into(),
+                r".dotnet\tools".into()
+            )
+        );
+        let two = [r"C:\a (missing)", "%X% (unexpanded variable)"];
+        assert_eq!(
+            title("path.missing_entries", &two),
+            (
+                "2 entries in Windows PATH missing or unexpanded".into(),
+                r"C:\a and 1 more".into()
+            )
+        );
+        assert_eq!(
+            title(
+                "disk.low_free_space",
+                &[r"C:\: 9.0 GiB free of 930.0 GiB (1.0%)"]
+            )
+            .0,
+            r"Low disk space on C:\"
+        );
+        // One steward does not know keeps its own words.
+        assert_eq!(title("new.kind", &["x"]).0, "new.kind summary");
     }
 
     #[test]
@@ -2725,9 +3273,14 @@ mod tests {
             groups[0].when,
             "Scan of 1970-01-01 00:17 UTC compared with 1970-01-01 00:16 UTC"
         );
-        let labels: Vec<_> = groups[0].lines.iter().map(|l| l.0).collect();
+        let labels: Vec<_> = groups[0].lines.iter().map(|l| l.label).collect();
         assert_eq!(labels, ["Removed", "Upgrade", "Not compared"]);
-        assert_eq!(groups[0].lines[1].1, "git: 2.55.0 → 2.56.0 (tools)");
+        let git = &groups[0].lines[1];
+        assert_eq!((git.name.as_str(), git.about.as_str()), ("git", "tools"));
+        assert_eq!(
+            (git.from.as_deref(), git.to.as_deref()),
+            (Some("2.55.0"), Some("2.56.0"))
+        );
         assert_eq!(
             groups[1].when,
             "Only one scan so far; scan again to see changes."
@@ -2773,9 +3326,13 @@ mod tests {
         let mut s = Settings::default();
         s.wsl.scan = WslScan::Selected;
         s.wsl.distros = vec!["ubuntu".into(), "debian".into()];
+        let next = |s: &Settings| envs.iter().map(|e| scanned_next(s, e)).collect::<Vec<_>>();
+        assert_eq!(next(&Settings::default()), [true, false, false]);
         assert!(stopped_to_ask(&s, &envs).is_empty(), "skip by default");
+        assert_eq!(next(&s), [true, true, false]);
         s.wsl.stopped = Stopped::Ask;
         assert_eq!(stopped_to_ask(&s, &envs), ["Debian"]);
+        assert_eq!(next(&s), [true, true, true]);
 
         let mut opts = ScanOptions::from_settings(&s);
         apply_answers(&mut opts, &[], &["Debian".into()]);
@@ -2818,6 +3375,7 @@ mod tests {
         assert_eq!(c.os, "Not scanned yet");
         assert_eq!(c.state, "Stopped · Docker Desktop · never scanned");
         assert_eq!(gib(3 << 29), "1.5 GiB");
+        assert_eq!(gib(3 << 39), "1.5 TiB");
     }
 
     #[test]
@@ -3090,6 +3648,8 @@ mod tests {
         assert_eq!(a[1].answer, "No", "the security update is in the distro");
         assert_eq!(a[4].evidence, "0 of 1 with low confidence");
 
+        assert!(never_answered(&u, &picked).is_empty());
+
         // Only the distro was checked online: the host's answers must not claim "None".
         let mut only_distro = u.items.clone();
         for i in only_distro
@@ -3099,6 +3659,7 @@ mod tests {
             i.answered_ms = None;
         }
         let only_distro = updates_of(only_distro);
+        assert_eq!(never_answered(&only_distro, &picked), ["Windows host"]);
         let a = overview(&host_only, Some(&only_distro));
         assert_eq!(
             (a[4].answer.as_str(), a[5].answer.as_str()),
@@ -3549,9 +4110,10 @@ mod tests {
         );
         assert_eq!(APPROVED_HERE, "approved in the window");
         // Entering Actions or Policies reads the policy file again.
-        let reloading: Vec<Page> = Page::SECTIONS
-            .into_iter()
-            .chain([Page::Settings])
+        let reloading: Vec<Page> = Page::GROUPS
+            .iter()
+            .flat_map(|(_, pages)| pages.iter().copied())
+            .chain([Page::Settings, Page::Section(Section::Rules)])
             .filter(|p| p.reloads())
             .collect();
         assert_eq!(reloading, [Page::Actions, Page::Policies]);
@@ -3588,7 +4150,7 @@ mod tests {
         assert_eq!(
             check_summary(&r),
             "Checked online in 1.5 s. No request was sent. steward 9.0.0 is available: see \
-             Settings, Updates."
+             Settings, About and app updates."
         );
         r.steward = Some(Latest::UpToDate {
             version: update::INSTALLED.into(),
@@ -3757,6 +4319,33 @@ mod tests {
             assert!(!text.contains("steward apply"), "{text}");
         }
         assert_eq!(disclosure(&plan, "nope"), None);
+    }
+
+    /// Both disclosures keep every word, in order, when they are taken apart for a dialog.
+    #[test]
+    fn a_disclosure_taken_apart_keeps_every_word() {
+        let action = "Action 0123: host npm x 1 → 2\n  Status: ready\n  Command, in cmd:\n    \
+                      \"C:\\a b\\npm.cmd\" install --global x@2\n  Before: a\n  Before: b\n";
+        let check = "An online check contacts 2 hosts over HTTPS and sends only this:\n  \
+                     api.osv.dev (OSV.dev): 3 package names with versions, newer versions the\n    \
+                     registries report, and ids of advisories to read\n   npm:\n    a 1, b 2,\n    \
+                     c 3\n   deb:\n    d 4\nNot sent:\n  2 excluded by you\n    e, f\n";
+        let words = |s: &str| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+        for (text, wrapped) in [(action, false), (check, true)] {
+            let parts: Vec<String> = facts(text, wrapped)
+                .into_iter()
+                .flat_map(|(_, f)| std::iter::once(f.text).chain(f.under))
+                .collect();
+            assert_eq!(words(&parts.join(" ")), words(text));
+        }
+        let parts = facts(action, false);
+        assert!(parts[0].0 && !parts[1].0);
+        assert_eq!(
+            parts[2].1.under,
+            ["\"C:\\a b\\npm.cmd\" install --global x@2"]
+        );
+        let sent = &facts(check, true)[1].1;
+        assert_eq!(sent.under[1..], ["npm: a 1, b 2, c 3", "deb: d 4"]);
     }
 
     #[test]

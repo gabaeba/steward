@@ -1374,6 +1374,58 @@ authorization, and named the host `semver` update not covered because it had run
 been reinstalled in pass 2; `maintain` without a terminal ran nothing; the database's SHA-256
 was the same before and after.
 
+## The redesigned window and its themes (2026-12-22)
+
+The window after ADR-030: a sidebar with Settings at its foot, the environment selector in the
+header, an Overview that starts with what asks for something, dialogs for findings, components,
+environments, the online check's list and an action's disclosure, eight sections of settings, and
+twelve built-in themes with copies to color, name, import and export
+(`steward_app::appearance`, `theme`). No dependency was added and no guard on scans, checks,
+deletion, updates or actions was removed.
+
+| Gate | Windows 11 |
+|---|---|
+| `cargo fmt --all --check` | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass |
+| `cargo test --workspace --locked` | pass: 372 passed, 4 ignored |
+| `cargo build --workspace --locked` | pass |
+| `cargo deny check` | pass |
+
+The Linux gates and the macOS type-check were not run for this change, and no window was opened
+on either.
+
+Every run of the window was on a Windows desktop of its own (`own-desktop.ps1`), with made-up
+databases and temporary settings files; the scans it was asked for were real ones, read-only and
+into throwaway databases. Measured there with the release build:
+
+| What | Result |
+|---|---|
+| `ui-automation.ps1` with updates and a policy; with an empty database | all 112 checks passed; all 68 passed |
+| `budgets.ps1`: start, median of 5; idle for 30 s; working set | 545 ms; 0.99 % of one core; 60.8 MiB |
+| Overview and Settings (light and dark) over the prototype's screens at 1200 by 780 | 3.0 to 3.5 % of the pixels differ by more than 40 of 255 in lightness |
+
+Looked at in screenshots: every page and settings section in light or dark at 1200 by 780; the
+Overview and Inventory in high contrast; the main pages at 800 by 500, also with 20-pixel text;
+72-character names and 3,000 items; first launch, an unreadable database, a failed check and
+unusable theme data. Driven by posted keys and clicks: Tab staying inside dialogs and selects and
+returning to where it was, the arrow keys in the inventory, editing in the text fields, the color picker, a theme exported
+and imported through the native file dialogs into fresh settings, preferences after a restart,
+a list of outgoing requests cancelled with no connection open, and Delete all steward data
+cancelled, then confirmed, on throwaway files (`policies.json` stayed). No list was sent and no
+action approved: Approve and run was only looked at. A screen reader and a display scaled above
+100 % were not tried.
+
+A review in a fresh context found no way around a guard but one: the second click of a double
+click on an action's row could land on Approve and run as its dialog opened. Dialogs now ignore
+the second click of a double click; tried before and after on a finding's Mark as expected, which
+goes through the same code. It found twelve smaller defects, all fixed: failure banners scrolling
+out of view, a copied theme's name too long to be read again, custom themes that are not a list
+lost at the next save, the Overview calling uncompared sources unchanged and a partly checked
+selection checked, results hidden before they could be read, dialogs mixing up two machines in one
+database, the color picker's drag reaching the hue, a select opening again when it was pressed
+to close, the Tab key after a notification, one wrong explanation and a text position between
+letters.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

@@ -31,7 +31,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
 | `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
-| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
+| `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `theme` (the built-in themes, contrast, colors and sizes by role), `view` (the window's state and frame, with `ui` for the shared controls and `pages`, `dialogs`, `prefs` and `editor` for what it shows), `assets` (icons and the lookout drawing), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
 `crates/xtask` is the release tool (`docs/RELEASING.md`), run with `cargo run -p xtask`: tooling
 outside the diagram, never shipped and used by no other crate.
@@ -518,14 +518,16 @@ One GPUI window, one root view (`view::Root`). Every control sends a `Msg`
 to `Root::handle`, from a click, Enter or Space on the focused control, or
 the accessibility "click" action (UI Automation Invoke, Toggle or Select).
 What the pages show is computed in `model`, which has no GPUI types and is
-unit-tested: the overview answers, the attention list, inventory filtering,
-sorting and kind counts, the change groups, the environment cards, the
+unit-tested: the overview answers and the summary under its heading (`health_summary`), the
+attention list, findings in words (`finding_words`), inventory filtering, sorting and kind
+counts, the change groups, the environment rows and cards, the disclosures taken apart for a
+dialog without losing a word (`facts`), the
 mapping from the per-distro scan toggles to `wsl.scan` and `wsl.distros`, the
 environments a check covers (`checkable`), the update groups by label
 (`label_groups`, with low confidence marked), the attention summary and the
 notification decision, which links may open (`openable`), the settings fields
-(`with_exclude`, `with_wait`, which validate with `Settings::validate`), the Updates
-card (`running_copy`, `update_result`), what may start while something else runs
+(`with_exclude`, `with_wait`, which validate with `Settings::validate`), steward's own
+updates (`running_copy`, `update_result`), what may start while something else runs
 (`refused`, `close_refused`, `approve_refused`, `cancel_text`), and the actions, policies and
 history (`planned`, `action_groups`, `plan_counts`, `disclosure`, `awaiting`, `action_notes`,
 `history_lines`, `policy_rules`, `authorization_lines`, `push_line`, `applied_lines`).
@@ -534,7 +536,8 @@ Threads and data flow:
 
 - The UI thread renders and handles input. It reads the settings file once
   before the window opens and saves it on each change (`Settings::save`, a
-  few hundred bytes); everything else runs elsewhere.
+  few hundred bytes; while a color is dragged or a name typed, 0.4 s after the last change, and
+  when the window closes); everything else runs elsewhere.
 - Store reads (`model::load`: every environment, its two latest scans, the
   diff, the expected marks, and `updates::updates` for every environment whose
   latest scan the store can answer for, with the `check.*` and `updates.*`
@@ -543,8 +546,8 @@ Threads and data flow:
   `cx.spawn_in`, which updates the view on the UI thread.
 - A scan runs `steward_app::scan` on a new `steward-scan` thread with its
   own multi-thread tokio runtime, like the CLI, and sends the result back
-  through a oneshot channel. Scan now is disabled while it runs and shows
-  the elapsed seconds.
+  through a oneshot channel. Scan now is disabled while it runs, and the
+  Overview shows the elapsed seconds over the saved results.
 - The window reads the store when it opens and after each scan, mark,
   unmark, deletion, check and action, after a change to the `check.*` or
   `updates.*` settings, which the labels depend on, and on entering Actions or
@@ -552,7 +555,8 @@ Threads and data flow:
 - Check online works out the environments (the selected one, or every one with a
   usable scan, naming those left out), builds `check::plan` on the background
   executor with `CheckOptions::from_settings` and shows `check::disclosure_text`
-  in the window. Nothing is sent before Send this list. The pending value (plan,
+  in a dialog, on the page it was asked for (Preview online check on Overview, Check online on
+  Updates and Settings). Nothing is sent before Send this list. The pending value (plan,
   options, environments and waiting periods) is built once, when Check online is
   pressed, and Send moves it whole into a new `steward-check` thread, which opens
   its own store, creates `Https`, runs `check::run` with an `AtomicBool` that Stop
@@ -561,9 +565,9 @@ Threads and data flow:
   Settings changed while the list is open do not change what is sent. While a
   check is listed or running, Scan and Delete are refused; while a scan or a
   deletion runs, Check online is.
-- Settings, Updates: the running version and the install kind, read once when the window
+- Settings, About and app updates: the running version and the install kind, read once when the window
   opens (`update::install_kind` of the running executable). Check for updates runs
-  `update::report` on a new `steward-update` thread; the card shows what
+  `update::report` on a new `steward-update` thread; the page shows what
   `model::update_result` makes of it (the newer version, its date, its notes as plain text
   in a box of bounded height, and Install steward X when `Report::installable` holds, or the
   `.deb` notice, or why this copy cannot update itself, or the error). Install steward X runs
@@ -572,11 +576,11 @@ Threads and data flow:
   the window quits (`cx.quit`). Install is refused while a scan, a check, a deletion or an
   action runs or is open, and Scan, Check online and Delete are refused while an update
   installs (`model::refused`). After an online check whose `CheckReport::steward` is newer, the
-  status line names it and points to Settings, Updates (`model::check_summary`).
+  message names it and points to Settings, About and app updates (`model::check_summary`).
 - While the settings file is invalid, Check online builds no plan and sends
   nothing, as `steward check` refuses: defaults would drop `check.exclude` and
   `check.disabled_sources`.
-- After a check: a status line like the end of `steward check`; the attention
+- After a check: a message like the end of `steward check`; the attention
   summary (security updates, manual migrations and ended release lines, counted
   as `same_update` groups, with their environments) as a banner on Updates and
   Overview until the next check, worked out on each render from the current data
@@ -602,9 +606,10 @@ Threads and data flow:
   `model::refused(Op::Action, ...)` is `None` (`model::approve_refused`); its reason shows
   otherwise. Entering Actions or Policies reads everything again, except while a deletion runs
   (`model::reload_on_entry`). `model::load` and `model::planned` take where steward runs
-  (`Here`) from the view. Review opens one
-  row's disclosure, and only a row prepared for approval has Approve and run under it, which
-  carries the action's id. Pressing it starts a `steward-action` thread with its own
+  (`Here`) from the view. A row opens its
+  disclosure in a dialog: the command first, then every other line of `model::disclosure`, and
+  only an action prepared for approval has Approve and run at its foot, which carries the
+  action's id. Pressing it closes the dialog, shows Actions and starts a `steward-action` thread with its own
   multi-thread tokio runtime and store, which calls `apply::approved` with "approved in the
   window" and `model::planned` as the plan after the yes; the `Echo` sends each cleaned line
   through a `tokio::sync::mpsc::unbounded_channel` to a task on the UI side, which keeps the last
@@ -624,28 +629,48 @@ Threads and data flow:
   ("Start <distro> to scan it?"). Declined distros are left out of the scan;
   `allow_start` is set only when the user answered yes.
 
-Views: Overview, Environments, Inventory (a virtualized `uniform_list`, so
-only the visible rows are built), Changes, Updates (the labelled update groups and
-an evidence panel drawn from `updates::explanation`), Actions (the plan grouped as `steward
-plan` lists it, each row with its policy decision, the authorization that covers it and Review,
+Views: Overview (what asks for something, the environments, the recent changes and, folded, the
+brief's questions with their answers), Inventory (a virtualized `uniform_list`, so
+only the visible rows are built), Changes, Health, Updates (the labelled update groups, the open
+one with its evidence from `updates::explanation`), Actions (the plan grouped as `steward
+plan` lists it, each row with its policy decision and the authorization that covers it,
 the running or last action, the doubtful actions and the action history as runs with a state
 filter), Policies (read-only: the file, its error, the rules in precedence order with the actions
 each decides, the precedence and the default level; then `authorizations.json`, its error, and
 each authorization with its state, its text and the plan's actions in its scope, covered or why
-not, `model::authorization_lines`), Health and Settings, plus an empty state when there is no
-database. The Overview's "Actions awaiting approval?" counts what is prepared for approval per
-environment (`model::awaiting`), says how many of those an authorization covers, and names open
-and interrupted actions (`model::action_notes`). The environment selector in the
-sidebar ("All environments", the host, then the WSL distributions) filters
-every page. Searching switches to Inventory. Light and dark palettes come
-from the approved mockup; "System" follows `window.appearance()` and
-changes with it.
+not, `model::authorization_lines`) and Settings with its eight sections, plus an empty state when
+there is no database. The Overview lists what is prepared for approval; "Actions awaiting
+approval?" counts it per environment (`model::awaiting`), says how many of those an authorization
+covers, and names open and interrupted actions (`model::action_notes`). The environment selector
+in the header ("All environments", the host, then the WSL distributions) filters
+every page. Searching switches to Inventory.
+
+Findings, components, environments, the online check's list and an action's disclosure open as
+dialogs over the page. `Root::dialog_open` says whether one is open: from `Root::dialog`, from
+`Root::review` (an action's id) and from the check's state, so the guards on what may run read the
+same state as before. The keyboard focus moves into a dialog or an open select, stays there and
+returns to where it was (`follow_dialog`, `focus_step`); each control keeps one focus handle for
+its element id.
+
+Looks: `theme::Palette` is the one place colors, radii and row padding come from. It is worked out
+from a theme's nine colors (`theme::protect`, then `Palette::of`), as a GPUI global set when the
+settings or the system's mode change. `protect` moves a text color towards white or black until it
+has 4.5 to 1 on every surface text is drawn on (7 to 1 with more contrast), and puts back a
+background that is too close to the text. Sizes are in rems, and the text size of the settings is
+the rem, so everything grows together; the layout steps (narrower sidebar, then the menu in its
+place) follow the window's width in rems. GPUI has no letter spacing, so `ui::Spaced` draws
+headings glyph by glyph. The lookout (`art/lookout.svg`) is drawn as an image in the theme's
+colors, because GPUI darkens faint alpha in one-color drawings.
 
 Accessibility: each control is focusable, in Tab order, with an AccessKit
 role and a unique accessible name ("Section Inventory", "Environment
-wsl:Ubuntu-26.04", "Theme Dark", "Mark tools.multiple_installations as
-expected (host)", "Review action <id>", "Approve and run action <id>", "History state Open"). Sections are tabs, environment and option choices are
-radio buttons, toggles are switches, and the text fields expose their value.
+wsl:Ubuntu-26.04", "Theme Dark", "Use theme Nord", "Mark tools.multiple_installations as
+expected (host)", "Review action <id>", "Approve and run action <id>", "History state Open").
+Sections are tabs, short choices are radio buttons, longer ones are combo boxes with a list,
+toggles are switches, what opens in place can be expanded and collapsed, and the text fields
+expose their value. The inventory is one stop of the Tab key with the arrow keys inside it.
+GPUI 0.3.0 has no way to mark a dialog as modal or a control as disabled: an unavailable control
+says why in its description.
 `crates/steward-gui/tests/ui-automation.ps1` drives them on Windows
 (`docs/TESTING.md`).
 

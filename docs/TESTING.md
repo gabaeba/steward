@@ -57,15 +57,17 @@ cargo test --workspace --locked
 | The real client refuses plain HTTP before connecting, and reads a 304 that says gzip without a body (a server on loopback) | `steward-online/src/http.rs` | unit |
 | The whole check: every request of a run compared with the dry run's list, a check stopped during a request or during Chocolatey's wait for its turn (nothing sent after it, the answer on its way kept, only sent requests counted, no failed attempt stored for what the stop kept from being asked, while a request that failed with its retries before the stop keeps its failed attempt, the rest asked by the next check), private and excluded names never sent, newer versions and fixed advisories, apt candidates with an unknown source version, a distribution release OSV does not cover, scans from before origins were known, excluded names however they are spelled, part of the answers stored or expiring during the check, fresh answers not asked again, expired ones revalidated with `If-None-Match` and kept on 304, `--refresh`, no network (also with expired answers stored), advisory pages combined or the list refused, disabled sources (steward's own feed among them), steward's feed listed with both of its hosts, asked once per check and reported (newer, no feed yet: HTTP 404, failed) with nothing stored about it, a package the registry does not have; seven checks in a row over two days with every source, each compared with its list; runtimes within their release line, support dates also after time passed; a runtime installed later not hidden by a 304; repositories asked for only when the list names them, also when the registry names another one meanwhile; 35 repositories all asked within two checks; notes from another time refused; answers still fresh kept when asking again for another product fails; beta and nightly toolchains | `steward-app/tests/check.rs` | recorded answers, temp SQLite |
 | Appearance settings: a value of the wrong type or range falls back and is named, unreadable custom themes are written back unchanged, a second theme of one name is refused; a theme file read back, and one with another version, no name, a long name, a missing or wrong color, no JSON or more than 64 KiB refused with why; hex colors; free names and what showed a deleted theme | `steward-app/src/appearance.rs` | unit |
-| Desktop window logic: overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding, and judging its updates from a stored answer with the settings passed in; the environments a check covers (one, or all with a usable scan, never scanned and pre-v5 scans named); the attention summary counted by update groups (a security update, a migration, an ended line with or without a label), its environments, singular and nothing; the notification decision; links that may open (`https://github.com/` only, hostile addresses refused); the Exclude names and waiting-period fields (valid values saved, invalid ones refused with the settings rules); overview answers from updates (security updates urgent, safe ones with the low-confidence count, ones to avoid, never checked, and a selection not checked although another environment was); update groups in label order with low confidence marked; a Chocolatey package and a runtime of one name and version told apart; ended release lines listed once per group with names that differ from their update rows; the attention banner worked out again from the current data; the Updates card (the running version and kind, a newer release with its date and notes, Install steward X only when the copy can install it, with what it does per kind, otherwise the `.deb` notice or why not, and nothing to offer when up to date, without information or older), and a check's status line naming a newer steward; what may start while something else runs (`refused` for each of Scan, Check, Delete, Install, an action and closing, with every busy flag alone: the update's texts kept, an action refused while a scan, a check, a deletion, an update or another action runs or is open, and everything else and closing refused while an action runs), closing refused with the time the timeout ends a started command, Cancel before and after the start, Approve and run offered only for what `prepare` accepted and when nothing else runs, the output box keeping the last 200 lines; the plan made from the settings and policy files beside the settings file in a temp database (Level 1 without a file, an action and a reinstall prepared at Level 2, answers two days old refusing it, an invalid policy or settings file refusing the plan while the labels still show), the action rows grouped as `steward plan` lists them with their command, why and policy decision, filtered by environment, the counts of what is not listed, the result panel (verified, failed, cancelled, nothing run, the scan or why there was none, the reinstall offered or not), the history as runs (an id that recurs, newest first, each state filter including Open, by environment), the Overview's count of what awaits approval per environment, open actions named only while the window runs none, interrupted ones until a scan after them, and each rule with the actions it decides; the authorization a row names, the plan marking what `authorizations.json` covers and an invalid one refusing the plan, how many prepared actions in the selection an authorization covers, and each authorization's actions covered or why not | `steward-gui/src/model.rs` | unit, temp SQLite |
+| Themes: every text color on every surface of every built-in theme at 4.5 to 1, and at 7 to 1 with more contrast, also for themes of one color; a missing theme or one of the other mode falling back; editing a built-in theme changing only its copy; renames, duplicates and imports; colors to hue, saturation and value and back | `steward-gui/src/theme.rs` | unit |
+| Desktop window logic: the summary under the Overview's heading claiming nothing is wrong only when every environment was scanned and every check ran, and naming an old scan; environment rows (the system disk, what WSL reports as used, a disk that was not measured, never scanned); findings in words; which environments a scan covers next; the disclosures of an action and of a check taken apart without losing a word; overview answers for a healthy machine, findings with a warning and a failed capability, and nothing scanned; the attention list (warnings first, environment named); selection from `open_on` and its fallback; inventory filter by kind, case-insensitive search on name, key and location, sort on every column both ways, kind counts, 5,000 rows filtered and sorted; candidate and "(inferred)" text; change groups with directions, not-compared sources, one scan and never scanned; distro toggles to `wsl.scan`/`wsl.distros` (including "all running" and Docker Desktop); stopped distros asked about only with `ask`, declined ones dropped, `allow_start` only on yes; labels, relative times, environment cards; loading a real temp database and marking and unmarking a finding, and judging its updates from a stored answer with the settings passed in; the environments a check covers (one, or all with a usable scan, never scanned and pre-v5 scans named); the attention summary counted by update groups (a security update, a migration, an ended line with or without a label), its environments, singular and nothing; the notification decision; links that may open (`https://github.com/` only, hostile addresses refused); the Exclude names and waiting-period fields (valid values saved, invalid ones refused with the settings rules); overview answers from updates (security updates urgent, safe ones with the low-confidence count, ones to avoid, never checked, and a selection not checked although another environment was); update groups in label order with low confidence marked; a Chocolatey package and a runtime of one name and version told apart; ended release lines listed once per group with names that differ from their update rows; the attention banner worked out again from the current data; the Updates card (the running version and kind, a newer release with its date and notes, Install steward X only when the copy can install it, with what it does per kind, otherwise the `.deb` notice or why not, and nothing to offer when up to date, without information or older), and a check's status line naming a newer steward; what may start while something else runs (`refused` for each of Scan, Check, Delete, Install, an action and closing, with every busy flag alone: the update's texts kept, an action refused while a scan, a check, a deletion, an update or another action runs or is open, and everything else and closing refused while an action runs), closing refused with the time the timeout ends a started command, Cancel before and after the start, Approve and run offered only for what `prepare` accepted and when nothing else runs, the output box keeping the last 200 lines; the plan made from the settings and policy files beside the settings file in a temp database (Level 1 without a file, an action and a reinstall prepared at Level 2, answers two days old refusing it, an invalid policy or settings file refusing the plan while the labels still show), the action rows grouped as `steward plan` lists them with their command, why and policy decision, filtered by environment, the counts of what is not listed, the result panel (verified, failed, cancelled, nothing run, the scan or why there was none, the reinstall offered or not), the history as runs (an id that recurs, newest first, each state filter including Open, by environment), the Overview's count of what awaits approval per environment, open actions named only while the window runs none, interrupted ones until a scan after them, and each rule with the actions it decides; the authorization a row names, the plan marking what `authorizations.json` covers and an invalid one refusing the plan, how many prepared actions in the selection an authorization covers, and each authorization's actions covered or why not | `steward-gui/src/model.rs` | unit, temp SQLite |
 | Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `check` without a terminal refused unless `--yes`, `update --help` naming both hosts, `update` and `update --json` failing before any connection without certificates, `updates` and `explain` before any check (no failed attempts in `--json`), `data export` to stdout and to a file (schema 9, no failed attempts, no actions), `history` empty as text and JSON (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`); `plan --json` on the real scan (nothing prepared without a policy file, an action's own view, an unknown id refused), an invalid `policies.json` stopping `plan` and naming the file while `updates` still works; `policy path` and `policy show` with no file, two rules in precedence order and an invalid file, and `plan` without a database; all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
 | Release tool: versions (plain x.y.z, only up; patch, minor, major, explicit), a bump on copies of the real `Cargo.toml` and `Cargo.lock` (one line per workspace crate, nothing else), a failed bump writes nothing (not greater, empty Unreleased, existing section, lock disagreeing), the changelog rename (also CRLF) and notes (the version's section as plain text: summary, bare group titles, wrapped items on one line, also CRLF; missing and empty sections, a stray line); every rule of the release plan (branches other than `main`, versions that are not plain x.y.z, drafts and what to do about one, a release that exists, a tag without a release at this commit or another, a lightweight tag, a version newer than every release that is not a draft); the notes a planned release carries, and the plan failing without them; the changelog date against `steward-core`'s UTC day (leap days, year ends, before 1970) and the feed's time to the second, read back by `steward-core`; GitHub's and git's answers (annotated and lightweight tags); every asset name (four CLI archives, six installers, none for Linux arm64), the 21 files of a release (each asset, its `.minisig`, `latest.json`) and `check-assets` with an asset, a signature or the feed missing or one file extra (`SHA256SUMS`, a signature of the feed, a `.sig` among them), and the packages alone refused; the files each installer must hold (the CLI first, the window, the `.deb`'s desktop entry and icon, the app's signature, the `install-kind` marker last) matched by whole path components for every format (`notsteward.app/...` is not `steward.app/...`); each installer's marker word (`nsis`, `msi`, `deb`, `appimage`, `app` for both macOS formats), found from its CLI and from its window by the updater's own `install_kind`, and not taken when it sits under another folder than the CLI's; a marker holds exactly its word and a newline; minisign's arguments for every asset (trusted comment `file:<asset>`, the signature beside it); `latest.json` read back with the updater's parser (version, time, notes with quotes and a backslash, all ten signatures, far below the 64 KiB cap with 8 KiB of notes); the `xtask` binary: `sign` refused without the password or with an empty one, with an asset missing (named, nothing signed), without the key and without minisign on `PATH`; on unix, through a stand-in `minisign` script, one run per asset with exactly those arguments and the password and a newline on its standard input, and a refusal stopping at the first asset; and `feed` writing the version, the time, the version's notes and each `.minisig` as it is, and nothing when one is missing; cargo-packager's configuration (one format per run with its marker as the `install-kind` resource, the window as main binary beside the CLI, the window's identifier, ad-hoc signing, the `.deb`'s dependencies with the Vulkan loader and its Recommends line, the icons, paths written as JSON, and the install folder appended to the current user's PATH and removed on uninstall by the NSIS code and the WiX fragment); the downloads a release build refuses, read from recorded `cargo packager -v` lines (cargo-packager's own and appimagetool's runtime); the macOS `Info.plist` (identifier and name from `steward-app`); the staged layout of each target with its `archive` markers, which every program in the archive finds; the Windows `.ico` (header, entries smallest first, 256 written as 0, PNG data as is, other sizes refused) and the macOS `.icns` (Apple's type per size, a 32-pixel image also as 16 at double density, lengths). No test runs `tar`, `codesign`, `minisign`, `gh` or `git` | `xtask/tests/release.rs` | unit, temp files, the `xtask` binary |
 | Release files (opt-in, the release workflow's verify job): `latest.json` parsed by the updater, its version the workspace's, its signatures exactly the folder's files and each equal to that file's `.minisig`, every file verified with the key built into steward, and every file the updater would choose for an install kind and target present | `steward-app/tests/release_assets.rs` | the files in `STEWARD_RELEASE_DIR` |
 
-On Windows: 360 tests pass and 4 are ignored (opt-in), measured 2026-12-19
-in Phase 3's fourth pass. On Linux and macOS the PATH-walk test is Windows-only, the
+On Windows: 372 tests pass and 4 are ignored (opt-in), measured 2026-12-22
+with the redesigned window. On Linux and macOS the PATH-walk test is Windows-only, the
 locate-script test and the stand-in `minisign` test are unix-only and the real-WSL
-file is empty: 362 pass and 2 are ignored (Ubuntu-26.04 on WSL2, same day).
+file is empty: 362 passed and 2 were ignored in Phase 3's fourth pass (Ubuntu-26.04 on WSL2,
+2026-12-19), before 12 tests were added.
 
 ## Linux gates from Windows
 
@@ -156,21 +158,23 @@ computers. The measurements behind them are in `PROGRESS.md`.
   running before looking for a cause.
 - A check's time is mostly waiting: Chocolatey's pace alone is 156 s for 27 packages. No test
   may use the network, so nothing checks those two budgets by itself.
-- `budgets.ps1` opens the window six times, so run it only when nobody uses the computer. It
-  passed three times on 2026-12-17.
+- `budgets.ps1` opens the window six times. Run it through `own-desktop.ps1` (below) while
+  somebody works, or directly when nobody uses the computer.
 
 ## Desktop window (manual, Windows)
 
 `crates/steward-gui/tests/ui-automation.ps1` drives the release window
 through Windows UI Automation, as the GPUI spike's check did. `cargo test`
-does not run it. It needs Windows PowerShell 5.1 and the release binaries:
+does not run it. It needs Windows PowerShell 5.1 and the release binaries.
+`own-desktop.ps1` runs it on a Windows desktop of its own that is never shown, so the window,
+its native dialogs and the focus they take stay away from whoever uses the computer:
 
 ```powershell
 cargo build --release -p steward-cli -p steward-gui
-powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1
-powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -NoScan   # empty state
-powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -Database C:\path\to\copy-of-checked.db
-powershell -ExecutionPolicy Bypass -File crates\steward-gui\tests\ui-automation.ps1 -Database C:\path\to\copy.db -Policies C:\path\to\copy-of-policies.json
+cd crates\steward-gui\tests
+powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs
+powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs -NoScan   # empty state
+powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs -Database C:\path\to\copy.db -Policies C:\path\to\copy-of-policies.json
 ```
 
 It creates a temporary database and settings file (with system notifications
@@ -180,61 +184,55 @@ copies that file instead (use a copy of a database a real check filled, which
 has sources and release-notes links), starts `steward-gui --display 1
 --no-activate` on them, and then:
 
-- lists every control with an Invoke, Toggle, SelectionItem or Value
+- lists every control with an Invoke, Toggle, SelectionItem, ExpandCollapse or Value
   pattern, with its name and control type, on each page it visits, and
   fails on a control without a name or two controls with the same name;
 - selects each section and checks the page heading and the selected state,
-  then each environment;
-- marks the first finding on Health as expected and unmarks it;
-- on Updates, selects every update group and checks that the evidence
-  panel's heading names it, and lists the release-notes links without opening
-  them;
-- presses Check online, waits for the list with Send this list and Cancel (or
-  "Close the list" when nothing would be sent), presses it, and checks that
-  the database file is unchanged (hash before and after) and that the window
-  has no TCP connection. It never presses Send this list: a real check is a
-  separate manual run;
-- checks that "Online checks" in the top bar opens Updates;
-- on Actions, opens every action's disclosure with "Review action <id>" and closes it with
-  "Close action <id>", lists every "Approve and run action <id>" it finds under an open
-  disclosure without pressing it, selects every "History state" filter and checks it is
-  selected, and checks that the database is unchanged. The helper that presses controls
-  refuses any name starting with "Approve and run", so no action runs. With `-Policies <file>`
-  that file is copied beside the temporary settings file as `policies.json`, so actions
-  prepared for approval and their Approve and run controls appear; the file itself is never
-  opened. Actions and Policies are among the sections checked for their heading;
-- selects each theme in Settings and checks the settings file;
-- types `git` into "Search everything" through the Value pattern and checks
+  then each environment of the selector, and opens each environment's details;
+- opens the first finding on Health, marks it as expected and takes that back with Undo;
+- on Updates, expands every update group and checks that its evidence names it, and lists the
+  release-notes links without opening them;
+- opens the list of what an online check sends from Updates (Check online) and from Overview
+  (Preview online check), waits for Send this list and Cancel (or "Close the list" when nothing
+  would be sent), presses it, and checks that the database file is unchanged (hash before and
+  after) and that the window has no TCP connection. It never presses Send this list: a real check
+  is a separate manual run;
+- on Actions, opens every action's disclosure with "Review action <id>" and closes it, lists
+  every "Approve and run action <id>" it finds under an open disclosure without pressing it,
+  selects every "History state" filter and checks it is selected, and checks that the database
+  is unchanged. The helper that presses controls refuses any name starting with "Approve and
+  run", so no action runs. With `-Policies <file>` that file is copied beside the temporary
+  settings file as `policies.json`, so actions prepared for approval and their Approve and run
+  controls appear; the file itself is never opened;
+- on Settings > Appearance, selects each mode, picks a theme, changes a color (a copy must
+  appear and the built-in theme stay), deletes the copy, and checks the settings file each time;
+- types `git` into "Search inventory" through the Value pattern and checks
   that Inventory opens;
-- invokes every remaining control: each Overview answer, each Kind filter,
-  each column sort in both directions, each Open on and Stopped WSL distros
-  choice (checked in the settings file), each toggle on and off, History to
-  keep (10, checked in the settings file, then back), every online source off
-  and on and the System notifications switch on and off (each checked in the
-  settings file), Exclude names and both waiting periods with a valid value
-  (saved) and an invalid one (the file keeps the valid one), Export data
-  without a database (it must say there is nothing to export), and Scan now
-  (waits until the button is enabled again). Open folder is listed but not
+- opens every section of the settings, turns each switch both ways, picks every choice of each
+  select (checked in the settings file), sets the scans per environment, the excluded packages
+  and both waiting periods to a valid value (saved) and an invalid one (the file keeps the valid
+  one), and turns every online source off and on;
+- invokes the Overview's answers, each Kind filter and each sort order in both directions, Export
+  data without a database (it must say there is nothing to export), and Scan now
+  (waits until it is done). Open folder is listed but not
   invoked: it opens the system file manager on the screen in use. Check for
   updates is listed but not invoked: it goes online for steward's feed. An
   Install steward control shows only after a check for updates, so the script
   fails when it finds one, and never invokes it. Export data
-  with a database and Delete all steward data open native dialogs, which
-  Windows brings to the front, so they are pressed only with `-Dialogs` (each
-  must open a dialog, which the script closes, and the database must survive);
+  with a database and Delete all steward data open native dialogs, pressed only with `-Dialogs`
+  (each must open a dialog, which the script closes, and the database must survive);
 - closes the window and checks the exit code is 0.
 
 It exits with 1 on any failure. `-Display` picks another display (default
-1, the second display on the development PC). The window opens without taking
-focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
+1, the second display on the development PC). Run without `own-desktop.ps1`, the window opens
+without taking focus, but on Windows 11 every action through UI Automation (Invoke, Toggle,
 Select) brings it to the front; reading the tree does not (measured 2026-12-18
 with `focus-probe.ps1` outside the repository; GPUI has no activation call on
 that path). The cause is UI Automation's own `AutoSetFocus`: on by default, it sets the focus
 before most actions. UI Automation's COM client can turn it off, but only while its process
 has not used .NET's client, which this script uses throughout (measured 2026-12-17). So after
 every action the script checks the foreground window and stops at once, closing
-steward, when it belongs to steward, unless `-AllowFocus` is given. Run it with
-`-AllowFocus -Dialogs` only when nobody else is using the computer.
+steward, when it belongs to steward, unless `-AllowFocus` is given.
 
 ## Updater install steps (manual)
 

@@ -10,8 +10,18 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ### Added
 
+- Themes in the window: twelve built-in ones, a preferred one for light and for dark mode, and
+  your own copies, which you can color, name, duplicate, delete, export and import. Settings >
+  Appearance also sets the interface font, text size, row height, corners, more contrast and
+  reduced motion.
+- The window's Overview previews an online check in one click, opens each finding directly, and
+  marking a finding as expected can be undone.
+- Settings > Scanning and environments can include every running WSL distro, as
+  `--all-running-wsl` does.
 - The settings file has an `appearance` part. A value in it that cannot be used falls back to its
   default instead of making the file invalid.
+- In the window, text fields have a caret and a selection, the arrow keys move through the
+  inventory and scroll the pages, and long pages show where they are scrolled to.
 - Standing authorizations: `steward authorization add` creates one for an environment, npm,
   pipx or uv, optionally one package, the labels Safe to update and Security update
   recommended, and at most a minor-version jump, for up to 90 days, after showing what it
@@ -26,6 +36,14 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ### Changed
 
+- The window has a new design. The Overview starts with what needs attention, then the
+  environments and the versions that changed; the environment selector moved to the top; Settings
+  has eight sections; findings, inventory items, environments and actions open as dialogs. In a
+  narrow window the pages move into a menu.
+- Dark mode uses the Catppuccin Mocha theme and light mode the new Lookout theme until you choose
+  others.
+- The Environments page is gone: an environment's row on the Overview opens everything it showed.
+  Sections of later phases are no longer listed.
 - A policy rule with `"level": 3` is still refused, now pointing to `steward authorization add`.
 - `steward data delete` says that `authorizations.json` stays, and the window's Delete all steward
   data names both `policies.json` and `authorizations.json` as staying.
