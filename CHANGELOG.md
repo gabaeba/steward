@@ -8,6 +8,19 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Added
+
+- `steward repo` registers repositories and lists the packages they use, from the lock files and
+  manifests of Cargo, npm and pnpm, with versions, requirements and where each package came from.
+  It is offline, runs nothing from a repository and writes nothing into it. You say for each one
+  whether it is personal or professional, and a professional one is not read unless you allow it.
+- `steward data export` includes the last reading of each registered repository that may still be read.
+
+### Changed
+
+- The database moves to schema 10; an older steward refuses the upgraded file.
+- `steward data delete` keeps `repositories.json` and says so.
+
 ## [0.2.0] - 2026-12-22
 
 The window has a new design with themes, and steward can run updates you authorized in advance.

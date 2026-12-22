@@ -28,6 +28,7 @@ data and settings.
 | `history` | Shows every approval, start and result | No |
 | `policy`, `authorization` | Show what may be prepared, and approve routine updates in advance | No |
 | `update` | Updates steward itself | Yes |
+| `repo` | Registers repositories and shows which packages they use | No |
 | `config`, `data` | Locate the settings and the data; export or delete the data | No |
 
 These options work with most commands:
@@ -265,6 +266,76 @@ path` prints where it is.
 }
 ```
 
+## Registered repositories
+
+steward can list the packages your projects use, from the lock files and manifests of Cargo, npm and
+pnpm. It reads only the repositories you register, offline, and runs and writes nothing in them.
+`steward scan` and `steward check` leave them out.
+
+```bash
+steward repo add D:\code\my-app --personal
+steward repo add ~/code/client --professional           # listed, but not read
+steward repo add /home/user/api --personal --env wsl:Ubuntu-26.04
+steward repo list
+steward repo scan                   # reads all of them, or the ones you name
+steward repo show my-app            # the packages its projects ask for themselves
+steward repo show my-app --all --search react
+steward repo remove my-app          # forgets it; the folder is not touched
+```
+
+You always say whether a repository is `--personal` or `--professional`. A professional one is not
+read, and steward does not even check that its folder exists, unless you pass `--read-offline` or
+allow it later in the file. The folder must have `.git` at its top. `--name` gives a repository
+another name than its folder's.
+
+A professional folder inside a personal repository is left out when that one is read. Its packages can
+be in a lock file of the personal one, so steward then keeps only the packages the other members ask
+for themselves.
+
+In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `package.json`,
+`package-lock.json` and `pnpm-lock.yaml`. It skips hidden folders, `node_modules`, `target`, `vendor`,
+`dist`, folders of test data, links and other repositories inside. It reads `Cargo.lock` versions 1
+to 4, `package-lock.json` versions 2 and 3 and `pnpm-lock.yaml` version 9. What it left out is listed
+with the reason. A project without a lock file shows what its manifest declares, without versions.
+
+`scan` keeps the last reading of each repository in the database. It ends with an error when a
+repository could not be read, after reading the others. From Windows it reads a repository in a WSL
+distro only while the distro is running.
+
+A package's origin is shown when it is not the public registry: another registry, git, a download
+address, a local folder, or "registry not known", which is what most pnpm packages and every package of
+a project without a lock file get.
+
+The registrations are in `repositories.json` beside the settings file, which you can also edit.
+`steward repo path` prints where it is. An unknown field, a missing `kind` or an invalid value stops
+the `repo` commands with an error that names the entry.
+
+```json
+{
+  "repositories": [
+    { "name": "my-app", "environment": "host", "path": "D:\\code\\my-app", "kind": "personal" },
+    {
+      "name": "client",
+      "environment": "wsl:Ubuntu-26.04",
+      "path": "/home/user/client",
+      "kind": "professional",
+      "read_offline": true
+    }
+  ]
+}
+```
+
+| Field | Values |
+|---|---|
+| `name` | 1 to 64 letters, digits, `.`, `_` and `-`, different for each repository |
+| `environment` | `host` or `wsl:<distro>` |
+| `path` | The folder's real, absolute path in that environment |
+| `kind` | `personal` or `professional` |
+| `read_offline` | `true` lets steward read a professional repository. Not allowed on a personal one |
+
+When you remove an entry, change its path or take `read_offline` away, its last reading is deleted by
+the next `repo` command.
+
 ## Update steward
 
 ```bash
@@ -364,11 +435,12 @@ steward data delete --yes
 ```
 
 The export is one JSON document with every environment, its kept scans, the stored
-answers, the update history, and the computer's name and hardware. It does not
+answers, the update history, the last reading of each registered repository that may still be read, and
+the computer's name and hardware. An invalid `repositories.json` stops it. It does not
 overwrite a file unless you pass `--force`.
 
-`data delete` deletes the database with the update history. It keeps the settings,
-`policies.json` and `authorizations.json`. **Delete all steward data** in the window
+`data delete` deletes the database with the update history and the readings of repositories. It keeps
+the settings, `policies.json`, `authorizations.json` and `repositories.json`. **Delete all steward data** in the window
 also deletes the settings.
 
 The same folder holds an empty `actions.lock`, which keeps two updates from running

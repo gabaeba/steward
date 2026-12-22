@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 9);
+    assert_eq!(export["schema_version"], 10);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -660,7 +660,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 9);
+    assert_eq!(export["schema_version"], 10);
     assert_eq!(export["actions"], before);
 }
 
@@ -851,4 +851,210 @@ fn an_authorization_is_shown_everywhere_and_maintain_runs_nothing_without_a_yes(
         "{stdout}"
     );
     assert!(file.exists());
+}
+
+/// Every file below `dir` with its content and the time it was changed.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        let path = e.unwrap().path();
+        if path.is_dir() {
+            out.extend(tree(&path));
+        } else {
+            let changed = std::fs::metadata(&path).unwrap().modified().unwrap();
+            out.push((path.clone(), std::fs::read(&path).unwrap(), changed));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `steward repo` from registering to removing, on made-up repositories in a temporary folder.
+#[test]
+fn repositories_are_registered_read_shown_and_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let file = dir.path().join("repositories.json");
+    let make = |name: &str| {
+        let repo = dir.path().join(name);
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::write(repo.join(".git").join("config"), "marker-hunter2").unwrap();
+        std::fs::write(repo.join(".env"), "TOKEN=marker-hunter2").unwrap();
+        std::fs::write(repo.join("package.json"), "{ not json").unwrap();
+        std::fs::write(
+            repo.join("Cargo.toml"),
+            "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("Cargo.lock"),
+            r#"version = 4
+[[package]]
+name = "demo"
+version = "0.1.0"
+dependencies = ["serde"]
+[[package]]
+name = "serde"
+version = "1.0.230"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = ["serde_core"]
+[[package]]
+name = "serde_core"
+version = "1.0.230"
+source = "registry+https://build:marker-hunter2@crates.acme.example/index"
+"#,
+        )
+        .unwrap();
+        repo
+    };
+    let (mine, work) = (make("mine"), make("work"));
+    let (mine_path, work_path) = (mine.to_str().unwrap(), work.to_str().unwrap());
+    let before = (tree(&mine), tree(&work));
+
+    let path = json(&db, &["repo", "path", "--json"]);
+    assert_eq!(path["repositories"], file.to_str().unwrap());
+    assert_eq!(path["exists"], false);
+    let (ok, text, _) = steward(&db, &["repo", "list"]);
+    assert!(ok && text.contains("No repository is registered"), "{text}");
+    let (ok, help, _) = steward(&db, &["repo", "--help"]);
+    assert!(
+        ok && help.contains("Offline")
+            && help.contains("runs nothing from a repository")
+            && help.contains("writes nothing into it"),
+        "{help}"
+    );
+
+    // The kind is the user's to say, and never both.
+    for (kinds, says) in [
+        (&[][..], "<--personal|--professional>"),
+        (&["--personal", "--professional"], "cannot be used with"),
+        (&["--personal", "--read-offline"], "only for a professional"),
+    ] {
+        let (ok, _, stderr) = steward(&db, &[&["repo", "add", mine_path], kinds].concat());
+        assert!(!ok && stderr.contains(says), "{kinds:?}: {stderr}");
+    }
+    assert!(!file.exists());
+
+    let (ok, text, stderr) = steward(&db, &["repo", "add", mine_path, "--personal"]);
+    assert!(
+        ok && text.contains("run `steward repo scan mine`"),
+        "{text}{stderr}"
+    );
+    let (ok, text, stderr) = steward(&db, &["repo", "add", work_path, "--professional"]);
+    assert!(
+        ok && text.contains("steward will not read it") && text.contains("\"read_offline\": true"),
+        "{text}{stderr}"
+    );
+    assert!(!db.exists(), "registering reads and stores nothing");
+    let (ok, text, _) = steward(&db, &["repo", "list"]);
+    assert!(
+        ok && text.contains("not read yet; run `steward repo scan mine`")
+            && text.contains("not read: professional"),
+        "{text}"
+    );
+    let (ok, _, stderr) = steward(&db, &["repo", "show", "mine"]);
+    assert!(
+        !ok && stderr.contains("run `steward repo scan mine`"),
+        "{stderr}"
+    );
+
+    // Reading all skips the professional one; asking for it by name is a failure.
+    let all = json(&db, &["repo", "scan", "--json"]);
+    assert_eq!(all["results"][0]["state"], "read");
+    assert_eq!(all["results"][1]["state"], "not_read");
+    assert!(all["results"][1]["reading"].is_null());
+    let (ok, text, stderr) = steward(&db, &["repo", "scan", "work"]);
+    assert!(
+        !ok && text.contains("work: not read: professional")
+            && stderr.contains("1 repository was not read"),
+        "{text}{stderr}"
+    );
+    assert!(!steward(&db, &["repo", "show", "work"]).0);
+
+    let (ok, text, _) = steward(&db, &["repo", "show", "mine"]);
+    assert!(
+        ok && text.contains("  .: cargo, Cargo.lock (format 4)\n")
+            && text.contains("    2 packages, 1 direct; members: .\n")
+            && text.contains("      serde 1.0.230  normal 1\n")
+            && text.contains("    package.json: not valid JSON (line 1)\n")
+            && !text.contains("serde_core"),
+        "{text}"
+    );
+    let (ok, text, _) = steward(&db, &["repo", "show", "mine", "--all"]);
+    assert!(
+        ok && text.contains("      serde_core 1.0.230  indirect; another registry\n"),
+        "{text}"
+    );
+    let shown = json(
+        &db,
+        &[
+            "repo", "show", "MINE", "--all", "--search", "CORE", "--json",
+        ],
+    );
+    let project = &shown["reading"]["projects"][0];
+    assert_eq!(project["packages"].as_array().unwrap().len(), 1);
+    assert_eq!(project["packages"][0]["origin"], "registry");
+    assert_eq!(
+        (&project["package_count"], &project["direct_count"]),
+        (&2.into(), &1.into())
+    );
+
+    // Allowed in the file by hand, and refused again: its reading goes with the next command.
+    let registered = std::fs::read_to_string(&file).unwrap();
+    let allowed = registered.replace(
+        "\"professional\"",
+        "\"professional\", \"read_offline\": true",
+    );
+    std::fs::write(&file, allowed).unwrap();
+    assert_eq!(
+        json(&db, &["repo", "scan", "work", "--json"])["results"][0]["state"],
+        "read"
+    );
+    let stored = || json(&db, &["data", "export"])["repositories"].clone();
+    assert_eq!(stored().as_array().unwrap().len(), 2);
+    assert!(!stored().to_string().contains("hunter2"));
+    std::fs::write(&file, &registered).unwrap();
+    let left = stored();
+    assert_eq!(left.as_array().unwrap().len(), 1, "not exported any more");
+    assert!(left[0]["path"].as_str().unwrap().ends_with("mine"));
+    assert!(steward(&db, &["repo", "list"]).0);
+
+    // An invalid file stops the commands and names the entry.
+    std::fs::write(&file, registered.replacen("\"personal\"", "\"mine\"", 1)).unwrap();
+    for args in [
+        &["repo", "list"][..],
+        &["repo", "scan"],
+        &["repo", "show", "mine"],
+        &["repo", "remove", "mine"],
+        &["data", "export"],
+    ] {
+        let (ok, _, stderr) = steward(&db, args);
+        assert!(
+            !ok && stderr.contains(file.to_str().unwrap()) && stderr.contains("repository 1"),
+            "{args:?}: {stderr}"
+        );
+    }
+    std::fs::write(&file, &registered).unwrap();
+
+    let removed = json(&db, &["repo", "remove", "mine", "--json"]);
+    assert_eq!(removed["removed"]["name"], "mine");
+    assert_eq!(stored(), Value::Array(Vec::new()));
+    let left = json(&db, &["repo", "list", "--json"]);
+    assert_eq!(left["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(left["entries"][0]["readable"], false);
+
+    // Deleting the data keeps the file, and says so.
+    let stays = format!("{} stays", file.display());
+    let (ok, _, stderr) = steward(&db, &["data", "delete"]);
+    assert!(!ok && stderr.contains(&stays), "{stderr}");
+    let deleted = json(&db, &["data", "delete", "--yes", "--json"]);
+    assert_eq!(deleted["kept_repositories"], file.to_str().unwrap());
+    assert_eq!(deleted["kept"], Value::Null);
+    assert!(file.exists() && !db.exists());
+
+    assert_eq!(
+        (tree(&mine), tree(&work)),
+        before,
+        "the repositories are unchanged"
+    );
 }

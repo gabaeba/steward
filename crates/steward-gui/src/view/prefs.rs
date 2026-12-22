@@ -560,9 +560,9 @@ impl Root {
                         ),
                         self.setting(
                             "Export data",
-                            "Every environment, its kept scans, its expected findings and the \
-                             action history as JSON. It has local paths in it: read it before \
-                             sharing.",
+                            "Every environment, its kept scans, its expected findings, the \
+                             action history and the readings of repositories as JSON. It has \
+                             local paths in it: read it before sharing.",
                             self.button("export", "Export data", "Export…", Msg::Export, cx),
                             cx,
                         ),

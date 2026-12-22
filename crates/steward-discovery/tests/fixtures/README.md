@@ -59,3 +59,10 @@ generated in the documented format, because no such system was available.
 | `unix/dpkg-query-upgradable.txt` | recorded: `dpkg-query -W -f ...` (M1 format) for the 55 packages the simulation upgrades, same distro and time |
 | `windows/choco-list.txt` | recorded: `choco list --limit-output`, Chocolatey 2.4.3, Windows 11 (CRLF line ends) |
 | `windows/choco-source-list.txt` | recorded: `choco source list --limit-output`, same Chocolatey, only the community repository configured |
+| `repo/npm-v3.json` | recorded: `package-lock.json` of npm 11.17.0 (`npm install --package-lock-only`) in a throwaway folder: workspaces, an alias, a git, a tarball and a local folder dependency, one package in three versions |
+| `repo/npm-private.json` | synthesized: the same format with a private registry, a token in two addresses, no `resolved`, `inBundle`, an alias, addresses that name another package and a similar host, a folder outside, a bad name and a bad version |
+| `repo/pnpm-v9.yaml` | recorded: `pnpm-lock.yaml` of pnpm 12.30.1 (`pnpm install --lockfile-only`) for the same projects, with a catalog and peers |
+| `repo/pnpm-two-documents.yaml` | synthesized: the same format with pnpm's own document first, a private tarball with a token, a tarball on the public registry, a registry-qualified version, a runtime and an address as a version |
+| `repo/cargo-v4.lock.txt` | synthesized: `Cargo.lock` version 4 of a workspace: crates.io by both its sources, a private registry and a git source with a token, a source that only starts like crates.io, a path outside, one crate in two versions |
+| `repo/cargo-v3.lock.txt` | synthesized: version 3 with one crate at the same version from git and from crates.io |
+| `repo/cargo-v1.lock.txt` | synthesized: version 1 with `[root]`, `[[patch.unused]]` and `[metadata]` |

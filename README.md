@@ -35,6 +35,9 @@ can:
 - **Decide on updates.** Each one gets a label, such as *Safe to update* or
   *Security update recommended*, with the reasons and their sources.
 - **Install updates from npm, pipx and uv** after you approve the exact command.
+- **See which packages your projects use**, from the lock files of the
+  repositories you register, with `steward repo` on the
+  [command line](docs/COMMAND_LINE.md#registered-repositories).
 
 steward has a window and a command line for Windows, macOS and Linux. It keeps
 its data on your computer. There is no account and no telemetry, and it goes

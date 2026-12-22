@@ -11,7 +11,7 @@ use tokio::process::Command;
 
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Larger outputs are truncated; a child that keeps writing blocks and hits the timeout.
-const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
+pub const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;
 
 /// Environment set for every probe so version queries do not install, download or update
 /// anything as a side effect.

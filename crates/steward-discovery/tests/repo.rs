@@ -1,0 +1,1731 @@
+#![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
+
+//! Reading registered repositories: which files are opened, the parsers and the WSL path. Only
+//! temporary folders and fixtures.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use steward_core::repo::{Manager, Project, Reading};
+use steward_discovery::exec::{CommandOutput, Exec, ExecError};
+use steward_discovery::repo::{
+    CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, host_folder,
+    made_without, parse, read_file, read_host, read_wsl, select, wsl_folder,
+};
+
+fn fixture(name: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repo");
+    std::fs::read_to_string(dir.join(name)).unwrap()
+}
+
+fn parsed(files: &[(&str, &str)]) -> Reading {
+    let files: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+        .collect();
+    let (projects, left_out) = parse(&files);
+    Reading { projects, left_out }
+}
+
+/// `name version Origin member:kind:requirement ...` of each package.
+fn lines(p: &Project) -> Vec<String> {
+    p.packages
+        .iter()
+        .map(|p| {
+            let mut line = format!(
+                "{} {} {:?}",
+                p.name,
+                p.version.as_deref().unwrap_or("-"),
+                p.origin
+            );
+            for u in &p.used_by {
+                let wants = u.requirement.as_deref().unwrap_or("-");
+                line.push_str(&format!(" {}:{}:{wants}", u.member, u.kind.as_str()));
+            }
+            line
+        })
+        .collect()
+}
+
+fn left_out(r: &Reading) -> Vec<String> {
+    r.left_out
+        .iter()
+        .map(|l| format!("{}: {}", l.file, l.why))
+        .collect()
+}
+
+/// Nothing of the reading may hold an address, a token, a host or a hash.
+fn holds_no_address(r: &Reading) {
+    let json = serde_json::to_string(r).unwrap();
+    for bad in [
+        "hunter2",
+        "://",
+        "acme.example",
+        "sha512",
+        "github",
+        "git@",
+        ".tgz",
+        "1111",
+    ] {
+        assert!(!json.contains(bad), "{bad} in {json}");
+    }
+}
+
+const WORKSPACE: &str = r#"
+[workspace]
+members = ["crates/*"]
+[workspace.package]
+version = "0.1.0"
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+flags = { package = "bitflags", version = "2" }
+"#;
+
+const APP: &str = r#"
+[package]
+name = "demo-app"
+version.workspace = true
+[dependencies]
+serde.workspace = true
+flags = { workspace = true }
+old-flags = { package = "bitflags", version = "1.3" }
+acme-log = { version = "3", registry = "acme" }
+gitdep = { git = "https://x-access-token:hunter2@git.acme.example/gitdep.git", branch = "main" }
+outside = { path = "../../../outside" }
+demo-lib = { path = "../lib" }
+[target.'cfg(windows)'.dependencies]
+itoa = "1"
+[build-dependencies]
+serde = "1.0.100"
+[dev-dependencies]
+tempfile = "3"
+"#;
+
+const LIB: &str = r#"
+[package]
+name = "demo-lib"
+version = "0.1.0"
+[dependencies]
+serde = { workspace = true }
+"#;
+
+#[test]
+fn a_cargo_workspace_package_by_package() {
+    let r = parsed(&[
+        ("Cargo.lock", &fixture("cargo-v4.lock.txt")),
+        ("Cargo.toml", WORKSPACE),
+        ("crates/app/Cargo.toml", APP),
+        ("crates/lib/Cargo.toml", LIB),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let [p] = r.projects.as_slice() else {
+        panic!("one project: {:?}", r.projects)
+    };
+    assert_eq!((p.manager, p.dir.as_str()), (Manager::Cargo, "."));
+    let lock = p.lock.as_ref().unwrap();
+    assert_eq!(
+        (lock.file.as_str(), lock.version.as_str()),
+        ("Cargo.lock", "4")
+    );
+    assert_eq!(p.members, ["crates/app", "crates/lib"]);
+    assert_eq!(
+        lines(p),
+        [
+            "acme-log 3.1.0 Registry crates/app:normal:3",
+            "bitflags 1.3.2 Public crates/app:normal:1.3",
+            "bitflags 2.13.0 Public crates/app:normal:2",
+            "gitdep 0.5.0 Git crates/app:normal:-",
+            "itoa 1.0.18 Public crates/app:normal:1",
+            // Locked for a member whose manifest does not declare it.
+            "lookalike 1.0.0 Registry",
+            "outside 1.2.0 Path crates/app:normal:-",
+            "serde 1.0.230 Public crates/app:normal:1 crates/app:build:1.0.100 \
+             crates/lib:normal:1",
+            "serde_core 1.0.230 Public",
+            "tempfile 3.27.0 Public crates/app:dev:3",
+        ]
+    );
+    holds_no_address(&r);
+}
+
+#[test]
+fn older_cargo_locks_and_one_crate_from_two_sources() {
+    let r = parsed(&[
+        ("a/Cargo.lock", &fixture("cargo-v3.lock.txt")),
+        (
+            "a/Cargo.toml",
+            "[package]\nname = \"single\"\n[dependencies]\ntwin = \"1.0\"\n",
+        ),
+        ("b/Cargo.lock", &fixture("cargo-v1.lock.txt")),
+        (
+            "b/Cargo.toml",
+            "[package]\nname = \"old\"\nversion = \"0.1.0\"\n[dependencies]\nlibc = \"0.2\"\n",
+        ),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        [
+            "twin 1.0.0 Public a:normal:1.0",
+            "twin 1.0.0 Git a:normal:1.0"
+        ]
+    );
+    assert_eq!(r.projects[1].lock.as_ref().unwrap().version, "1 or 2");
+    assert_eq!(r.projects[1].members, ["b"]);
+    assert_eq!(
+        lines(&r.projects[1]),
+        ["cfg-if 1.0.4 Public", "libc 0.2.192 Public b:normal:0.2"]
+    );
+    holds_no_address(&r);
+}
+
+/// A library without a lock file: only what it declares, never a version and never public, since a
+/// patch steward does not see can replace any of it. The workspace's own manifest declares nothing by
+/// itself.
+#[test]
+fn cargo_manifests_without_a_lock_file() {
+    let lost = "[package]\nname = \"p\"\n[dependencies]\nlost.workspace = true\n";
+    let r = parsed(&[
+        ("Cargo.toml", WORKSPACE),
+        ("crates/app/Cargo.toml", APP),
+        ("other/Cargo.toml", lost),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    assert!(r.projects.iter().all(|p| p.lock.is_none()));
+    let dirs: Vec<&str> = r.projects.iter().map(|p| p.dir.as_str()).collect();
+    assert_eq!(dirs, ["crates/app", "other"]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        [
+            "acme-log - Registry crates/app:normal:3",
+            "bitflags - Unnamed crates/app:normal:1.3 crates/app:normal:2",
+            "demo-lib - Path crates/app:normal:-",
+            "gitdep - Git crates/app:normal:-",
+            "itoa - Unnamed crates/app:normal:1",
+            "outside - Path crates/app:normal:-",
+            "serde - Unnamed crates/app:normal:1 crates/app:build:1.0.100",
+            "tempfile - Unnamed crates/app:dev:3",
+        ]
+    );
+    assert_eq!(lines(&r.projects[1]), ["lost - Unnamed other:normal:-"]);
+    holds_no_address(&r);
+}
+
+#[test]
+fn the_recorded_npm_lock_package_by_package() {
+    for version in ["3", "2"] {
+        let text = fixture("npm-v3.json").replace(
+            "\"lockfileVersion\": 3",
+            &format!("\"lockfileVersion\": {version}"),
+        );
+        let r = parsed(&[
+            ("package-lock.json", &text),
+            (
+                "package.json",
+                r#"{"devDependencies": {"semver": "^7.6.0"}}"#,
+            ),
+        ]);
+        assert_eq!(left_out(&r), [""; 0]);
+        let [p] = r.projects.as_slice() else {
+            panic!("the lock covers package.json: {:?}", r.projects)
+        };
+        assert_eq!(p.lock.as_ref().unwrap().version, version);
+        assert_eq!(
+            p.members,
+            [".", "local-dir", "packages/app", "packages/util"]
+        );
+        assert_eq!(
+            lines(p),
+            [
+                "@sindresorhus/is 4.6.0 Public packages/app:normal:^4.0.0",
+                "fsevents 2.3.3 Public packages/app:optional:^2.3.3",
+                "is-number 6.0.0 Public",
+                "is-number 7.0.0 Git packages/app:normal:-",
+                "is-odd 3.0.1 Public packages/app:normal:-",
+                "ms 2.0.0 Public packages/app:normal:-",
+                "ms 2.1.2 Public packages/util:normal:2.1.2",
+                "ms 2.1.3 Public packages/app:normal:^2.1.3",
+                "semver 7.8.6 Public .:dev:^7.6.0",
+            ]
+        );
+        holds_no_address(&r);
+    }
+}
+
+/// Only an address on registry.npmjs.org that names the package is public.
+#[test]
+fn npm_packages_that_may_be_private_are_never_public() {
+    let r = parsed(&[("web/package-lock.json", &fixture("npm-private.json"))]);
+    assert_eq!(
+        left_out(&r),
+        [
+            "web/package-lock.json: entries left out for a name, a version or a folder steward does \
+          not accept: 2"
+        ]
+    );
+    assert_eq!(
+        lines(&r.projects[0]),
+        [
+            "@acme/ui 2.1.0 Registry web:normal:^2.0.0",
+            "@types/node 24.0.0 Public",
+            "bundler 1.0.0 Public web:normal:1.0.0",
+            "impostor 1.0.0 Url web:normal:1.0.0",
+            "inside 5.0.0 Unnamed",
+            "lookalike 1.0.0 Registry",
+            "real 1.4.0 Public web:normal:-",
+            "shared 0.4.0 Path web:normal:-",
+            "tarball 1.0.0 Url web:normal:-",
+            "unresolved 3.0.5 Unnamed web:normal:~3.0.0",
+        ]
+    );
+    holds_no_address(&r);
+}
+
+#[test]
+fn package_json_counts_only_without_a_lock_file_and_proves_nothing_public() {
+    let manifest = r#"{
+        "dependencies": {
+            "plain": "^1.0.0", "tagged": "latest", "alias": "npm:@scope/real@^2.0.0",
+            "short": "user/repo", "hub": "github:user/repo#semver:^1", "ssh": "git+ssh://git@x/y",
+            "here": "file:../here", "ws": "workspace:*", "tar": "https://x.example/t.tgz?k=hunter2",
+            "cat": "catalog:"
+        },
+        "devDependencies": {"plain": "1.x"},
+        "peerDependencies": {"peer": "*"}
+    }"#;
+    let r = parsed(&[
+        ("a/package.json", manifest),
+        ("b/package.json", r#"{"name": "nothing-declared"}"#),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let [p] = r.projects.as_slice() else {
+        panic!("one declares something: {:?}", r.projects)
+    };
+    assert!(p.lock.is_none());
+    assert_eq!(
+        lines(p),
+        [
+            "@scope/real - Unnamed a:normal:-",
+            "cat - Unnamed a:normal:-",
+            "here - Path a:normal:-",
+            "hub - Git a:normal:-",
+            "plain - Unnamed a:normal:^1.0.0 a:dev:1.x",
+            "short - Git a:normal:-",
+            "ssh - Git a:normal:-",
+            "tagged - Unnamed a:normal:latest",
+            "tar - Url a:normal:-",
+            "ws - Path a:normal:-",
+        ]
+    );
+    holds_no_address(&r);
+}
+
+/// pnpm does not say which registry a package came from, so none of these is public.
+#[test]
+fn the_recorded_pnpm_lock_package_by_package() {
+    let r = parsed(&[
+        ("pnpm-lock.yaml", &fixture("pnpm-v9.yaml")),
+        (
+            "packages/util/package.json",
+            r#"{"dependencies": {"ms": "2.1.2"}}"#,
+        ),
+        ("tools/package.json", r#"{"dependencies": {"ms": "2.1.2"}}"#),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let [p, tools] = r.projects.as_slice() else {
+        panic!("the lock covers its importers only: {:?}", r.projects)
+    };
+    assert_eq!((tools.dir.as_str(), tools.manager), ("tools", Manager::Npm));
+    assert_eq!(p.manager, Manager::Pnpm);
+    assert_eq!(p.lock.as_ref().unwrap().version, "9.0");
+    assert_eq!(p.members, [".", "packages/app", "packages/util"]);
+    assert_eq!(
+        lines(p),
+        [
+            "@sindresorhus/is 4.6.0 Unnamed packages/app:normal:^4.0.0",
+            "fsevents 2.3.3 Unnamed packages/app:optional:^2.3.3",
+            "is-number 6.0.0 Unnamed",
+            "is-number 7.0.0 Git packages/app:normal:-",
+            "is-odd 3.0.1 Unnamed packages/app:normal:-",
+            "js-tokens 4.0.0 Unnamed",
+            "local-dir - Path packages/app:normal:-",
+            "loose-envify 1.4.0 Unnamed",
+            "ms 2.0.0 Unnamed packages/app:normal:-",
+            "ms 2.1.2 Unnamed packages/util:normal:2.1.2",
+            "ms 2.1.3 Unnamed packages/app:normal:^2.1.3",
+            "react 18.3.1 Unnamed packages/app:normal:18.3.1",
+            "semver 7.8.6 Unnamed .:dev:-",
+            "use-sync-external-store 1.2.0 Unnamed packages/app:normal:1.2.0",
+            "uuid 3.4.0 Unnamed packages/app:normal:3.4.0",
+        ]
+    );
+    holds_no_address(&r);
+}
+
+/// The project's document is the last one, and a key that names a registry, a tool or an address
+/// is never public, whatever its tarball says.
+#[test]
+fn a_pnpm_lock_with_two_documents() {
+    let r = parsed(&[("pnpm-lock.yaml", &fixture("pnpm-two-documents.yaml"))]);
+    assert_eq!(left_out(&r), [""; 0]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        [
+            "@acme/ui 2.1.0 Registry .:normal:^2.0.0",
+            "address 1.0.0 Url .:normal:-",
+            "elsewhere - Path .:normal:-",
+            "internal 1.0.0 Registry .:normal:-",
+            "node 24.0.0 Url .:normal:-",
+            "shown 1.2.0 Public .:normal:^1.0.0",
+        ]
+    );
+    holds_no_address(&r);
+}
+
+/// Each names the file, the reason and at most a line, never what the file says there; the rest
+/// is still read.
+#[test]
+fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
+    let good = "[package]\nname = \"good\"\n";
+    let pnpm = |body: &str| format!("lockfileVersion: '9.0'\n{body}\n");
+    let deep = "[".repeat(40);
+    for (file, text, why) in [
+        (
+            "Cargo.lock",
+            "version = 4\nhunter2 = = 1\n".to_string(),
+            "not valid TOML (line 2)",
+        ),
+        (
+            "Cargo.lock",
+            "version = 5\n".into(),
+            "lock file version 5, which steward does not read (it reads 1 to 4)",
+        ),
+        ("Cargo.toml", "[package\n".into(), "not valid TOML (line 1)"),
+        (
+            "package-lock.json",
+            "{\n\"hunter2\" 1}".into(),
+            "not valid JSON (line 2)",
+        ),
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion": 1, "dependencies": {}}"#.into(),
+            "lock file version 1, which steward does not read (it reads 2 and 3; npm 7 or later \
+             writes a newer one)",
+        ),
+        (
+            "package-lock.json",
+            r#"{"lockfileVersion": 4, "packages": {}}"#.into(),
+            "lock file version 4, which steward does not read (it reads 2 and 3)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: '6.0'\n".into(),
+            "lock file version 6.0, which steward does not read (it reads 9)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            "lockfileVersion: hunter2\n".into(),
+            "a lock file without a version steward knows (it reads 9)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("a: [hunter2"),
+            "not valid YAML (line ",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("a: &hunter2 b"),
+            "not valid YAML (line 2)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("a: &hunter2 {b: c}\nd: *hunter2"),
+            "not valid YAML (line 2)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("a: !!str b"),
+            "not valid YAML (line 2)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("a: b\na: c"),
+            "not valid YAML (line 3)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm("? [a]\n: b"),
+            "not valid YAML (line 2)",
+        ),
+        (
+            "pnpm-lock.yaml",
+            pnpm(&format!("a: {deep}")),
+            "not valid YAML (line 2)",
+        ),
+    ] {
+        let r = parsed(&[(file, &text), ("ok/Cargo.toml", good)]);
+        let [l] = r.left_out.as_slice() else {
+            panic!("{text}: {:?}", r.left_out)
+        };
+        assert_eq!(l.file, file);
+        assert!(l.why.starts_with(why), "{text}: {}", l.why);
+        assert!(!l.why.contains("hunter2"), "{}", l.why);
+        assert_eq!(r.projects.len(), 1, "{text}");
+        assert_eq!(r.projects[0].dir, "ok");
+    }
+    let (_, left) = parse(&[("package.json".into(), b"{\"a\": \"\xff\"}".to_vec())]);
+    assert_eq!(left[0].why, "not UTF-8 text");
+    // Some editors write a byte order mark.
+    let r = parsed(&[("package.json", "\u{feff}{\"dependencies\": {\"a\": \"1\"}}")]);
+    assert_eq!(r.projects.len(), 1);
+}
+
+/// A member's folder in a lock file is untrusted too: none outside is stored, nor an address.
+#[test]
+fn folders_from_lock_files_are_checked() {
+    let npm = r#"{"lockfileVersion": 3, "packages": {
+        "": {}, "https://hunter2@x/y": {}, "a/../../b": {}, "/etc": {}, "C:/x": {}, "ok": {}}}"#;
+    let pnpm = "lockfileVersion: '9.0'\nimporters:\n  ../out: {}\n  https://hunter2@x/y: {}\n  \
+                in: {}\n";
+    let r = parsed(&[("package-lock.json", npm), ("pnpm-lock.yaml", pnpm)]);
+    assert_eq!(r.projects[0].members, [".", "ok"]);
+    assert_eq!(r.projects[1].members, ["in"]);
+    let bad = "entries left out for a name, a version or a folder steward does not accept";
+    assert_eq!(
+        left_out(&r),
+        [
+            format!("package-lock.json: {bad}: 4"),
+            format!("pnpm-lock.yaml: {bad}: 2")
+        ]
+    );
+    holds_no_address(&r);
+}
+
+/// Every fixture cut short and with single bytes changed: an answer or a reason, never a panic.
+#[test]
+fn damaged_files_never_panic() {
+    for (file, name) in [
+        ("Cargo.lock", "cargo-v4.lock.txt"),
+        ("Cargo.lock", "cargo-v3.lock.txt"),
+        ("Cargo.lock", "cargo-v1.lock.txt"),
+        ("package-lock.json", "npm-v3.json"),
+        ("package-lock.json", "npm-private.json"),
+        ("pnpm-lock.yaml", "pnpm-v9.yaml"),
+        ("pnpm-lock.yaml", "pnpm-two-documents.yaml"),
+    ] {
+        let whole = fixture(name).into_bytes();
+        let step = whole.len() / 120 + 1;
+        for at in (0..whole.len()).step_by(step) {
+            parse(&[
+                (file.into(), whole[..at].to_vec()),
+                ("Cargo.toml".into(), APP.as_bytes().to_vec()),
+            ]);
+            for byte in [b'"', b':', b'\n', b'{', b'@', 0, 0xff] {
+                let mut damaged = whole.clone();
+                damaged[at] = byte;
+                parse(&[(file.into(), damaged)]);
+            }
+        }
+    }
+}
+
+/// The most `toml` accepts: 80 names in a key, 80 tables or arrays in each other. A few hundred bytes
+/// make about 6,500 levels, which end the process on a usual stack.
+#[test]
+fn the_deepest_toml_does_not_end_the_process() {
+    let key = vec!["a"; 80].join(".");
+    let open = format!("{key}={{");
+    for (levels, accepted) in [(80, true), (81, false)] {
+        let deep = format!(
+            "[{key}]\n{}{key}=1{}\n",
+            open.repeat(levels),
+            "}".repeat(levels)
+        );
+        let own = format!("{deep}[package]\nname = \"deep\"\n");
+        let r = parsed(&[
+            ("Cargo.lock", &format!("version = 4\n{deep}")),
+            ("deep/Cargo.toml", &own),
+            ("ok/Cargo.toml", "[package]\nname = \"good\"\n"),
+        ]);
+        let dirs: Vec<&str> = r.projects.iter().map(|p| p.dir.as_str()).collect();
+        if accepted {
+            assert_eq!(left_out(&r), [""; 0]);
+            assert_eq!(dirs, [".", "deep", "ok"]);
+        } else {
+            assert_eq!(left_out(&r).len(), 2, "the worst case above is the worst");
+            assert_eq!(dirs, ["ok"]);
+        }
+    }
+}
+
+/// Files that are cheap to write and were not to read. Each is left out by its reason or read
+/// quickly, and the good one beside it is read.
+#[test]
+fn hostile_sizes_are_bounded() {
+    let read = |files: &[(&str, &str)]| {
+        let good = ("ok/Cargo.toml", "[package]\nname = \"good\"\n");
+        let r = parsed(&[files, &[good]].concat());
+        assert_eq!(r.projects.last().unwrap().dir, "ok");
+        r
+    };
+    let many = |n: usize, line: &dyn Fn(usize) -> String| -> String {
+        (0..n).map(line).collect::<Vec<_>>().join(",")
+    };
+
+    // One long member name, which every use would repeat.
+    let deps = many(1000, &|i| format!("\"p{i}\":\"1\""));
+    let installed = many(1000, &|i| {
+        format!("\"node_modules/p{i}\":{{\"version\":\"1.0.0\"}}")
+    });
+    let lock = |member: &str| {
+        format!(
+            "{{\"lockfileVersion\":3,\"packages\":{{\"{member}\":{{\"dependencies\":{{{deps}}}}},{installed}}}}}"
+        )
+    };
+    let bad = "package-lock.json: entries left out for a name, a version or a folder steward does \
+               not accept: 1";
+    for member in ["x".repeat(513), vec!["x"; 33].join("/")] {
+        let r = read(&[("package-lock.json", &lock(&member))]);
+        assert_eq!(left_out(&r), [bad]);
+        assert_eq!(r.projects[0].members, [""; 0]);
+    }
+    let r = read(&[("package-lock.json", &lock(&"x".repeat(512)))]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let pnpm = format!(
+        "lockfileVersion: '9.0'\nimporters:\n  {}: {{}}\n",
+        "x".repeat(513)
+    );
+    assert_eq!(
+        read(&[("pnpm-lock.yaml", &pnpm)]).projects[0].members,
+        [""; 0]
+    );
+
+    // One package locked many times, and one entry repeated many times, times many declarations.
+    let renamed: String = (0..2000)
+        .map(|i| format!("r{i} = {{ package = \"dep\", version = \"1.{i}\" }}\n"))
+        .collect();
+    let own = format!("[package]\nname = \"x\"\nversion = \"1.0.0\"\n[dependencies]\n{renamed}");
+    let entries = "\"dep\",".repeat(20_000);
+    let me = format!("[[package]]\nname=\"x\"\nversion=\"1.0.0\"\ndependencies=[{entries}]\n");
+    let same = "[[package]]\nname=\"x\"\nversion=\"1.0.0\"\ndependencies=[\"dep\"]\n".repeat(2_000);
+    let dep = "[[package]]\nname=\"dep\"\nversion=\"1.0.0\"\n";
+    let r = read(&[
+        ("Cargo.lock", &format!("version=4\n{me}{same}{dep}")),
+        ("Cargo.toml", &own),
+    ]);
+    assert_eq!(left_out(&r), [""; 0]);
+    assert_eq!(r.projects[0].packages.len(), 1);
+    assert_eq!(r.projects[0].packages[0].used_by.len(), 2000);
+
+    // Different versions of it, each of which every declaration could mean.
+    let versions: String = (0..60)
+        .map(|i| format!("[[package]]\nname=\"dep\"\nversion=\"1.0.{i}\"\n"))
+        .collect();
+    let entries: String = (0..60).map(|i| format!("\"dep 1.0.{i}\",")).collect();
+    let me = format!("[[package]]\nname=\"x\"\nversion=\"1.0.0\"\ndependencies=[{entries}]\n");
+    let r = read(&[
+        ("Cargo.lock", &format!("version=4\n{me}{versions}")),
+        ("Cargo.toml", &own),
+    ]);
+    assert_eq!(
+        left_out(&r),
+        ["Cargo.lock: more than 100000 dependencies declared in one repository"]
+    );
+    assert!(r.projects[0].lock.is_none(), "its manifest still counts");
+
+    let one_more = format!("{own}last = \"1\"\n");
+    let json = format!(
+        "{{\"dependencies\":{{{}}}}}",
+        many(2001, &|i| format!("\"p{i}\":\"1\""))
+    );
+    let r = read(&[("a/Cargo.toml", &one_more), ("a/package.json", &json)]);
+    let why = "more than 2000 dependencies declared";
+    assert_eq!(
+        left_out(&r),
+        [
+            format!("a/Cargo.toml: {why}"),
+            format!("a/package.json: {why}")
+        ]
+    );
+
+    let npm = format!(
+        "{{\"lockfileVersion\":3,\"packages\":{{{}}}}}",
+        many(100_001, &|i| format!("\"{i}\":0"))
+    );
+    let r = read(&[("package-lock.json", &npm)]);
+    assert_eq!(
+        left_out(&r),
+        ["package-lock.json: more than 100000 packages"]
+    );
+}
+
+/// Uses count in all files together: many small ones would add up otherwise.
+#[test]
+fn the_uses_of_many_files_are_bounded_together() {
+    let deps: Vec<String> = (0..2000).map(|i| format!("\"p{i}\":\"1\"")).collect();
+    let text = format!("{{\"dependencies\":{{{}}}}}", deps.join(","));
+    let paths: Vec<String> = (10..61).map(|i| format!("{i}/package.json")).collect();
+    let files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), text.as_str())).collect();
+    let r = parsed(&files);
+    assert_eq!(r.projects.len(), 50);
+    assert_eq!(
+        left_out(&r),
+        ["60/package.json: more than 100000 dependencies declared in one repository"]
+    );
+}
+
+#[tokio::test]
+async fn what_was_left_out_is_told_in_few_and_short_lines() {
+    let mut list: Vec<u8> = (0..300)
+        .flat_map(|i| format!("l 1 {i:03}/package.json\0").into_bytes())
+        .collect();
+    list.extend(format!("l 1 {}/package.json\0", "0".repeat(250)).into_bytes());
+    list.extend(format!("f 1 {}/package.json\0", "0/".repeat(400)).into_bytes());
+    let d = Distro::new(move |_, _| exit(0, &list));
+    // Folders registered as professional keep their whole names, which tell them apart.
+    let long = |end: &str| format!("{}/{end}", "p".repeat(220));
+    let r = read_wsl(&d, HOME_X, &[long("a")]).await.unwrap();
+    assert!(made_without(&r, &[long("a")]) && !made_without(&r, &[long("b")]));
+    let r = read_wsl(&d, HOME_X, &["client".into()]).await.unwrap();
+    assert_eq!(r.left_out.len(), 201);
+    assert_eq!(
+        r.left_out[0].file, "client",
+        "what is not read on purpose comes first"
+    );
+    assert!(r.left_out.iter().all(|l| l.file.len() <= 200));
+    assert!(r.left_out.iter().any(|l| l.file == "0".repeat(200)));
+    assert_eq!(
+        left_out(&r).last().unwrap(),
+        ".: more that was left out: 103"
+    );
+}
+
+fn entry(path: &str, kind: Kind, size: u64) -> Entry {
+    Entry {
+        path: path.into(),
+        kind,
+        size,
+    }
+}
+
+fn selection(entries: &[Entry]) -> Selection {
+    select(entries, &[])
+}
+
+fn selected(entries: &[Entry]) -> Vec<String> {
+    select(entries, &[])
+        .files
+        .into_iter()
+        .map(|(f, _)| f)
+        .collect()
+}
+
+/// The one decision about what is opened, on a listing that lies.
+#[test]
+fn only_listed_names_at_plain_paths_are_selected() {
+    for path in [
+        "../x/Cargo.lock",
+        "/etc/Cargo.lock",
+        "a//Cargo.lock",
+        "a/../Cargo.lock",
+        "./Cargo.lock",
+        "C:\\x\\Cargo.lock",
+        "C:/x/Cargo.lock",
+        "a\\b/Cargo.lock",
+        "a\nb/Cargo.lock",
+        "a\tb/Cargo.lock",
+        "a\u{202e}b/Cargo.lock",
+        ".env",
+        ".npmrc",
+        "credentials.json",
+        "cargo.lock",
+        "Cargo.lock.bak",
+        "node_modules/x/package.json",
+        "a/target/package/x/Cargo.toml",
+        "vendor/x/Cargo.toml",
+        "dist/package.json",
+        "tests/fixtures/x/package.json",
+        "__fixtures__/package.json",
+        "testdata/package.json",
+        "Node_Modules/x/package.json",
+        "TARGET/package.json",
+        ".cache/x/package.json",
+        "",
+    ] {
+        assert_eq!(selected(&[entry(path, Kind::File, 1)]), [""; 0], "{path:?}");
+    }
+    let good = [
+        "Cargo.lock",
+        "Cargo.toml",
+        "a/b/package-lock.json",
+        "a/package.json",
+        "w x/pnpm-lock.yaml",
+    ];
+    let entries: Vec<Entry> = good.iter().rev().map(|p| entry(p, Kind::File, 1)).collect();
+    assert_eq!(selected(&entries), good, "sorted by path");
+}
+
+#[test]
+fn links_other_kinds_and_nested_repositories_are_left_out_with_why() {
+    let s = selection(&[
+        entry(".git", Kind::Git, 0),
+        entry("Cargo.toml", Kind::File, 1),
+        entry("a/Cargo.toml", Kind::Link, 1),
+        entry("b/Cargo.toml", Kind::Other, 1),
+        entry("sub/.git", Kind::Git, 0),
+        entry("sub/Cargo.toml", Kind::File, 1),
+        entry("sub/deeper/Cargo.toml", Kind::File, 1),
+        entry("subway/Cargo.toml", Kind::File, 1),
+        entry("a\nb/.git", Kind::Git, 0),
+    ]);
+    let files: Vec<&str> = s.files.iter().map(|(f, _)| f.as_str()).collect();
+    assert_eq!(files, ["Cargo.toml", "subway/Cargo.toml"]);
+    let why: Vec<(&str, &str)> = s
+        .left_out
+        .iter()
+        .map(|l| (l.file.as_str(), l.why.as_str()))
+        .collect();
+    assert_eq!(
+        why,
+        [
+            ("a/Cargo.toml", "a link"),
+            ("b/Cargo.toml", "not a regular file on this disk"),
+            (
+                "sub",
+                "another repository; register it by itself to read it"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn what_is_over_a_limit_is_left_out_and_named() {
+    const MIB: u64 = 1024 * 1024;
+    let why = |entries: &[Entry]| {
+        let s = select(entries, &[]);
+        let left: Vec<String> = s
+            .left_out
+            .iter()
+            .map(|l| format!("{}: {}", l.file, l.why))
+            .collect();
+        (s.files.len(), left)
+    };
+    assert_eq!(
+        why(&[
+            entry("Cargo.lock", Kind::File, 8 * MIB),
+            entry("Cargo.toml", Kind::File, MIB),
+            entry("a/Cargo.lock", Kind::File, 8 * MIB + 1),
+            entry("a/package.json", Kind::File, MIB + 1),
+        ]),
+        (
+            2,
+            vec![
+                "a/Cargo.lock: larger than 8 MiB".to_string(),
+                "a/package.json: larger than 1 MiB".into()
+            ]
+        )
+    );
+    // 24 MiB together, then one byte more.
+    let locks = |last: u64| {
+        let mut e: Vec<Entry> = (0..3)
+            .map(|i| entry(&format!("{i}/Cargo.lock"), Kind::File, 8 * MIB))
+            .collect();
+        e.push(entry("a/b/Cargo.lock", Kind::File, last));
+        why(&e)
+    };
+    assert_eq!(locks(0), (4, vec![]));
+    assert_eq!(
+        locks(1),
+        (
+            3,
+            vec!["a/b/Cargo.lock: all files together are larger than 24 MiB".to_string()]
+        )
+    );
+    // 400 files; the lock file at the top is kept although it sorts last.
+    let mut many: Vec<Entry> = (0..400)
+        .map(|i| entry(&format!("p/{i}/package.json"), Kind::File, 1))
+        .collect();
+    many.push(entry("pnpm-lock.yaml", Kind::File, 1));
+    assert_eq!(
+        why(&many),
+        (
+            400,
+            vec![".: files over the limit of 400 in one repository: 1".to_string()]
+        )
+    );
+    assert!(selected(&many).contains(&"pnpm-lock.yaml".to_string()));
+    assert_eq!(
+        selected(&[entry("1/2/3/4/5/6/7/8/Cargo.toml", Kind::File, 1)]).len(),
+        1
+    );
+    assert_eq!(
+        why(&[entry("1/2/3/4/5/6/7/8/9/Cargo.toml", Kind::File, 1)]),
+        (
+            0,
+            vec!["1/2/3/4/5/6/7/8/9/Cargo.toml: more than 8 folders down".to_string()]
+        )
+    );
+}
+
+/// A temporary folder with `.git`, deleted at the end.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("steward-repo-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(dir.join("repo/.git")).unwrap();
+        Self(std::fs::canonicalize(dir).unwrap())
+    }
+
+    /// The repository's folder as `canonicalize` gives it.
+    fn root(&self) -> PathBuf {
+        self.0.join("repo")
+    }
+
+    /// The path to register.
+    fn path(&self) -> String {
+        host_folder(self.root().to_str().unwrap()).unwrap()
+    }
+
+    /// Writes a file beside or below the repository's folder.
+    fn write(&self, file: &str, text: &str) {
+        let path = self
+            .0
+            .join(file.replace('/', std::path::MAIN_SEPARATOR_STR));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A folder link that needs no privilege: a junction on Windows, a symbolic link elsewhere.
+fn link_folder(to: &Path, link: &Path) {
+    #[cfg(windows)]
+    {
+        let plain = |p: &Path| p.to_str().unwrap().replace(r"\\?\", "");
+        let done = std::process::Command::new("cmd")
+            .args(["/d", "/c", "mklink", "/J", &plain(link), &plain(to)])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+const MARKER: &str = "marker-hunter2";
+
+fn manifest(name: &str) -> String {
+    format!("{{\"dependencies\": {{\"{name}\": \"1\"}}}}")
+}
+
+fn names(r: &Reading) -> Vec<&str> {
+    let packages = r.projects.iter().flat_map(|p| &p.packages);
+    packages.map(|p| p.name.as_str()).collect()
+}
+
+/// Every other file and folder holds a marker, most of them as a package that would show.
+#[test]
+fn only_the_listed_files_of_the_repository_itself_are_read() {
+    let t = Temp::new();
+    t.write("repo/package.json", &manifest("shown"));
+    t.write(
+        "repo/sub dir/Cargo.toml",
+        "[package]\nname = \"x\"\n[dependencies]\nalso-shown = \"1\"\n",
+    );
+    for file in [
+        ".env",
+        ".npmrc",
+        "credentials.json",
+        ".git/config",
+        "README.md",
+    ] {
+        t.write(&format!("repo/{file}"), MARKER);
+    }
+    for folder in [
+        ".git",
+        "node_modules/x",
+        "target",
+        "vendor/x",
+        "dist",
+        "a/fixtures",
+        "a/__fixtures__",
+        "a/testdata",
+        ".hidden",
+        "nested",
+        "nested/below",
+    ] {
+        t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
+    }
+    t.write("repo/nested/.git", "gitdir: elsewhere");
+    t.write("repo/other/.Git/config", MARKER);
+    t.write("repo/other/package.json", &manifest(MARKER));
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(names(&r), ["shown", "also-shown"]);
+    assert_eq!(
+        left_out(&r),
+        [
+            "nested: another repository; register it by itself to read it",
+            "other: another repository; register it by itself to read it"
+        ]
+    );
+    assert!(!serde_json::to_string(&r).unwrap().contains(MARKER));
+}
+
+#[test]
+fn nothing_is_read_through_a_link() {
+    let t = Temp::new();
+    t.write("repo/package.json", &manifest("shown"));
+    t.write("outside/package.json", &manifest(MARKER));
+    t.write("repo/inside/Cargo.toml", "[package]\nname = \"x\"\n");
+    link_folder(&t.0.join("outside"), &t.root().join("linked"));
+    // A link that has a listed name itself.
+    std::fs::create_dir(t.root().join("odd")).unwrap();
+    link_folder(
+        &t.0.join("outside"),
+        &t.root().join("odd").join("package.json"),
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        t.0.join("outside/package.json"),
+        t.root().join("inside/package.json"),
+    )
+    .unwrap();
+
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(names(&r), ["shown"]);
+    let mut want = vec!["odd/package.json: a link"];
+    if cfg!(unix) {
+        want.insert(0, "inside/package.json: a link");
+    }
+    assert_eq!(left_out(&r), want);
+
+    // The reading step refuses by itself, whatever was selected.
+    let read = |file: &str| read_file(&t.root(), file);
+    assert_eq!(read("package.json").unwrap(), manifest("shown").as_bytes());
+    assert_eq!(read("linked/package.json"), Err("a link".into()));
+    assert_eq!(read("odd/package.json"), Err("a link".into()));
+    if cfg!(unix) {
+        assert_eq!(read("inside/package.json"), Err("a link".into()));
+    }
+    for file in [
+        "../outside/package.json",
+        "a/../package.json",
+        ".git",
+        "Cargo.toml.bak",
+        "",
+    ] {
+        assert!(read(file).is_err(), "{file}");
+    }
+    let outside = t.0.join("outside").join("package.json");
+    assert!(
+        read(
+            &outside
+                .to_str()
+                .unwrap()
+                .replace(r"\\?\", "")
+                .replace('\\', "/")
+        )
+        .is_err()
+    );
+
+    // The registered path is itself a link.
+    link_folder(&t.root(), &t.0.join("alias"));
+    let alias = t.0.join("alias").to_str().unwrap().replace(r"\\?\", "");
+    assert_eq!(host_folder(&alias).unwrap(), t.path(), "adding resolves it");
+    let why = read_host(&alias, &[]).unwrap_err();
+    assert!(why.contains(&format!("is really {}", t.path())), "{why}");
+}
+
+#[test]
+fn a_file_that_grew_or_is_not_a_file_is_refused_when_it_is_read() {
+    let t = Temp::new();
+    t.write("repo/package.json", &" ".repeat(1024 * 1024));
+    assert_eq!(
+        read_file(&t.root(), "package.json").unwrap().len(),
+        1024 * 1024
+    );
+    t.write("repo/package.json", &" ".repeat(1024 * 1024 + 1));
+    assert_eq!(
+        read_file(&t.root(), "package.json"),
+        Err("larger than 1 MiB".into())
+    );
+    std::fs::create_dir(t.root().join("Cargo.toml")).unwrap();
+    assert_eq!(
+        read_file(&t.root(), "Cargo.toml"),
+        Err("not a regular file on this disk".into())
+    );
+    assert_eq!(
+        left_out(&read_host(&t.path(), &[]).unwrap()),
+        [
+            "Cargo.toml: not a regular file on this disk",
+            "package.json: larger than 1 MiB"
+        ]
+    );
+}
+
+/// It can lead to a network share, so that it is there is enough.
+#[test]
+fn a_git_folder_that_is_a_link_is_not_followed() {
+    let t = Temp::new();
+    std::fs::remove_dir(t.root().join(".git")).unwrap();
+    link_folder(&t.0.join("nowhere"), &t.root().join(".git"));
+    assert!(!t.root().join(".git").exists());
+    assert_eq!(left_out(&read_host(&t.path(), &[]).unwrap()), [""; 0]);
+}
+
+#[tokio::test]
+async fn a_folder_that_may_not_be_read_is_not_entered_nor_trusted_to_be_left_out() {
+    let withheld = ["Client [x]*?", "a/work", r"b\c"].map(String::from);
+    let d = Distro::with(
+        b"f 2 client [x]*?/package.json\0f 2 A/Work/deep/package.json\0f 2 a/works/package.json\0",
+        b"2\0{}",
+    );
+    let r = read_wsl(&d, HOME_X, &withheld).await.unwrap();
+    let calls = d.calls.into_inner().unwrap();
+    assert_eq!(
+        calls[0].1,
+        [
+            HOME_X,
+            "-ipath",
+            r"./Client \[x]\*\?",
+            "-prune",
+            "-o",
+            "-ipath",
+            "./a/work",
+            "-prune",
+            "-o",
+            "-ipath",
+            r"./b\\c",
+            "-prune",
+            "-o"
+        ]
+    );
+    assert_eq!(left_out(&r).len(), 3);
+    let entries = [
+        "a/work/package.json",
+        "A/WORK/x/package.json",
+        "a/works/package.json",
+    ]
+    .map(|p| entry(p, Kind::File, 1));
+    let s = select(&entries, &withheld);
+    assert_eq!(s.files, [("a/works/package.json".to_string(), 1)]);
+
+    // The lock file above it lists it as a member, with what it asks for.
+    let t = Temp::new();
+    t.write(
+        "repo/package-lock.json",
+        r#"{"lockfileVersion": 3, "packages": {
+            "": {"dependencies": {"shared": "1", "mine": "1"}},
+            "client": {"dependencies": {"shared": "2", "theirs": "1"}},
+            "node_modules/shared": {"version": "1.0.0"},
+            "node_modules/mine": {"version": "1.0.0"},
+            "node_modules/theirs": {"version": "1.0.0"}}}"#,
+    );
+    t.write("repo/client/package.json", &manifest(MARKER));
+    // Entering it would show in a line about folders that are too deep.
+    t.write("repo/client/2/3/4/5/6/7/8/9/x", "");
+    let r = read_host(&t.path(), &["Client".into()]).unwrap();
+    let dropped = |n: usize| {
+        format!(".: indirect packages, since a professional folder can be what needs them: {n}")
+    };
+    assert_eq!(
+        left_out(&r),
+        [
+            "Client: registered as professional, not read".to_string(),
+            dropped(1)
+        ]
+    );
+    assert_eq!(r.projects.len(), 1);
+    assert_eq!(r.projects[0].members, ["."]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        [
+            "mine 1.0.0 Unnamed .:normal:1",
+            "shared 1.0.0 Unnamed .:normal:1"
+        ]
+    );
+
+    // Cargo's lists the folder's own package too, and nothing in it says whose the others are.
+    let t = Temp::new();
+    let locked = |name: &str, source: &str, needs: &str| {
+        format!(
+            "[[package]]\nname = \"{name}\"\nversion = \"0.1.0\"\n{source}\ndependencies = [{needs}]\n"
+        )
+    };
+    let public = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
+    let lock = [
+        locked("mine", "", "\"serde\""),
+        locked("client", "", &format!("\"{MARKER}-a\", \"serde\"")),
+        locked("serde", public, "\"serde_core\""),
+        locked("serde_core", public, ""),
+        locked(&format!("{MARKER}-a"), public, &format!("\"{MARKER}-b\"")),
+        locked(&format!("{MARKER}-b"), public, ""),
+    ];
+    t.write(
+        "repo/Cargo.lock",
+        &format!("version = 4\n{}", lock.concat()),
+    );
+    t.write(
+        "repo/mine/Cargo.toml",
+        "[package]\nname = \"mine\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"0.1\"\n",
+    );
+    t.write(
+        "repo/client/Cargo.toml",
+        "[package]\nname = \"client\"\nversion = \"0.1.0\"\n",
+    );
+    let r = read_host(&t.path(), &["client".into()]).unwrap();
+    assert_eq!(r.projects[0].members, ["mine"]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        ["serde 0.1.0 Public mine:normal:0.1"]
+    );
+    assert_eq!(left_out(&r)[1], dropped(4));
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(r.projects[0].packages.len(), 4, "all of it otherwise");
+    // A copy with the same name and version does not take on what only the folder declares.
+    t.write(
+        "repo/client-old/Cargo.toml",
+        "[package]\nname = \"client\"\nversion = \"0.1.0\"\n",
+    );
+    let r = read_host(&t.path(), &["client".into()]).unwrap();
+    assert_eq!(r.projects[0].members, ["client-old", "mine"]);
+    assert_eq!(
+        lines(&r.projects[0]),
+        ["serde 0.1.0 Public mine:normal:0.1"]
+    );
+}
+
+/// The attribute a cloud folder's placeholder carries; opening it would download it.
+#[cfg(windows)]
+#[test]
+fn a_file_that_is_only_in_the_cloud_is_not_opened() {
+    let t = Temp::new();
+    t.write("repo/package.json", &manifest(MARKER));
+    let file = t
+        .root()
+        .join("package.json")
+        .to_str()
+        .unwrap()
+        .replace(r"\\?\", "");
+    let done = std::process::Command::new("attrib")
+        .args(["+O", &file])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(
+        left_out(&r),
+        ["package.json: not a regular file on this disk"]
+    );
+    assert!(read_file(&t.root(), "package.json").is_err());
+
+    t.write("repo/cloud/package.json", &manifest(MARKER));
+    let folder = file.replace("package.json", "cloud");
+    let done = std::process::Command::new("attrib")
+        .args(["+O", &folder, "/D"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    assert_eq!(
+        left_out(&read_host(&t.path(), &[]).unwrap()),
+        [
+            "cloud: a folder that is not on this disk",
+            "package.json: not a regular file on this disk"
+        ]
+    );
+}
+
+#[test]
+fn folders_too_deep_are_named() {
+    let t = Temp::new();
+    t.write("repo/1/2/3/4/5/6/7/8/package.json", &manifest("shown"));
+    t.write("repo/1/2/3/4/5/6/7/8/9/package.json", &manifest(MARKER));
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(names(&r), ["shown"]);
+    assert_eq!(
+        left_out(&r),
+        [".: folders more than 8 levels down were not searched"]
+    );
+}
+
+#[test]
+fn a_folder_that_is_no_repository_is_refused() {
+    let t = Temp::new();
+    t.write("plain/package.json", &manifest(MARKER));
+    t.write("file", "");
+    let at = |p: &str| t.0.join(p).to_str().unwrap().replace(r"\\?\", "");
+    for (path, says) in [
+        (at("plain"), "has no .git at its top"),
+        (at("file"), "is not a folder"),
+        (at("gone"), "cannot be read"),
+        (
+            std::env::home_dir().unwrap().to_str().unwrap().to_string(),
+            "is your home folder",
+        ),
+        (
+            if cfg!(windows) { "C:\\" } else { "/" }.to_string(),
+            "not a whole drive or file system",
+        ),
+    ] {
+        for why in [
+            host_folder(&path).unwrap_err(),
+            read_host(&path, &[]).unwrap_err(),
+        ] {
+            assert!(why.contains(says), "{path}: {why}");
+        }
+    }
+}
+
+#[test]
+fn the_text_of_a_path_is_checked_for_its_system() {
+    for (path, windows) in [
+        ("D:\\code\\x y", true),
+        ("d:/code", true),
+        ("/home/user/x:y", false),
+    ] {
+        assert_eq!(check_path(path, windows), Ok(()), "{path}");
+    }
+    for (path, windows, says) in [
+        ("code", true, "must be absolute"),
+        ("\\code", true, "must be absolute"),
+        ("D:code", true, "must be absolute"),
+        ("/home/user/x", true, "must be absolute"),
+        ("D:\\", true, "whole drive"),
+        ("D:\\a\\..\\b", true, "\"..\""),
+        ("D:\\a\\\\b", true, "\"\""),
+        ("D:\\a\\C:\\b", true, "colon"),
+        ("\\\\server\\share\\x", true, "local drive"),
+        ("//server/share/x", true, "local drive"),
+        ("\\\\?\\D:\\x", true, "local drive"),
+        (
+            "\\\\wsl.localhost\\Ubuntu\\home\\x",
+            true,
+            "--env wsl:<distro>",
+        ),
+        ("\\\\WSL$\\Ubuntu\\home\\x", true, "--env wsl:<distro>"),
+        ("D:\\a\nb", true, "control character"),
+        ("D:\\client.\\x", true, "dot or a space"),
+        ("D:\\client ", true, "dot or a space"),
+        ("home/x", false, "must be absolute"),
+        ("D:\\code", false, "must be absolute"),
+        ("/", false, "whole drive or file system"),
+        ("/home/./x", false, "\".\""),
+        ("/home/../x", false, "\"..\""),
+        ("/home//x", false, "\"\""),
+        ("/home/x/", false, "\"\""),
+        ("/home/\u{1b}[31mx", false, "control character"),
+    ] {
+        let why = check_path(path, windows).unwrap_err();
+        assert!(why.contains(says), "{path}: {why}");
+    }
+}
+
+type Answer = Result<CommandOutput, ExecError>;
+type Handler = dyn Fn(&str, &[&str]) -> Answer + Sync;
+
+/// Answers the scripts and records every call. Any program but `/bin/sh` fails the test.
+struct Distro {
+    answer: Box<Handler>,
+    calls: Mutex<Vec<(String, Vec<String>)>>,
+}
+
+impl Distro {
+    fn new(answer: impl Fn(&str, &[&str]) -> Answer + Sync + 'static) -> Self {
+        Self {
+            answer: Box::new(answer),
+            calls: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Lists `list` and prints `frames` for whatever is read.
+    fn with(list: &'static [u8], frames: &'static [u8]) -> Self {
+        Self::new(move |script, _| exit(0, if script == LIST_SCRIPT { list } else { frames }))
+    }
+}
+
+impl Exec for Distro {
+    async fn run(&self, program: &str, args: &[&str]) -> Answer {
+        assert_eq!((program, args[0], args[2]), ("/bin/sh", "-c", "sh"));
+        assert!([CHECK_SCRIPT, LIST_SCRIPT, READ_SCRIPT].contains(&args[1]));
+        let data: Vec<String> = args[3..].iter().map(|a| a.to_string()).collect();
+        self.calls.lock().unwrap().push((args[1].to_string(), data));
+        (self.answer)(args[1], &args[3..])
+    }
+}
+
+fn exit(code: i32, stdout: &[u8]) -> Answer {
+    Ok(CommandOutput {
+        code: Some(code),
+        stdout: stdout.to_vec(),
+        stderr: Vec::new(),
+    })
+}
+
+const HOME_X: &str = "/home/user/x";
+
+#[tokio::test]
+async fn a_distro_is_read_with_the_two_scripts_and_nothing_else() {
+    let d = Distro::with(
+        b"d 4096 .git\0d 4096 a b\0f 31 a b/package.json\0l 9 linked/package.json\0\
+          f 5 ../../etc/package.json\0f 5 node_modules/package.json\0f 9 package.json\0",
+        b"31\0{\"dependencies\": {\"in-a\": \"1\"}}-\0",
+    );
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(names(&r), ["in-a"]);
+    assert_eq!(
+        left_out(&r),
+        [
+            "../../etc/package.json: a path steward does not accept",
+            "linked/package.json: a link",
+            "package.json: it could not be read, or changed while it was read"
+        ]
+    );
+    let calls = d.calls.into_inner().unwrap();
+    let want = |script: &str, args: &[&str]| {
+        (
+            script.to_string(),
+            args.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(
+        calls,
+        [
+            want(LIST_SCRIPT, &[HOME_X]),
+            want(READ_SCRIPT, &[HOME_X, "a b/package.json", "package.json"]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_answer_that_does_not_add_up_is_refused() {
+    let list = b"f 2 package.json\0";
+    for frames in [
+        &b""[..],
+        b"2",
+        b"2\0{",
+        b"3\0{}",
+        b"1\0{}",
+        b"2\0{}2\0{}",
+        b"+2\0{}",
+        b"\0{}",
+        b"two\0{}",
+        b"99999999999999999999\0{}",
+        b"-\0{}",
+    ] {
+        let d = Distro::with(list, frames);
+        let why = read_wsl(&d, HOME_X, &[]).await.unwrap_err();
+        assert!(why.contains("does not add up"), "{frames:?}: {why}");
+    }
+    for list in [
+        &b"f 2 package.json"[..],
+        b"f package.json\0",
+        b"f x package.json\0",
+        b"\0",
+    ] {
+        let d = Distro::with(list, b"");
+        let why = read_wsl(&d, HOME_X, &[]).await.unwrap_err();
+        assert!(
+            why.contains("incomplete or unrecognized"),
+            "{list:?}: {why}"
+        );
+        assert_eq!(d.calls.lock().unwrap().len(), 1, "nothing is read then");
+    }
+    // It grew after it was listed, past what steward reads of a manifest.
+    let d = Distro::new(move |script, _| {
+        if script == LIST_SCRIPT {
+            return exit(0, b"f 2 package.json\0");
+        }
+        let mut frame = b"1048577\0".to_vec();
+        frame.extend(vec![b' '; 1_048_577]);
+        exit(0, &frame)
+    });
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(left_out(&r), ["package.json: larger than 1 MiB"]);
+}
+
+#[tokio::test]
+async fn how_a_script_ends_decides_whether_the_folder_is_read() {
+    for (code, stdout, says) in [
+        (3, &b""[..], "is not a folder steward can enter"),
+        (
+            4,
+            b"/data/x\x1b[31m",
+            "is really /data/x[31m; register that path",
+        ),
+        (5, b"", "has no .git at its top"),
+        (6, b"", "is your home folder"),
+        (1, b"", "could not be listed"),
+        (2, b"f 2 package.json\0", "could not be listed"),
+    ] {
+        let d = Distro::new(move |_, _| exit(code, stdout));
+        let why = read_wsl(&d, HOME_X, &[]).await.unwrap_err();
+        assert!(why.contains(says), "{code}: {why}");
+        assert_eq!(d.calls.lock().unwrap().len(), 1);
+        // The folder can change between the two scripts.
+        let d = Distro::new(move |script, _| match script {
+            LIST_SCRIPT => exit(0, b"f 2 package.json\0"),
+            _ => exit(code, stdout),
+        });
+        assert!(read_wsl(&d, HOME_X, &[]).await.is_err(), "{code}");
+    }
+    // What a script printed can be a file's content; only what it complained about is told.
+    for script in [LIST_SCRIPT, READ_SCRIPT] {
+        for stderr in ["", "find: 'x': Input/output error\n"] {
+            let d = Distro::new(move |s, _| {
+                if s != script {
+                    return exit(0, b"f 2 package.json\0");
+                }
+                Ok(CommandOutput {
+                    code: Some(2),
+                    stdout: MARKER.into(),
+                    stderr: stderr.into(),
+                })
+            });
+            let why = read_wsl(&d, HOME_X, &[]).await.unwrap_err();
+            assert!(why.contains("exit 2") && !why.contains(MARKER), "{why}");
+            assert!(why.ends_with(stderr.trim()), "{why}");
+        }
+    }
+    // find could not enter some folder.
+    let d = Distro::new(|script, _| match script {
+        LIST_SCRIPT => exit(1, b"f 2 package.json\0"),
+        _ => exit(0, b"2\0{}"),
+    });
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(left_out(&r), [".: some folders could not be read"]);
+    let d = Distro::new(|_, _| Err(ExecError::NotFound));
+    assert_eq!(
+        read_wsl(&d, HOME_X, &[]).await,
+        Err("program not found".into())
+    );
+    // A path that is not one of a distro runs nothing.
+    let d = Distro::with(b"", b"");
+    assert!(read_wsl(&d, "/", &[]).await.is_err() && read_wsl(&d, "-x", &[]).await.is_err());
+    assert!(d.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn long_lists_of_files_are_read_in_parts() {
+    // 300 paths of 100 characters: more than one command line holds.
+    let path = |i: usize| format!("{i:03}{}/package.json", "x".repeat(84));
+    let list: Vec<u8> = (0..300)
+        .flat_map(|i| format!("f 2 {}\0", path(i)).into_bytes())
+        .collect();
+    let d = Distro::new(move |script, args| {
+        if script == LIST_SCRIPT {
+            return exit(0, &list);
+        }
+        exit(0, &b"2\0{}".repeat(args.len() - 1))
+    });
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(left_out(&r), [""; 0]);
+    let calls = d.calls.into_inner().unwrap();
+    let mut asked = Vec::new();
+    for (_, args) in &calls[1..] {
+        assert_eq!(args[0], HOME_X);
+        assert!(args[1..].iter().map(String::len).sum::<usize>() <= 16_000);
+        asked.extend_from_slice(&args[1..]);
+    }
+    assert_eq!(calls.len(), 3);
+    assert_eq!(asked, (0..300).map(path).collect::<Vec<_>>(), "each once");
+}
+
+#[tokio::test]
+async fn a_huge_listing_counts_as_a_whole_or_not_at_all() {
+    // What says that `sub` is another repository comes last.
+    let mut list = b"f 2 sub/package.json\0".to_vec();
+    list.extend((0..20_001).flat_map(|i| format!("d 1 {i}\0").into_bytes()));
+    list.extend(b"d 1 sub/.Git\0");
+    let d = Distro::new(move |_, _| exit(0, &list));
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(
+        left_out(&r),
+        ["sub: another repository; register it by itself to read it"]
+    );
+    // As much as steward takes of a command's output: the rest may be missing.
+    let mut cut = b"f 2 sub/package.json\0d 1 ".to_vec();
+    cut.resize(32 * 1024 * 1024 - 1, b'x');
+    cut.push(0);
+    let d = Distro::new(move |_, _| exit(0, &cut));
+    let why = read_wsl(&d, HOME_X, &[]).await.unwrap_err();
+    assert!(why.contains("too many files and folders"), "{why}");
+    assert_eq!(d.calls.lock().unwrap().len(), 1);
+
+    let d = Distro::with(b"d 1 1/2/3/4/5/6/7/8\0d 1 1/2/3/4/5/6/7/8/9\0", b"");
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(
+        left_out(&r),
+        [".: folders more than 8 levels down were not searched"]
+    );
+}
+
+#[tokio::test]
+async fn adding_in_a_distro_gives_the_real_path() {
+    let d = Distro::new(|_, args| match args[0] {
+        "/home/user/link" => exit(4, b"/data/real"),
+        "/data/real" => exit(0, b""),
+        "/loop" => exit(4, b"/loop"),
+        "/odd" => exit(4, b"/a\nb"),
+        _ => exit(5, b""),
+    });
+    assert_eq!(
+        wsl_folder(&d, "/home/user/link").await.unwrap(),
+        "/data/real"
+    );
+    assert_eq!(wsl_folder(&d, "/data/real").await.unwrap(), "/data/real");
+    for (path, says) in [
+        ("/loop", "is really"),
+        ("/odd", "control character"),
+        ("/x", "no .git"),
+        ("relative", "absolute"),
+    ] {
+        let why = wsl_folder(&d, path).await.unwrap_err();
+        assert!(why.contains(says), "{path}: {why}");
+    }
+}
+
+/// The real scripts with the real `/bin/sh` and GNU find, on a temporary folder.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_scripts_read_only_what_they_should() {
+    use steward_discovery::exec::HostExec;
+
+    let t = Temp::new();
+    t.write("repo/package.json", &manifest("shown"));
+    t.write("repo/-n $(x) 'q'/package.json", &manifest("oddly-named"));
+    t.write("repo/new\nline/package.json", &manifest(MARKER));
+    t.write("outside/package.json", &manifest(MARKER));
+    for folder in ["node_modules/x", ".hidden", "nested", "a/fixtures", ".git"] {
+        t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
+    }
+    t.write("repo/nested/.git/config", MARKER);
+    t.write("repo/.env", MARKER);
+    link_folder(&t.0.join("outside"), &t.root().join("linked"));
+    std::fs::create_dir(t.root().join("inside")).unwrap();
+    std::os::unix::fs::symlink(
+        t.0.join("outside/package.json"),
+        t.root().join("inside/package.json"),
+    )
+    .unwrap();
+    let e = HostExec::new("/".into());
+    let path = t.path();
+    let r = read_wsl(&e, &path, &[]).await.unwrap();
+    assert_eq!(names(&r), ["oddly-named", "shown"]);
+    assert_eq!(
+        left_out(&r),
+        [
+            "inside/package.json: a link",
+            "nested: another repository; register it by itself to read it",
+            "newline/package.json: a path steward does not accept",
+        ]
+    );
+    assert_eq!(
+        r,
+        read_host(&path, &[]).unwrap(),
+        "the host's own walk agrees"
+    );
+
+    // The listing script by itself, whatever is filtered later. Its patterns ignore case and take
+    // the characters of a pattern as they are.
+    for folder in ["Client [x]*?", "client xyz", "Node_Modules", "Sub/.Git"] {
+        t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
+    }
+    let withheld = ["client [X]*?".to_string()];
+    let args = [
+        "-c",
+        LIST_SCRIPT,
+        "sh",
+        &path,
+        "-ipath",
+        r"./client \[X]\*\?",
+        "-prune",
+        "-o",
+    ];
+    let out = e.run("/bin/sh", &args).await.unwrap();
+    assert!(out.success(), "{}", out.failure());
+    let text = out.stdout_text();
+    let mut listed: Vec<&str> = text
+        .split_terminator('\0')
+        .map(|l| l.splitn(3, ' ').nth(2).unwrap())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        [
+            "-n $(x) 'q'",
+            "-n $(x) 'q'/package.json",
+            ".git",
+            "Sub",
+            "Sub/.Git",
+            "a",
+            "client xyz",
+            "client xyz/package.json",
+            "inside",
+            "inside/package.json",
+            "nested",
+            "nested/.git",
+            "nested/package.json",
+            "new\nline",
+            "new\nline/package.json",
+            "package.json",
+        ]
+    );
+    let r = read_wsl(&e, &path, &withheld).await.unwrap();
+    assert_eq!(r, read_host(&path, &withheld).unwrap());
+    assert!(left_out(&r).contains(&"client [X]*?: registered as professional, not read".into()));
+
+    // The reading script refuses by itself.
+    let out = e
+        .run(
+            "/bin/sh",
+            &[
+                "-c",
+                READ_SCRIPT,
+                "sh",
+                &path,
+                "inside/package.json",
+                "linked/package.json",
+                "../outside/package.json",
+                "gone/package.json",
+                "nested",
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(out.stdout_text(), "-\0-\0-\0-\0-\0");
+
+    // The registered path through a link, without .git, missing, and the home folder.
+    link_folder(&t.root(), &t.0.join("alias"));
+    let at = |p: &str| t.0.join(p).to_str().unwrap().to_string();
+    assert_eq!(wsl_folder(&e, &at("alias")).await.unwrap(), path);
+    for (p, says) in [
+        (at("alias"), "is really"),
+        (at("outside"), "no .git"),
+        (at("gone"), "is not a folder steward can enter"),
+    ] {
+        let why = read_wsl(&e, &p, &[]).await.unwrap_err();
+        assert!(why.contains(says), "{p}: {why}");
+    }
+    std::fs::remove_dir_all(t.root().join(".git")).unwrap();
+    link_folder(&t.0.join("nowhere"), &t.root().join(".git"));
+    assert_eq!(
+        wsl_folder(&e, &path).await.unwrap(),
+        path,
+        "a link is not followed"
+    );
+    let home = std::process::Command::new("/bin/sh")
+        .args(["-c", CHECK_SCRIPT, "sh", &path])
+        .env("HOME", at("alias"))
+        .output()
+        .unwrap();
+    assert_eq!(home.status.code(), Some(6), "home, even through a link");
+}

@@ -1,0 +1,26 @@
+[root]
+name = "old"
+version = "0.1.0"
+dependencies = [
+ "libc 0.2.192 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[package]]
+name = "cfg-if"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "libc"
+version = "0.2.192"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+dependencies = [
+ "cfg-if 1.0.4 (registry+https://github.com/rust-lang/crates.io-index)",
+]
+
+[[patch.unused]]
+name = "unused"
+version = "9.9.9"
+
+[metadata]
+"checksum libc 0.2.192 (registry+https://github.com/rust-lang/crates.io-index)" = "1111111111111111111111111111111111111111111111111111111111111111"

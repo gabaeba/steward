@@ -1449,6 +1449,45 @@ Checked afterwards on this PC:
 - The 0.1.3 zip's `steward update --check` named 0.2.0, its notes and its file. The update was not
   installed, and no 0.2.0 installer was run on any system.
 
+## Phase 4, milestone 1: registered repositories (2026-12-22)
+
+ADR-031: `steward repo`, `repositories.json`, the readers for Cargo, npm and pnpm, schema 10.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | not run |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass, whole workspace | pass, core, discovery, store, app and cli |
+| `cargo test --locked` | pass, whole workspace: 418 passed, 4 ignored | pass, the same five crates: 312 passed, 2 ignored |
+| `cargo build --workspace --locked`, `cargo deny check` | pass | not run |
+
+The whole workspace type-checks for `aarch64-apple-darwin`; nothing was run on macOS.
+
+Read for real, with a temporary database and settings file: this repository and another Cargo workspace
+on the same PC, from Windows, and this one again from Windows through `wsl.exe` as `/mnt/d/...`.
+
+| What | Result |
+|---|---|
+| Packages of the three `Cargo.lock` files (703, 641 and 789 entries, members included) | 695, 640 and 782 packages, each name and version equal to an independent reading of the file |
+| The same repository from Windows and through `wsl.exe` | the same reading |
+| Time of `steward repo scan`, debug build, three runs | 165 to 227 ms for the two from Windows, 635 to 723 ms through `wsl.exe` |
+| Database with the three readings | 348 KiB |
+| Git status, and time and size of every tracked file, before and after | unchanged |
+
+No npm or pnpm project was read outside the fixtures, and no repository on a distro's own disk. The
+fixtures `npm-v3.json` and `pnpm-v9.yaml` were recorded with npm 11.17.0 and pnpm 12.30.1 in throwaway
+folders.
+
+79 rules that protect privacy or trust were each broken once in a copy of the sources, and a test
+failed for every one. The same holds for nine protections in the shell scripts, on Linux.
+
+Three reviews came before the push, the first of them in a fresh context. The first found thirteen defects, among them a
+490-byte `Cargo.toml` that ended steward, a professional folder read as a part of the personal
+repository around it, another repository read as a part of a large one in a distro, a small lock file
+that filled the memory, and private crates called public without a lock file. The second found that a
+`Cargo.lock` still gave away what such a professional folder uses, and three smaller ones. A third, of
+those fixes only, found two small ones in unusual layouts. All were fixed or are in the known
+limitations of `SECURITY.md`, and the two last fixes have tests.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

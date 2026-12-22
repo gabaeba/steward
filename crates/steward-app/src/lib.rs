@@ -22,6 +22,7 @@ pub mod check;
 pub mod maintain;
 pub mod policy;
 mod products;
+pub mod repos;
 pub mod settings;
 pub mod update;
 pub mod updates;
@@ -357,9 +358,10 @@ fn delete_registration(key: &str) -> Result<Option<String>> {
 
 /// Everything the store holds as one JSON document: machines, for every environment its
 /// summary, its retained scans (newest first, with components and findings) and its
-/// expected findings, the stored answers of online sources and their failed attempts, and the
-/// action history in the order it was recorded.
-pub fn export(store: &Store) -> Result<Value> {
+/// expected findings, the stored answers of online sources and their failed attempts, the action
+/// history in the order it was recorded, and the last reading of each registered repository that
+/// `repos` still allows.
+pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
     let mut environments = Vec::new();
@@ -429,6 +431,19 @@ pub fn export(store: &Store) -> Result<Value> {
         })
         .collect();
     let actions: Vec<Value> = store.action_history()?.iter().map(action_json).collect();
+    let repositories: Vec<Value> = store
+        .readings()?
+        .into_iter()
+        .filter(|r| repos.allows(r))
+        .map(|r| {
+            json!({
+                "environment": r.environment,
+                "path": r.path,
+                "read_at": format_utc(r.read_at_ms),
+                "reading": r.reading,
+            })
+        })
+        .collect();
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
@@ -438,6 +453,7 @@ pub fn export(store: &Store) -> Result<Value> {
         "evidence": evidence,
         "failed_attempts": failed,
         "actions": actions,
+        "repositories": repositories,
     }))
 }
 
@@ -596,8 +612,41 @@ mod tests {
                 ..row(Refused, 1000)
             })
             .unwrap();
-        let doc = export(&store).unwrap();
-        assert_eq!(doc["schema_version"], 9);
+        for path in ["/code/x", "/code/withdrawn", "/code/removed"] {
+            store
+                .save_reading(&steward_store::StoredReading {
+                    environment: "host".into(),
+                    path: path.into(),
+                    read_at_ms: 0,
+                    reading: Default::default(),
+                })
+                .unwrap();
+        }
+        let entry = |path: &str, kind| repos::Repository {
+            name: "x".into(),
+            environment: "host".into(),
+            path: path.into(),
+            kind,
+            read_offline: false,
+        };
+        let registered = repos::Repositories {
+            list: vec![
+                entry("/code/x", repos::Kind::Personal),
+                entry("/code/withdrawn", repos::Kind::Professional),
+            ],
+            exists: true,
+        };
+        let doc = export(&store, &registered).unwrap();
+        assert_eq!(doc["schema_version"], 10);
+        assert_eq!(
+            doc["repositories"],
+            json!([{
+                "environment": "host",
+                "path": "/code/x",
+                "read_at": "1970-01-01T00:00:00Z",
+                "reading": { "projects": [], "left_out": [] },
+            }])
+        );
         let actions = doc["actions"].as_array().unwrap();
         assert_eq!(actions.len(), 2);
         assert_eq!(

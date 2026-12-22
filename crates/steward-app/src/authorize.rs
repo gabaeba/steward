@@ -256,14 +256,7 @@ impl Authorization {
         if expires - created > i64::from(MAX_DAYS) * DAY_MS {
             bail!("expires must be at most {MAX_DAYS} days after created");
         }
-        let e = &self.environment;
-        let distro = e.strip_prefix("wsl:");
-        if e != "host" && !distro.is_some_and(valid_distro_name) {
-            bail!("environment must be \"host\" or \"wsl:<distro>\", not {e:?}");
-        }
-        if distro.is_some_and(|d| d.to_ascii_lowercase().starts_with("docker-desktop")) {
-            bail!("Docker Desktop's distros are never touched");
-        }
+        check_environment(&self.environment)?;
         if !self.manager.runs_in_pass_2() {
             bail!(
                 "manager must be npm, pipx or uv, the managers steward runs, not {}",
@@ -294,6 +287,18 @@ impl Authorization {
         }
         Ok(())
     }
+}
+
+/// `host` or `wsl:<distro>`, never one of Docker Desktop's distros.
+pub(crate) fn check_environment(e: &str) -> Result<()> {
+    let distro = e.strip_prefix("wsl:");
+    if e != "host" && !distro.is_some_and(valid_distro_name) {
+        bail!("environment must be \"host\" or \"wsl:<distro>\", not {e:?}");
+    }
+    if distro.is_some_and(|d| d.to_ascii_lowercase().starts_with("docker-desktop")) {
+        bail!("Docker Desktop's distros are never touched");
+    }
+    Ok(())
 }
 
 /// At most a minor-version jump under the manager's scheme (npm SemVer, pipx and uv PEP 440): an

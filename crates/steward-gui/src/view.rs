@@ -27,7 +27,7 @@ use steward_app::settings::{
 };
 use steward_app::update::{self, Kind, Report};
 use steward_app::updates::{self, Judged, Label, Updates};
-use steward_app::{ScanOptions, ScanResult, authorize, policy};
+use steward_app::{ScanOptions, ScanResult, authorize, policy, repos};
 use steward_core::text::now_ms;
 use steward_core::{ComponentKind, EnvKind, Finding};
 use steward_online::Source;
@@ -1516,7 +1516,7 @@ impl Root {
             .or_else(|| self.db.parent().map(PathBuf::from))
             .unwrap_or_default();
         let path = cx.prompt_for_new_path(&dir, Some("steward-export.json"));
-        let db = self.db.clone();
+        let (db, config) = (self.db.clone(), self.config.clone());
         cx.spawn_in(window, async move |this, cx| {
             let path = match path.await {
                 Ok(Ok(Some(p))) => p,
@@ -1531,7 +1531,8 @@ impl Root {
                 }
             };
             let task = cx.background_executor().spawn(async move {
-                let doc = steward_app::export(&steward_app::open_existing(&db)?)?;
+                let registered = repos::Repositories::load(&repos::path(&config))?;
+                let doc = steward_app::export(&steward_app::open_existing(&db)?, &registered)?;
                 let text = serde_json::to_string_pretty(&doc)? + "\n";
                 std::fs::write(&path, text)
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -1571,13 +1572,15 @@ impl Root {
         };
         let detail = format!(
             "This deletes the database {} with all scan history, stored answers and the \
-             history of maintenance actions, the settings file {}{registry}. It cannot be \
-             undone. {} and {} stay: delete them by hand, or revoke each authorization with \
-             `steward authorization revoke`.",
+             history of maintenance actions and the readings of repositories, and the settings \
+             file {}{registry}. It cannot be undone. {}, {} and {} stay: delete them by hand, \
+             revoke each authorization with `steward authorization revoke`, or remove each \
+             repository with `steward repo remove`.",
             self.db.display(),
             self.config.display(),
             policy::path(&self.config).display(),
-            authorize::path(&self.config).display()
+            authorize::path(&self.config).display(),
+            repos::path(&self.config).display()
         );
         let answer = window.prompt(
             PromptLevel::Critical,

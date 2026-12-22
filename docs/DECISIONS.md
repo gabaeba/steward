@@ -1168,3 +1168,78 @@ and sections of later phases are no longer shown until they are built.
 8. Contrast protection is always on. The theme keeps the colors that were chosen; only what is
    drawn changes, and the page says so.
 9. No dependency was added. GPUI draws the controls, the color picker and the previews.
+
+## ADR-031: Registered repositories (Phase 4)
+
+Decided on 2026-12-22, before milestone 1 (repositories and their dependencies, offline). Items 1
+to 10 are built; item 11 records what the same day decided for the later milestones.
+
+1. A repository is read only after it was registered by name. steward never looks for
+   repositories. Registrations live in `repositories.json` beside `config.json`, parsed strictly
+   like `policies.json` (ADR-029 item 3): an ignored field could turn a professional repository
+   into a personal one, so an unknown field and a field given twice are errors, and every error
+   names the file and the entry's number. `steward repo add` and `remove` write the file
+   atomically and never rewrite one they cannot parse. `steward data delete` keeps it and says so.
+2. An entry has a `name` (unique without case), an `environment` (`host` or `wsl:<distro>`, never
+   `docker-desktop*`), a `path` and a `kind`, `personal` or `professional`. There is no default
+   kind: adding without one is refused, and so is a file without one. The same folder cannot be
+   registered twice in one environment. On Windows `/mnt/d/code` of a distro and `D:\code` of the
+   host are the same folder, and both can be registered only when both may be read or neither may. When
+   only one of two entries may be read, their paths are compared without case on every system, since a
+   path that is never looked at can be written otherwise than on the disk.
+3. A professional repository is not read until `read_offline` is `true` in its entry
+   (`--read-offline` when adding). Until then steward does not even check that its folder exists.
+   `read_offline` on a personal entry is an error, since it would say nothing. One function
+   decides (`Repository::readable`). A folder registered this way inside a personal repository is
+   left out when that one is read: it is not entered, and since a lock file can cover it too, only the
+   packages that the other members ask for themselves are kept, not the indirect ones. A reading made
+   without leaving it out is deleted. steward compares the text of the paths for this, since it does
+   not look at the folder. The other way round, a personal repository inside a professional folder is
+   read, because its own entry says so.
+4. The folder must have `.git` at its top, which steward never opens, and its real path must be the
+   registered one. A root, the home folder, a network path and a path through a link are refused at
+   every reading. `steward repo add` resolves the path it is given and stores the real one.
+5. Reading is offline and read-only. It has two steps: a listing of names, kinds and sizes, and
+   then the files one pure function (`repo::select`) picks from it. It picks only `Cargo.toml`,
+   `Cargo.lock`, `package.json`, `package-lock.json` and `pnpm-lock.yaml`, below size limits,
+   never through a link, never in a nested repository, never in a folder item 3 withholds and never in
+   hidden folders or folders of copies, build output and test data. Each file's real path is checked again right before it is
+   opened. steward runs no package manager and nothing of the repository. In a WSL distro it runs
+   its own fixed scripts through `wsl.exe`, only while the host's list, read right before, says the
+   distro is running.
+6. Repository contents are untrusted. The parsers are pure functions. A file that cannot be used is
+   named with its reason and never stops the rest. Error texts never quote the file. Memory and time
+   are bounded by fixed limits far above real projects, and the parsers run on a thread with a large
+   stack, since `toml` reads deep nesting recursively.
+7. What is stored is the last reading (schema 10): projects, members, and packages with version,
+   requirement and origin. There is no history of readings, since the repository's own Git history
+   has it. An export leaves out what no entry allows any more, and needs a valid file to know. The
+   origin is a word, never the address, because addresses can carry tokens and private
+   host names. A name, a version or a member's folder that is not a valid one is left out and
+   counted, and a requirement with characters no plain range has is dropped. Removing the entry,
+   changing its path or withdrawing the permission deletes the reading with the next `repo` command
+   that opens the database.
+8. A package counts as public only when its lock file says so: one of crates.io's two own sources in
+   `Cargo.lock`, or an address on registry.npmjs.org that names this very package. For npm that is
+   strong evidence and not proof: its documentation calls registry.npmjs.org in a lock file a stand-in
+   for the registry that is configured, so a project that uses another registry can have such
+   addresses. pnpm's lock file usually says nothing about the registry, so its packages are "registry
+   not known". Only a recorded tarball address on registry.npmjs.org counts, and never for a key that
+   names a registry, a tool or an address. Without a usable lock file nothing is public: a patch that
+   replaces a crate can be in a file steward does not read, and a `package.json` names no registry.
+9. steward resolves nothing itself. A project without a lock file shows what it declares, without
+   versions.
+10. Two parsers were added: `toml` (already in the tree) and `saphyr-parser`, an event reader, so
+    that anchors, aliases and tags are refused before anything is built from them.
+    `serde-saphyr` would have added about ten crates, and `yaml-rust2` builds the whole tree first.
+11. For the later milestones of Phase 4:
+    - Nothing about a repository is part of an online check unless the check names it, and a
+      professional repository never adds a name to one (milestone 2).
+    - Names from pnpm projects are sent only after confirming it for that repository.
+    - A check asks the package registry about the direct public dependencies only, and OSV.dev about
+      all public ones.
+    - Configuration snapshots (milestone 4) may cover Git, Windows Terminal and PowerShell, WSL,
+      editors, shell startup files, the macOS and Linux desktop, and any other text file the user
+      registers. Its plan starts with how secrets are kept out.
+    - Commands come first. Repositories, their updates and the diagnostics get their page in the
+      window after milestone 3; milestones 4 and 5 bring their own.

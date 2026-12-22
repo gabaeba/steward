@@ -13,6 +13,7 @@ pub mod exec;
 pub mod identity;
 pub mod langpkg;
 pub mod macos;
+pub mod repo;
 pub mod resources;
 pub mod tools;
 pub mod unix;

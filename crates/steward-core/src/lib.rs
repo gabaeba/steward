@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod diff;
 pub mod evidence;
 pub mod findings;
+pub mod repo;
 pub mod text;
 pub mod version;
 pub mod wslconf;

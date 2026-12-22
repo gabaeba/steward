@@ -1,0 +1,1025 @@
+//! Reads a registered repository, offline and read-only (ADR-031). A listing gives names, kinds
+//! and sizes, [`select`] alone decides which of them are opened, and each is checked again right
+//! before it is read. steward runs nothing of the repository and no package manager.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use steward_core::repo::{LeftOut, Manager, Origin, Package, Project, Reading, Use};
+use steward_core::text::clean;
+use steward_core::version::{Scheme, compare};
+
+use crate::exec::{CommandOutput, Exec, OUTPUT_LIMIT, sh};
+use crate::windows::strip_verbatim;
+
+mod cargo;
+mod npm;
+mod pnpm;
+mod yaml;
+
+/// The only files steward opens in a repository, with the most it reads of each. The scripts
+/// below name them too.
+const FILES: [(&str, u64); 5] = [
+    ("Cargo.toml", MANIFEST),
+    ("Cargo.lock", LOCK),
+    ("package.json", MANIFEST),
+    ("package-lock.json", LOCK),
+    ("pnpm-lock.yaml", LOCK),
+];
+const MIB: u64 = 1024 * 1024;
+const MANIFEST: u64 = MIB;
+const LOCK: u64 = 8 * MIB;
+/// Folders that hold copies, build output and test data. Hidden folders are skipped too.
+const SKIPPED: [&str; 7] = [
+    "node_modules",
+    "target",
+    "vendor",
+    "dist",
+    "fixtures",
+    "__fixtures__",
+    "testdata",
+];
+const MAX_LEVELS: usize = 8;
+const MAX_FOLDERS: usize = 20_000;
+const MAX_FILES: usize = 400;
+const MAX_TOTAL: u64 = 24 * MIB;
+/// The paths of one call of [`READ_SCRIPT`], in characters: Windows allows 32,767 for the whole
+/// command line.
+const MAX_PATHS: usize = 16_000;
+
+// What follows bounds the memory and the time a hostile file can take, far above real projects.
+/// Of a path below the repository, in bytes and in parts.
+const MAX_PATH: usize = 512;
+const MAX_PARTS: usize = 32;
+/// Packages in one lock file.
+const MAX_PACKAGES: usize = 100_000;
+/// Declared dependencies looked up in all files of one repository.
+const MAX_USES: usize = 100_000;
+/// Dependencies one manifest declares.
+const MAX_DECLARED: usize = 2_000;
+/// Lines of what was left out, and characters of the name in each.
+const MAX_LEFT_OUT: usize = 200;
+const MAX_NAME: usize = 200;
+/// For [`parse`].
+const STACK: usize = 64 * 1024 * 1024;
+
+const LINK: &str = "a link";
+const CHANGED: &str = "it could not be read, or changed while it was read";
+const NOT_REGULAR: &str = "not a regular file on this disk";
+const ODD_PATH: &str = "a path steward does not accept";
+const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
+const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
+const TOO_MANY_FOLDERS: &str = "only the first 20000 folders were searched";
+const PROFESSIONAL: &str = "registered as professional, not read";
+
+fn limit(name: &str) -> Option<u64> {
+    FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+}
+
+fn larger_than(bytes: u64) -> String {
+    format!("larger than {} MiB", bytes / MIB)
+}
+
+fn skipped(folder: &str) -> bool {
+    folder.starts_with('.') || SKIPPED.iter().any(|s| s.eq_ignore_ascii_case(folder))
+}
+
+/// Git's own name for its folder, without case as on Windows.
+fn is_git(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git")
+}
+
+fn has_control(s: &str) -> bool {
+    s.contains('\t') || clean(s) != s
+}
+
+/// A path below the repository, written with `/`: no empty, `.` or `..` part, no control
+/// character, no backslash and no colon (`C:` as a part would replace the root on Windows), and
+/// not too long. Comes before anything else that is done with a path.
+fn relative(path: &str) -> bool {
+    path.len() <= MAX_PATH
+        && path.split('/').count() <= MAX_PARTS
+        && !has_control(path)
+        && !path.contains(['\\', ':'])
+        && path.split('/').all(|p| !matches!(p, "" | "." | ".."))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// The folder of a file below the repository, `.` at its top.
+fn dir_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or(".", |(dir, _)| dir)
+}
+
+/// `to` seen from `dir`, both written with `/`. `None` when it leads out of the repository.
+fn join(dir: &str, to: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for p in dir.split('/').chain(to.split('/')) {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(if parts.is_empty() {
+        ".".into()
+    } else {
+        parts.join("/")
+    })
+}
+
+/// A name for a line about what was left out.
+fn shown(path: &str) -> String {
+    let start: String = path.chars().take(MAX_NAME).collect();
+    clean(&start)
+}
+
+/// The folders of a registered repository that are registered as professional themselves and may
+/// not be read, by their paths below it, without case: they come from what was registered, not from
+/// the disk.
+struct Withheld(HashSet<String>);
+
+impl Withheld {
+    fn new(folders: &[String]) -> Self {
+        Self(folders.iter().map(|f| f.to_lowercase()).collect())
+    }
+
+    /// Whether `path` is one of them or below one.
+    fn holds(&self, path: &str) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let path = path.to_lowercase();
+        let mut ends = path.match_indices('/').map(|(i, _)| i);
+        self.0.contains(&path) || ends.any(|i| self.0.contains(&path[..i]))
+    }
+}
+
+/// Whether a reading was made without each of the folders `withheld`: it says so itself.
+pub fn made_without(reading: &Reading, withheld: &[String]) -> bool {
+    let told = |f: &String| LeftOut::new(f, PROFESSIONAL);
+    withheld.iter().all(|f| reading.left_out.contains(&told(f)))
+}
+
+/// The rules for the text of a repository's path, before anything is looked at. `windows`: a
+/// path of a Windows host, otherwise a unix one.
+pub fn check_path(path: &str, windows: bool) -> Result<(), String> {
+    if has_control(path) {
+        return Err("path has a control character".into());
+    }
+    let parts = if windows {
+        let unified = path.replace('/', "\\");
+        let lower = unified.to_ascii_lowercase();
+        if lower.starts_with(r"\\wsl.localhost\") || lower.starts_with(r"\\wsl$\") {
+            return Err(
+                "path is inside a WSL distro: use --env wsl:<distro> with the path inside it, \
+                 such as /home/user/project"
+                    .into(),
+            );
+        }
+        if unified.starts_with(r"\\") {
+            return Err(r"path must be on a local drive, not start with \\".into());
+        }
+        let b = unified.as_bytes();
+        if !(b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            return Err(format!(
+                "path must be absolute, such as C:\\code, not {path:?}"
+            ));
+        }
+        unified[3..].to_string()
+    } else {
+        let Some(rest) = path.strip_prefix('/') else {
+            return Err(format!(
+                "path must be absolute, such as /home/user/code, not {path:?}"
+            ));
+        };
+        rest.to_string()
+    };
+    let parts: Vec<&str> = parts.split(['\\', '/'][usize::from(!windows)]).collect();
+    if parts.iter().all(|p| p.is_empty()) {
+        return Err("path must be a repository's folder, not a whole drive or file system".into());
+    }
+    if let Some(p) = parts.iter().find(|p| matches!(**p, "" | "." | "..")) {
+        return Err(format!("path must not have a part {p:?}"));
+    }
+    if windows && parts.iter().any(|p| p.contains(':')) {
+        return Err("path must not have a second colon".into());
+    }
+    // Windows drops them, so the same folder would have two names.
+    if windows && parts.iter().any(|p| p.ends_with(['.', ' '])) {
+        return Err("path must not have a part that ends with a dot or a space".into());
+    }
+    Ok(())
+}
+
+/// Whether two paths of the host name the same folder as text.
+fn same_path(a: &str, b: &str, windows: bool) -> bool {
+    a == b || (windows && a.to_lowercase() == b.to_lowercase())
+}
+
+/// The real path of a repository's folder on the host, if steward may read it: a folder on a
+/// local disk, not a root, not the home folder, with `.git` at its top, which is never opened.
+pub fn host_folder(path: &str) -> Result<String, String> {
+    let real = std::fs::canonicalize(path).map_err(|e| format!("{path} cannot be read: {e}"))?;
+    let text = real
+        .to_str()
+        .ok_or_else(|| format!("{path} is not a path in Unicode"))?;
+    // A network drive's real path starts with `\\`, which `check_path` refuses.
+    let text = if cfg!(windows) {
+        strip_verbatim(text)
+    } else {
+        text.to_string()
+    };
+    check_path(&text, cfg!(windows)).map_err(|e| {
+        if text == path {
+            return format!("{path}: {e}");
+        }
+        format!("{path} is really {text}: {e}")
+    })?;
+    if !real.is_dir() {
+        return Err(format!("{path} is not a folder"));
+    }
+    let home = std::env::home_dir().and_then(|h| std::fs::canonicalize(h).ok());
+    if home.is_some_and(|h| h == real) {
+        return Err(format!("{path} is your home folder"));
+    }
+    // Not followed: a link can lead to a network share.
+    if std::fs::symlink_metadata(real.join(".git")).is_err() {
+        return Err(no_git(path));
+    }
+    Ok(text)
+}
+
+fn no_git(path: &str) -> String {
+    format!("{path} has no .git at its top, so it is not a repository's folder")
+}
+
+fn moved(path: &str, real: &str) -> String {
+    format!("{path} is really {}; register that path", clean(real))
+}
+
+/// Reads the repository at the registered path `path` of the host, without the folders `withheld`
+/// below it, which may not be read.
+pub fn read_host(path: &str, withheld: &[String]) -> Result<Reading, String> {
+    let real = host_folder(path)?;
+    if !same_path(&real, path, cfg!(windows)) {
+        return Err(moved(path, &real));
+    }
+    let root = std::fs::canonicalize(path).map_err(|e| format!("{path} cannot be read: {e}"))?;
+    let listing = list_host(&root, &Withheld::new(withheld));
+    let selected = select(&listing.entries, withheld);
+    let read = selected
+        .files
+        .iter()
+        .map(|(f, _)| (f.clone(), read_file(&root, f)))
+        .collect();
+    Ok(reading(withheld, listing.notes, selected.left_out, read))
+}
+
+/// Puts a reading together from what was left out on the way and what each selected file gave.
+fn reading(
+    withheld: &[String],
+    notes: Vec<LeftOut>,
+    not_selected: Vec<LeftOut>,
+    read: Vec<(String, Result<Vec<u8>, String>)>,
+) -> Reading {
+    let mut left_out: Vec<LeftOut> = withheld
+        .iter()
+        .map(|f| LeftOut::new(f, PROFESSIONAL))
+        .chain(notes)
+        .chain(not_selected)
+        .collect();
+    let mut files = Vec::new();
+    for (path, content) in read {
+        match content {
+            Ok(bytes) => files.push((path, bytes)),
+            Err(why) => left_out.push(LeftOut::new(path, why)),
+        }
+    }
+    let (mut projects, more) = parse(&files);
+    left_out.extend(more);
+    // A lock file can cover such a folder too, with its own package and all it needs. Only what the
+    // other members ask for themselves is surely not the folder's.
+    if !withheld.is_empty() {
+        let apart = Withheld::new(withheld);
+        let mut dropped = 0;
+        for p in &mut projects {
+            p.members.retain(|m| !apart.holds(m));
+            let all = p.packages.len();
+            p.packages.retain_mut(|p| {
+                p.used_by.retain(|u| !apart.holds(&u.member));
+                !p.used_by.is_empty()
+            });
+            dropped += all - p.packages.len();
+        }
+        if dropped > 0 {
+            let why = format!(
+                "indirect packages, since a professional folder can be what needs them: {dropped}"
+            );
+            left_out.push(LeftOut::new(".", why));
+        }
+    }
+    let more = left_out.len().saturating_sub(MAX_LEFT_OUT);
+    left_out.truncate(MAX_LEFT_OUT);
+    // Whole for those registered: [`made_without`] compares them.
+    for l in left_out.iter_mut().filter(|l| l.why != PROFESSIONAL) {
+        l.file = shown(&l.file);
+    }
+    if more > 0 {
+        left_out.push(LeftOut::new(".", format!("more that was left out: {more}")));
+    }
+    Reading { projects, left_out }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Link,
+    /// Named `.git`, whatever it is.
+    Git,
+    /// Neither: a folder, a device, or a file that is only in the cloud.
+    Other,
+}
+
+/// One listed name. Its path is relative to the repository, written with `/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub path: String,
+    pub kind: Kind,
+    pub size: u64,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Listing {
+    entries: Vec<Entry>,
+    /// What the listing itself left out.
+    notes: Vec<LeftOut>,
+}
+
+/// Lists the files with a listed name and every `.git`, without entering a link, a skipped folder,
+/// another repository or a folder that may not be read.
+fn list_host(root: &Path, withheld: &Withheld) -> Listing {
+    let mut out = Listing::default();
+    let mut folders = VecDeque::from([(root.to_path_buf(), String::new(), 0)]);
+    let (mut searched, mut unreadable, mut deep) = (0, 0, false);
+    while let Some((dir, prefix, level)) = folders.pop_front() {
+        if searched == MAX_FOLDERS {
+            out.notes.push(LeftOut::new(".", TOO_MANY_FOLDERS));
+            break;
+        }
+        searched += 1;
+        let Ok(names) = std::fs::read_dir(&dir) else {
+            unreadable += 1;
+            continue;
+        };
+        let (mut below, mut git) = (Vec::new(), false);
+        for e in names.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(kind) = e.file_type() else { continue };
+            let path = format!("{prefix}{name}");
+            if is_git(&name) {
+                git = true;
+                out.entries.push(Entry {
+                    path,
+                    kind: Kind::Git,
+                    size: 0,
+                });
+            } else if limit(&name).is_some() {
+                let meta = e.metadata().ok().filter(on_this_disk);
+                out.entries.push(Entry {
+                    path,
+                    // True for a junction too.
+                    kind: if kind.is_symlink() {
+                        Kind::Link
+                    } else if kind.is_file() && meta.is_some() {
+                        Kind::File
+                    } else {
+                        Kind::Other
+                    },
+                    size: meta.map_or(0, |m| m.len()),
+                });
+            // Not a link to a folder: that is a link and nothing else.
+            } else if kind.is_dir() && !skipped(&name) && !withheld.holds(&path) {
+                if e.metadata().is_ok_and(|m| on_this_disk(&m)) {
+                    below.push((e.path(), format!("{path}/"), level + 1));
+                } else {
+                    out.notes.push(LeftOut::new(path, FOLDER_NOT_HERE));
+                }
+            }
+        }
+        if git && level > 0 {
+            continue;
+        }
+        if level == MAX_LEVELS {
+            deep |= !below.is_empty();
+        } else {
+            folders.extend(below);
+        }
+    }
+    if deep {
+        out.notes.push(LeftOut::new(".", TOO_DEEP));
+    }
+    if unreadable > 0 {
+        out.notes.push(LeftOut::new(
+            ".",
+            format!("folders that could not be read: {unreadable}"),
+        ));
+    }
+    out
+}
+
+/// False for a file or folder that reading would download first (a cloud folder's placeholder).
+#[cfg(windows)]
+fn on_this_disk(m: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) == 0
+}
+
+#[cfg(not(windows))]
+fn on_this_disk(_: &std::fs::Metadata) -> bool {
+    true
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Selection {
+    /// The files to open with their listed sizes, by path.
+    pub files: Vec<(String, u64)>,
+    pub left_out: Vec<LeftOut>,
+}
+
+/// Decides which listed files are opened; nothing else in steward does. The listing is not
+/// trusted: every path is checked again, before anything else is done with it. `withheld`: folders
+/// below the repository that may not be read.
+pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
+    let mut out = Selection::default();
+    let withheld = Withheld::new(withheld);
+    let mut good = Vec::new();
+    for e in entries {
+        if relative(&e.path) {
+            good.push(e);
+        } else if e.kind != Kind::Git && limit(file_name(&e.path)).is_some() {
+            out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
+        }
+    }
+    let nested: HashSet<&str> = good
+        .iter()
+        .filter(|e| e.kind == Kind::Git)
+        .filter_map(|e| Some(e.path.rsplit_once('/')?.0))
+        .collect();
+    // In another repository, a skipped folder or one that may not be read.
+    let hidden = |path: &str| {
+        let mut above = path.match_indices('/').map(|(i, _)| &path[..i]);
+        withheld.holds(path) || above.any(|f| nested.contains(f) || skipped(file_name(f)))
+    };
+    for folder in &nested {
+        if !hidden(folder) && !skipped(file_name(folder)) {
+            out.left_out.push(LeftOut::new(
+                *folder,
+                "another repository; register it by itself to read it",
+            ));
+        }
+    }
+    let levels = |path: &str| path.matches('/').count();
+    let mut files = Vec::new();
+    for e in good {
+        let Some(limit) = limit(file_name(&e.path)) else {
+            continue;
+        };
+        if e.kind == Kind::Git || hidden(&e.path) {
+            continue;
+        }
+        let why = if levels(&e.path) > MAX_LEVELS {
+            "more than 8 folders down".to_string()
+        } else if e.kind == Kind::Link {
+            LINK.into()
+        } else if e.kind != Kind::File {
+            NOT_REGULAR.into()
+        } else if e.size > limit {
+            larger_than(limit)
+        } else {
+            files.push((e.path.clone(), e.size));
+            continue;
+        };
+        out.left_out.push(LeftOut::new(&e.path, why));
+    }
+    // The limits keep what is nearest the top, where a workspace has its lock file.
+    files.sort_by_cached_key(|(path, _)| (levels(path), path.clone()));
+    files.dedup_by(|a, b| a.0 == b.0);
+    if files.len() > MAX_FILES {
+        let more = files.len() - MAX_FILES;
+        out.left_out.push(LeftOut::new(
+            ".",
+            format!("files over the limit of {MAX_FILES} in one repository: {more}"),
+        ));
+        files.truncate(MAX_FILES);
+    }
+    let mut total = 0;
+    for (path, size) in files {
+        if total + size > MAX_TOTAL {
+            let why = format!("all files together are {}", larger_than(MAX_TOTAL));
+            out.left_out.push(LeftOut::new(path, why));
+        } else {
+            total += size;
+            out.files.push((path, size));
+        }
+    }
+    out.files.sort();
+    out.left_out.sort_by(|a, b| a.file.cmp(&b.file));
+    out
+}
+
+/// Reads one file of the host's repository at `root`, a path as `canonicalize` gives it. Refuses
+/// another name, a path that is not plainly below the root, a link on the way, and more than the
+/// file's limit, whatever [`select`] said.
+pub fn read_file(root: &Path, file: &str) -> Result<Vec<u8>, String> {
+    let limit = limit(file_name(file))
+        .filter(|_| relative(file))
+        .ok_or(ODD_PATH)?;
+    let mut path: PathBuf = root.to_path_buf();
+    path.extend(file.split('/'));
+    let real = std::fs::canonicalize(&path).map_err(|_| CHANGED)?;
+    if real != path {
+        return Err(LINK.into());
+    }
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| CHANGED)?;
+    if !meta.is_file() || !on_this_disk(&meta) {
+        return Err(NOT_REGULAR.into());
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| CHANGED)?;
+    if bytes.len() as u64 > limit {
+        return Err(larger_than(limit));
+    }
+    Ok(bytes)
+}
+
+/// Enters the repository at `$1` and stops unless it may be read. Every script starts with it.
+macro_rules! enter {
+    () => {
+        r#"cd -P -- "$1" 2>/dev/null || exit 3
+root=$(pwd -P)
+[ "$root" = "$1" ] || { printf '%s' "$root"; exit 4; }
+[ "$root" != "$(cd -P -- "${HOME:-/}" 2>/dev/null && pwd -P)" ] || exit 6
+[ -L .git ] || [ -e .git ] || exit 5
+"#
+    };
+}
+
+/// Checks the folder at `$1`. Exits 3 when it cannot be entered, 4 when its real path, which it
+/// prints, is another one, 5 without `.git` and 6 when it is the home folder.
+pub const CHECK_SCRIPT: &str = concat!("# steward-repo-check\n", enter!());
+
+/// Lists the repository at `$1`: `<kind> <size> <path>` and a NUL for each folder it searches,
+/// each file with a listed name and each `.git`. Opens no file. What follows `$1` are arguments of
+/// `find` that keep it out of folders ([`keep_out`]).
+pub const LIST_SCRIPT: &str = concat!(
+    "# steward-repo-list\n",
+    enter!(),
+    r#"shift
+exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
+  \( -iname .git -printf '%y %s %P\0' -prune \) -o \
+  \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
+     -o -iname fixtures -o -iname __fixtures__ -o -iname testdata \) -prune \) -o \
+  \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
+     -o -name package-lock.json -o -name pnpm-lock.yaml \) -printf '%y %s %P\0' \)
+"#
+);
+
+/// Prints the files `$2`, `$3`, ... of the repository at `$1`, each as `<size>`, a NUL and that
+/// many bytes, or as `-` and a NUL when it is not a readable regular file of at most 8 MiB
+/// at that very path.
+pub const READ_SCRIPT: &str = concat!(
+    "# steward-repo-read\n",
+    enter!(),
+    r#"shift
+for f in "$@"; do
+  if [ -f "$f" ] && [ -r "$f" ] && [ ! -L "$f" ] && [ "$(readlink -f -- "$f")" = "$root/$f" ] &&
+    size=$(stat -c %s -- "$f") && [ "$size" -le 8388608 ]; then
+    printf '%s\0' "$size"
+    head -c "$size" -- "$f"
+  else
+    printf '%s\0' -
+  fi
+done
+"#
+);
+
+/// Why the folder at `path` is refused, from how a script ended. `None`: it was entered.
+fn refused(path: &str, out: &CommandOutput) -> Option<String> {
+    Some(match out.code {
+        Some(3) => format!("{path} is not a folder steward can enter"),
+        Some(4) => moved(path, &out.stdout_text()),
+        Some(5) => no_git(path),
+        Some(6) => format!("{path} is your home folder"),
+        _ => return None,
+    })
+}
+
+/// How a script failed. Without what it printed, which can be the content of a file.
+fn failure(out: &CommandOutput) -> String {
+    CommandOutput {
+        code: out.code,
+        stdout: Vec::new(),
+        stderr: out.stderr.clone(),
+    }
+    .failure()
+}
+
+/// The arguments that keep `find` out of the folders that may not be read: `-ipath PATTERN -prune -o`
+/// for each, the characters a pattern gives a meaning escaped.
+fn keep_out(withheld: &[String]) -> Vec<String> {
+    let pattern = |folder: &String| {
+        let mut out = String::from("./");
+        for c in folder.chars() {
+            if "*?[\\".contains(c) {
+                out.push('\\');
+            }
+            out.push(c);
+        }
+        out
+    };
+    withheld
+        .iter()
+        .flat_map(|f| ["-ipath".into(), pattern(f), "-prune".into(), "-o".into()])
+        .collect()
+}
+
+/// The real path of a repository's folder in a distro, checked as [`host_folder`] does. The
+/// distro must be running.
+pub async fn wsl_folder<E: Exec>(exec: &E, path: &str) -> Result<String, String> {
+    let mut path = path.to_string();
+    // The second time with the real path the first one printed.
+    for last in [false, true] {
+        check_path(&path, false)?;
+        let out = sh(exec, CHECK_SCRIPT, &[path.as_str()])
+            .await
+            .map_err(|e| e.to_string())?;
+        if out.success() {
+            break;
+        }
+        if out.code != Some(4) || last {
+            return Err(refused(&path, &out).unwrap_or_else(|| failure(&out)));
+        }
+        path = String::from_utf8(out.stdout).map_err(|_| "its real path is not UTF-8 text")?;
+    }
+    Ok(path)
+}
+
+/// Reads the repository at the registered path `path` of a distro, which must be running, without
+/// the folders `withheld` below it, which may not be read.
+pub async fn read_wsl<E: Exec>(
+    exec: &E,
+    path: &str,
+    withheld: &[String],
+) -> Result<Reading, String> {
+    check_path(path, false)?;
+    let keep_out = keep_out(withheld);
+    let mut args = vec![path];
+    args.extend(keep_out.iter().map(String::as_str));
+    let out = sh(exec, LIST_SCRIPT, &args)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(why) = refused(path, &out) {
+        return Err(why);
+    }
+    // find exits 1 when it could not read some folder, and lists the rest.
+    let partly = out.code == Some(1) && !out.stdout.is_empty();
+    if !out.success() && !partly {
+        return Err(format!("its files could not be listed: {}", failure(&out)));
+    }
+    let mut listing = parse_listing(&out.stdout)?;
+    if partly {
+        let why = "some folders could not be read";
+        listing.notes.push(LeftOut::new(".", why));
+    }
+    let selected = select(&listing.entries, withheld);
+    let mut read = Vec::new();
+    for files in chunks(&selected.files) {
+        let mut args = vec![path];
+        args.extend(&files);
+        let out = sh(exec, READ_SCRIPT, &args)
+            .await
+            .map_err(|e| e.to_string())?;
+        if let Some(why) = refused(path, &out) {
+            return Err(why);
+        }
+        if !out.success() {
+            return Err(format!("its files could not be read: {}", failure(&out)));
+        }
+        let contents = parse_frames(&out.stdout, &files)?;
+        read.extend(files.iter().map(|f| f.to_string()).zip(contents));
+    }
+    Ok(reading(withheld, listing.notes, selected.left_out, read))
+}
+
+/// The files of each call of [`READ_SCRIPT`]. [`select`] already keeps all of them together under
+/// 24 MiB, below what one command may print.
+fn chunks(files: &[(String, u64)]) -> Vec<Vec<&str>> {
+    let mut out: Vec<Vec<&str>> = Vec::new();
+    let mut chars = MAX_PATHS;
+    for (f, _) in files {
+        // Each path is an argument of its own: a space and quotes around it.
+        let more = f.chars().count() + 3;
+        if chars + more > MAX_PATHS {
+            out.push(Vec::new());
+            chars = 0;
+        }
+        chars += more;
+        if let Some(chunk) = out.last_mut() {
+            chunk.push(f);
+        }
+    }
+    out
+}
+
+/// Parses what [`LIST_SCRIPT`] printed. All of it or nothing: a `.git` missing at its end would make
+/// another repository look like a part of this one.
+fn parse_listing(bytes: &[u8]) -> Result<Listing, String> {
+    let mut out = Listing::default();
+    if bytes.len() as u64 >= OUTPUT_LIMIT {
+        return Err("it has too many files and folders to list".into());
+    }
+    if bytes.is_empty() {
+        return Ok(out);
+    }
+    let bad = "the list of its files is incomplete or unrecognized";
+    let mut deep = false;
+    // The root is not listed; the last name ends with a NUL too.
+    for record in bytes.strip_suffix(b"\0").ok_or(bad)?.split(|b| *b == 0) {
+        let record = String::from_utf8_lossy(record);
+        let mut fields = record.splitn(3, ' ');
+        let (Some(kind), Some(size), Some(path)) = (fields.next(), fields.next(), fields.next())
+        else {
+            return Err(bad.into());
+        };
+        let size = size.parse().map_err(|_| bad)?;
+        let kind = match kind {
+            _ if is_git(file_name(path)) => Kind::Git,
+            "d" if limit(file_name(path)).is_none() => {
+                deep |= path.matches('/').count() >= MAX_LEVELS;
+                continue;
+            }
+            "f" => Kind::File,
+            "l" => Kind::Link,
+            _ => Kind::Other,
+        };
+        out.entries.push(Entry {
+            path: path.to_string(),
+            kind,
+            size,
+        });
+    }
+    if deep {
+        out.notes.push(LeftOut::new(".", TOO_DEEP));
+    }
+    Ok(out)
+}
+
+/// Takes apart what [`READ_SCRIPT`] printed for `files`. Refuses all of it when it does not add
+/// up, since no file's content can be trusted then.
+fn parse_frames(mut bytes: &[u8], files: &[&str]) -> Result<Vec<Result<Vec<u8>, String>>, String> {
+    let bad = "what the distro sent for its files does not add up; try again";
+    let mut out = Vec::new();
+    for f in files {
+        let end = bytes.iter().position(|b| *b == 0).ok_or(bad)?;
+        let (size, rest) = (&bytes[..end], &bytes[end + 1..]);
+        if size == b"-" {
+            out.push(Err(CHANGED.to_string()));
+            bytes = rest;
+            continue;
+        }
+        let digits = !size.is_empty() && size.iter().all(u8::is_ascii_digit);
+        let size: usize = std::str::from_utf8(size)
+            .ok()
+            .filter(|_| digits)
+            .and_then(|s| s.parse().ok())
+            .ok_or(bad)?;
+        let content = rest.get(..size).ok_or(bad)?;
+        bytes = &rest[size..];
+        let limit = limit(file_name(f)).unwrap_or(0);
+        out.push(if size as u64 > limit {
+            Err(larger_than(limit))
+        } else {
+            Ok(content.to_vec())
+        });
+    }
+    if !bytes.is_empty() {
+        return Err(bad.into());
+    }
+    Ok(out)
+}
+
+/// The projects in a repository's files (path below the repository, content), and what steward
+/// could not use of them. Pure.
+///
+/// On a thread of its own for its stack: `toml` accepts 80 tables in each other with 80 names in
+/// each key, so about 6,600 levels from a few hundred bytes, and reads and drops them recursively.
+/// That overflows a usual stack, which ends the process.
+pub fn parse(files: &[(String, Vec<u8>)]) -> (Vec<Project>, Vec<LeftOut>) {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(STACK)
+            .spawn_scoped(scope, || parse_here(files))
+            .ok()
+            .and_then(|t| t.join().ok())
+    })
+    .unwrap_or_else(|| {
+        (
+            Vec::new(),
+            vec![LeftOut::new(".", "its files could not be parsed")],
+        )
+    })
+}
+
+fn parse_here(files: &[(String, Vec<u8>)]) -> (Vec<Project>, Vec<LeftOut>) {
+    let mut out = Parsed::default();
+    cargo::projects(files, &mut out);
+    let mut covered = HashSet::new();
+    npm::locks(files, &mut covered, &mut out);
+    pnpm::locks(files, &mut covered, &mut out);
+    npm::manifests(files, &covered, &mut out);
+    out.projects
+        .sort_by(|a, b| (&a.dir, a.manager.as_str()).cmp(&(&b.dir, b.manager.as_str())));
+    out.left_out.sort_by(|a, b| a.file.cmp(&b.file));
+    (out.projects, out.left_out)
+}
+
+#[derive(Default)]
+struct Parsed {
+    projects: Vec<Project>,
+    left_out: Vec<LeftOut>,
+    uses: Uses,
+}
+
+/// How many declared dependencies the repository's files have so far. A file that is left out for
+/// having too many does not count, so it takes no other file with it.
+#[derive(Default, Clone, Copy)]
+struct Uses(usize);
+
+impl Uses {
+    /// Counts `n` more, before they are looked up or stored.
+    fn count(&mut self, n: usize) -> Result<(), String> {
+        self.0 += n;
+        if self.0 > MAX_USES {
+            return Err(format!(
+                "more than {MAX_USES} dependencies declared in one repository"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// What one file gave: the project, still without its packages, the packages, and how much was
+/// left out.
+type Found = (Project, Vec<Package>, usize);
+
+impl Parsed {
+    /// Adds the project `build` makes of `file`, or leaves the file out with its reason. Returns the
+    /// project's members.
+    fn attempt(
+        &mut self,
+        file: &str,
+        build: impl FnOnce(&mut Uses) -> Result<Found, String>,
+    ) -> Vec<String> {
+        let mut uses = self.uses;
+        match build(&mut uses) {
+            Ok((project, found, bad)) => {
+                self.uses = uses;
+                let members = project.members.clone();
+                self.add(file, project, found, bad);
+                members
+            }
+            Err(why) => {
+                self.left_out.push(LeftOut::new(file, why));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Adds the project `file` describes. `bad`: how much of it was already left out.
+    fn add(&mut self, file: &str, mut project: Project, found: Vec<Package>, mut bad: usize) {
+        project.members.sort();
+        project.members.dedup();
+        let mut merged: BTreeMap<(String, Option<String>, Origin), Vec<Use>> = BTreeMap::new();
+        for mut p in found {
+            let valid = |v: &String| v.len() <= 256 && compare(Scheme::Semver, v, v).is_some();
+            // Without a lock file no package has a version.
+            let versioned = project.lock.is_some()
+                && matches!(
+                    p.origin,
+                    Origin::Public | Origin::Unnamed | Origin::Registry
+                );
+            p.version = p.version.filter(valid);
+            if !valid_name(project.manager, &p.name) || versioned && p.version.is_none() {
+                bad += 1;
+                continue;
+            }
+            merged
+                .entry((p.name, p.version, p.origin))
+                .or_default()
+                .extend(p.used_by);
+        }
+        project.packages = merged
+            .into_iter()
+            .map(|((name, version, origin), mut used_by)| {
+                used_by.sort();
+                used_by.dedup();
+                Package {
+                    name,
+                    version,
+                    origin,
+                    used_by,
+                }
+            })
+            .collect();
+        self.projects.push(project);
+        if bad > 0 {
+            let why = format!(
+                "entries left out for a name, a version or a folder steward does not accept: {bad}"
+            );
+            self.left_out.push(LeftOut::new(file, why));
+        }
+    }
+}
+
+/// The files named `name`, each parsed with `parse`; the others are left out with their reason.
+fn each<'a, T>(
+    files: &'a [(String, Vec<u8>)],
+    name: &str,
+    out: &mut Parsed,
+    parse: impl Fn(&'a str) -> Result<T, String>,
+) -> Vec<(&'a str, T)> {
+    let mut parsed = Vec::new();
+    for (path, bytes) in files.iter().filter(|(p, _)| file_name(p) == name) {
+        let text = std::str::from_utf8(bytes)
+            .map_err(|_| "not UTF-8 text".to_string())
+            .map(|t| t.strip_prefix('\u{feff}').unwrap_or(t));
+        match text.and_then(&parse) {
+            Ok(t) => parsed.push((path.as_str(), t)),
+            Err(why) => out.left_out.push(LeftOut::new(path, why)),
+        }
+    }
+    parsed
+}
+
+fn too_many_packages(n: usize) -> Result<(), String> {
+    if n > MAX_PACKAGES {
+        return Err(format!("more than {MAX_PACKAGES} packages"));
+    }
+    Ok(())
+}
+
+fn too_many_declared(n: usize) -> Result<(), String> {
+    if n > MAX_DECLARED {
+        return Err(format!("more than {MAX_DECLARED} dependencies declared"));
+    }
+    Ok(())
+}
+
+/// Why a lock file of another format version is left out. Its version is quoted only when it is a
+/// number.
+fn unknown_version(version: Option<&str>, reads: &str) -> String {
+    let number = |v: &&str| {
+        v.len() <= 10 && !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    };
+    match version.filter(number) {
+        Some(v) => format!("lock file version {v}, which steward does not read (it reads {reads})"),
+        None => format!("a lock file without a version steward knows (it reads {reads})"),
+    }
+}
+
+/// A declared version range, unless it has a character no plain range has: an address or a path
+/// can hold a token.
+fn requirement(declared: &str) -> Option<String> {
+    let plain = |c: char| c.is_ascii_alphanumeric() || " .*^~<>=|,+-".contains(c);
+    (!declared.is_empty() && declared.len() <= 100 && declared.chars().all(plain))
+        .then(|| declared.to_string())
+}
+
+/// The names crates.io or the npm registry accepts, like `steward_online::parse::package_url`.
+fn valid_name(manager: Manager, name: &str) -> bool {
+    let chars = |s: &str, extra: &str| {
+        !s.is_empty()
+            && !s.starts_with('.')
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    name.len() <= 214
+        && match (manager, name.strip_prefix('@')) {
+            (Manager::Cargo, _) => chars(name, "-_"),
+            (_, Some(scoped)) => scoped
+                .split_once('/')
+                .is_some_and(|(scope, n)| chars(scope, "-_.~") && chars(n, "-_.~")),
+            (_, None) => chars(name, "-_.~"),
+        }
+}

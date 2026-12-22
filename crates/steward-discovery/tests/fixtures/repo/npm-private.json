@@ -1,0 +1,79 @@
+{
+  "name": "private-app",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "private-app",
+      "dependencies": {
+        "@acme/ui": "^2.0.0",
+        "alias": "npm:real@^1.0.0",
+        "bundler": "1.0.0",
+        "impostor": "1.0.0",
+        "shared": "file:../shared",
+        "tarball": "https://files.acme.example/tarball-1.0.0.tgz?token=hunter2",
+        "unresolved": "~3.0.0"
+      }
+    },
+    "../shared": {
+      "version": "0.4.0"
+    },
+    "node_modules/@acme/ui": {
+      "version": "2.1.0",
+      "resolved": "https://build:hunter2@npm.acme.example/@acme/ui/-/ui-2.1.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/@types/node": {
+      "version": "24.0.0",
+      "resolved": "https://registry.npmjs.org/@types%2fnode/-/node-24.0.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/alias": {
+      "name": "real",
+      "version": "1.4.0",
+      "resolved": "https://registry.npmjs.org/real/-/real-1.4.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/bundler": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/bundler/-/bundler-1.0.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/bundler/node_modules/inside": {
+      "version": "5.0.0",
+      "inBundle": true,
+      "resolved": "https://registry.npmjs.org/inside/-/inside-5.0.0.tgz"
+    },
+    "node_modules/impostor": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/another/-/another-1.0.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/lookalike": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org.acme.example/lookalike/-/lookalike-1.0.0.tgz",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/odd version": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/odd/-/odd-1.0.0.tgz"
+    },
+    "node_modules/shared": {
+      "resolved": "../shared",
+      "link": true
+    },
+    "node_modules/tarball": {
+      "version": "1.0.0",
+      "resolved": "https://files.acme.example/tarball-1.0.0.tgz?token=hunter2",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/unresolved": {
+      "version": "3.0.5",
+      "integrity": "sha512-AAAA"
+    },
+    "node_modules/versionless": {
+      "version": "latest",
+      "resolved": "https://registry.npmjs.org/versionless/-/versionless-1.0.0.tgz"
+    }
+  }
+}

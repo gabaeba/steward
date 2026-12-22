@@ -14,19 +14,21 @@ use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
 use steward_app::policy::{self, Policy};
+use steward_app::repos::{self, Repository};
 use steward_app::settings::UpdateSettings;
 use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{Judged, Label, NOT_JUDGED, Updates, explanation, same_update};
 use steward_app::{EnvironmentRow, ScanOutcome, ScanResult, maintain};
 use steward_core::diff::{Changes, Direction};
 use steward_core::evidence::Evidence;
+use steward_core::repo::{Origin, Package, Project};
 use steward_core::text::{format_day as day, format_utc};
 use steward_core::{
     CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
     ScanReport, Severity,
 };
 use steward_discovery::wsl::{Disposition, WslDistro};
-use steward_store::{ActionEvent, ActionState, StoredScan};
+use steward_store::{ActionEvent, ActionState, StoredReading, StoredScan};
 
 const KINDS: [ComponentKind; 4] = [
     ComponentKind::Tool,
@@ -1622,6 +1624,250 @@ pub fn print_revoked(gone: &Authorization, path: &Path, json: bool) {
             path.display()
         );
     }
+}
+
+pub fn print_repositories_path(path: &Path, json: bool) {
+    let exists = path.exists();
+    if json {
+        print_json(&json!({ "repositories": path, "exists": exists }));
+    } else if exists {
+        println!("{}", path.display());
+    } else {
+        println!(
+            "{} (does not exist; no repository is registered)",
+            path.display()
+        );
+    }
+}
+
+/// `host D:\code, personal`.
+fn repository_text(r: &Repository) -> String {
+    let offline = if r.read_offline { ", read offline" } else { "" };
+    format!("{} {}, {}{offline}", r.environment, r.path, r.kind.as_str())
+}
+
+pub fn print_repository_added(r: &Repository, file: &Path, json: bool) {
+    if json {
+        print_json(&json!({ "repositories": file, "added": r }));
+        return;
+    }
+    println!(
+        "Registered {} ({}) in {}.",
+        r.name,
+        repository_text(r),
+        file.display()
+    );
+    if r.readable() {
+        println!(
+            "Nothing in it was read yet; run `steward repo scan {}`.",
+            r.name
+        );
+    } else {
+        println!("steward will not read it: {}.", repos::PROFESSIONAL);
+    }
+}
+
+pub fn print_repository_removed(r: &Repository, file: &Path, json: bool) {
+    if json {
+        print_json(&json!({ "repositories": file, "removed": r }));
+    } else {
+        println!(
+            "Removed {} ({}) from {}, with its reading. Its folder was not touched.",
+            r.name,
+            repository_text(r),
+            file.display()
+        );
+    }
+}
+
+pub fn print_repositories(
+    rows: &[(&Repository, Option<StoredReading>)],
+    file: &Path,
+    exists: bool,
+    json: bool,
+) {
+    if json {
+        let entries: Vec<Value> = rows
+            .iter()
+            .map(|(r, last)| {
+                let mut v = json!(r);
+                v["readable"] = json!(r.readable());
+                v["last_read"] = json!(last.as_ref().map(|s| format_utc(s.read_at_ms)));
+                v
+            })
+            .collect();
+        print_json(&json!({ "repositories": file, "exists": exists, "entries": entries }));
+        return;
+    }
+    if rows.is_empty() {
+        println!(
+            "No repository is registered. `steward repo add <PATH> --personal` or \
+             `--professional` registers one."
+        );
+    }
+    for (r, last) in rows {
+        println!("{}: {}", r.name, repository_text(r));
+        match last {
+            Some(s) => println!(
+                "  read {}: {}",
+                format_utc(s.read_at_ms),
+                count(s.reading.projects.len(), "project")
+            ),
+            None if r.readable() => {
+                println!("  not read yet; run `steward repo scan {}`", r.name);
+            }
+            None => println!("  not read: {}", repos::PROFESSIONAL),
+        }
+    }
+}
+
+fn count(n: usize, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+}
+
+pub fn print_repository_scans(results: &[(Repository, repos::Outcome)], json: bool) {
+    if json {
+        let results: Vec<Value> = results
+            .iter()
+            .map(|(r, o)| {
+                let mut v = json!(r);
+                match o {
+                    repos::Outcome::Read(s) => {
+                        v["state"] = json!("read");
+                        v["read_at"] = json!(format_utc(s.read_at_ms));
+                        v["reading"] = json!(s.reading);
+                    }
+                    repos::Outcome::NotAllowed => {
+                        v["state"] = json!("not_read");
+                        v["why"] = json!(repos::PROFESSIONAL);
+                    }
+                    repos::Outcome::Failed(why) => {
+                        v["state"] = json!("failed");
+                        v["why"] = json!(why);
+                    }
+                }
+                v
+            })
+            .collect();
+        print_json(&json!({ "results": results }));
+        return;
+    }
+    if results.is_empty() {
+        println!("No repository is registered; see `steward repo add --help`.");
+    }
+    for (r, o) in results {
+        match o {
+            repos::Outcome::Read(s) => {
+                print!("{}", reading_text(r, s, |_| false));
+                println!("  `steward repo show {}` lists the packages.", r.name);
+            }
+            repos::Outcome::NotAllowed => println!("{}: not read: {}", r.name, repos::PROFESSIONAL),
+            repos::Outcome::Failed(why) => println!("{}: not read: {why}", r.name),
+        }
+    }
+}
+
+pub fn print_repository(
+    r: &Repository,
+    s: &StoredReading,
+    all: bool,
+    search: Option<&str>,
+    json: bool,
+) {
+    let search = search.map(str::to_lowercase);
+    let listed = |p: &Package| {
+        (all || !p.used_by.is_empty())
+            && search
+                .as_deref()
+                .is_none_or(|t| p.name.to_lowercase().contains(t))
+    };
+    if json {
+        let mut v = json!(r);
+        let mut reading = s.reading.clone();
+        for p in &mut reading.projects {
+            p.packages.retain(listed);
+        }
+        v["read_at"] = json!(format_utc(s.read_at_ms));
+        v["reading"] = json!(reading);
+        for (p, all) in v["reading"]["projects"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .zip(&s.reading.projects)
+        {
+            p["package_count"] = json!(all.packages.len());
+            p["direct_count"] = json!(direct(all));
+        }
+        print_json(&v);
+        return;
+    }
+    print!("{}", reading_text(r, s, listed));
+}
+
+/// How many packages the project's members ask for themselves.
+fn direct(p: &Project) -> usize {
+    p.packages.iter().filter(|p| !p.used_by.is_empty()).count()
+}
+
+/// A reading in words, with the packages `listed` picks.
+fn reading_text(r: &Repository, s: &StoredReading, listed: impl Fn(&Package) -> bool) -> String {
+    let mut out = format!(
+        "{}: {}, read {}\n",
+        r.name,
+        repository_text(r),
+        format_utc(s.read_at_ms)
+    );
+    if s.reading.projects.is_empty() {
+        out.push_str("  no Cargo, npm or pnpm project found\n");
+    }
+    for p in &s.reading.projects {
+        let lock = match &p.lock {
+            Some(l) => format!("{} (format {})", l.file, l.version),
+            None => "no lock file read: only what the manifests declare".into(),
+        };
+        out.push_str(&format!("  {}: {}, {lock}\n", p.dir, p.manager.as_str()));
+        out.push_str(&format!(
+            "    {}, {} direct; members: {}\n",
+            count(p.packages.len(), "package"),
+            direct(p),
+            if p.members.is_empty() {
+                "none found".into()
+            } else {
+                p.members.join(", ")
+            }
+        ));
+        for p in p.packages.iter().filter(|p| listed(p)) {
+            let mut about: Vec<String> = Vec::new();
+            for u in &p.used_by {
+                let text = match &u.requirement {
+                    Some(req) => format!("{} {req}", u.kind.as_str()),
+                    None => u.kind.as_str().to_string(),
+                };
+                if !about.contains(&text) {
+                    about.push(text);
+                }
+            }
+            if about.is_empty() {
+                about.push("indirect".into());
+            }
+            if p.origin != Origin::Public {
+                about.push(p.origin.text().into());
+            }
+            out.push_str(&format!(
+                "      {} {}  {}\n",
+                p.name,
+                p.version.as_deref().unwrap_or("(no version)"),
+                about.join("; ")
+            ));
+        }
+    }
+    if !s.reading.left_out.is_empty() {
+        out.push_str("  left out:\n");
+    }
+    for l in &s.reading.left_out {
+        out.push_str(&format!("    {}: {}\n", l.file, l.why));
+    }
+    out
 }
 
 /// What `steward maintain` lists before it asks: each action to run with its command and

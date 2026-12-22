@@ -25,11 +25,11 @@ front ends depend on `steward-online` for that type and for `Source`.
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks) | do IO or depend on an OS |
-| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history | know about platforms |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds) | do IO or depend on an OS |
+| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers) | write files or settings, or start anything that keeps running |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `theme` (the built-in themes, contrast, colors and sizes by role), `view` (the window's state and frame, with `ui` for the shared controls and `pages`, `dialogs`, `prefs` and `editor` for what it shows), `assets` (icons and the lookout drawing), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -469,6 +469,67 @@ run. `one` is synchronous (the CLI blocks on its runtime inside it), and every a
 through `apply::approved`, so the lock, recovery, the crash wait and the history are the same
 as for `steward apply`; the lock is taken and released per action.
 
+## Registered repositories (`steward_app::repos`, `steward_discovery::repo`)
+
+`repositories.json` sits beside the resolved settings file (`repos::path(config)`). A missing file
+means none. `Repositories::load` is strict: `deny_unknown_fields` on the file and on each entry, a
+field given twice refused, a BOM tolerated, and each entry checked (name, environment, the text of
+the path with `check_path`, `read_offline` only on a professional one, no name or folder twice). Every
+error names the file and the entry's number. `add` and `remove` load the file first and write it
+with `settings::write_atomic`.
+
+`Repository::readable` is the one decision about whether steward may look into a folder: personal, or
+professional with `read_offline`. `add` of a readable one checks the folder and stores its real path;
+of another it only makes the path absolute as text. Every `repo` command that opens the database
+first deletes the readings no entry allows any more (`Repositories::allows`, which the export uses
+too). `add` loads the file again after looking at the folder, so a change made meanwhile is kept.
+
+`Repository::place` is where an entry's folder is, from its text: environment and path parts, with
+`/mnt/<letter>` of a distro as the host's drive on Windows. It finds the same folder registered twice,
+and the folders inside a repository that are registered as professional and may not be read
+(`withheld`). Those are not entered, and `select` drops whatever a listing still has of them. With one,
+only the packages that the members read ask for themselves are kept, because a lock file does not say
+which indirect ones are the folder's. The reading names each folder it left out, and a stored one that
+does not name all of today's is deleted (`made_without`).
+
+A reading (`repos::scan`, `steward repo scan`):
+
+1. Where. The environment steward runs in is read with `read_host`. On Windows a `wsl:` entry is read
+   with `read_wsl` through `WslExec`, only when `wsl.exe --list --verbose`, read right before, says the
+   distro is running. Any other environment is refused with its reason.
+2. The folder. Its real path must be the registered one, not a root, not the home folder, on a local
+   disk, with `.git` at its top (`host_folder`, and the start of each script).
+3. The listing. The host walks with `read_dir` and never enters a link or a junction; a distro runs
+   `LIST_SCRIPT` (`find` with `-printf`, NUL-separated, on one file system, kept out of withheld folders
+   by `-ipath` arguments). Both give entries of path, kind (file, link, `.git`, other) and size. A
+   Windows file that is only in the cloud is "other", and such a folder is not entered. The host's walk
+   stops after 20,000 folders and says so; `find` is bounded by the 15 s timeout, and a listing as long
+   as the output `exec` takes is refused, since its end may be missing.
+4. The choice. `select` is pure and alone decides what is opened. It checks every path again
+   before it does anything else with it (at most 512 bytes and 32 parts, relative, no empty, `.` or `..`
+   part, no control character, backslash or colon), takes only the five names, leaves out skipped and
+   withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
+   8 folder levels, 400 files, 8 MiB per lock file, 1 MiB per
+   manifest, 24 MiB together. Files nearest the top are kept first.
+5. The reading. On the host `read_file` requires that the file's real path is its listed one, then
+   reads at most the limit and one byte. In a distro `READ_SCRIPT` gets the paths as positional
+   arguments, at most 16,000 characters of them per call, checks each the same way and prints
+   `<size>`, a NUL and the content. The answer is refused as a whole when its sizes do not add up.
+6. The parsers. `parse(files)` gives the projects and what was left out, from bytes alone.
+   `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3 and `pnpm-lock.yaml` 9 (its last YAML document).
+   Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
+   project without a lock file, and its packages have no version. The parsers run on a thread with a
+   64 MiB stack: `toml` accepts about 6,600 levels from a few hundred bytes and reads and drops them
+   recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
+   100,000 declared dependencies in all files of a repository that are kept; a file over one of these is left out. At
+   most 200 lines say what was left out.
+
+`Origin` says where a package came from. `Public` needs a lock file that names exactly one of
+crates.io's two sources, or an address on registry.npmjs.org with this very name. Another registry,
+git, a download address, a local folder and "registry not known" are told apart, and no address, hash or path
+from a lock file is kept. Names must be ones the ecosystem accepts, versions SemVer, requirements
+plain ranges.
+
 ## Settings (`steward_app::settings`)
 
 One JSON file, `config.json` in the platform's configuration directory
@@ -508,8 +569,9 @@ expected findings apart, and `scan` counts only the others.
 `schema_version`, `exported_at`, the machines (hostname and hardware
 summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
-findings, plus every evidence row, every failed attempt and the action history in the order it
-was recorded (`actions`). `steward data export` prints it or writes it to `--output`
+findings, plus every evidence row, every failed attempt, the action history in the order it
+was recorded (`actions`) and the last reading of each repository that `repositories.json` still
+allows (`repositories`). An invalid `repositories.json` stops the export. `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
 
 ## Desktop window (`steward-gui`)
@@ -941,7 +1003,7 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts` and `action_history`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history` and `repository_readings`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -957,6 +1019,7 @@ only.
 | 7 | Deletes the `evidence` rows of endoflife.date, which now also say when a release line started. The facts of the other sources did not change, so their answers stay. |
 | 8 | New table `failed_attempts`: one row per question of a check that got no answer (`url`, `ecosystem`, `package`, `version`, the primary key) with `source`, `why` (cleaned, at most 500 bytes), `failed_at` and `asked` (whether the request was sent). A later failure replaces the row, an answer to the question deletes it, and it is deleted 90 days after it failed. |
 | 9 | New table `action_history`: one row per step of a maintenance action (`action_id`, `state` checked against `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`, `at`, `machine`, `environment`, `key`, `manager`, `package`, `installed`, `target`, `argv` as JSON, `exit_code`, `duration_ms`, `detail` cleaned and at most 500 bytes), indexed by `action_id`. Append-only: triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id (which `INSERT OR REPLACE` would otherwise turn into a silent delete). No foreign key, never pruned; `steward data delete` removes it with the file. |
+| 10 | New table `repository_readings (environment, path, read_at, report)`, primary key `(environment, path)`: the last reading of each registered repository, `report` as JSON (`steward_core::repo::Reading`). Replaced by the next reading, deleted when no entry of `repositories.json` allows it any more. |
 
 ## Environments
 

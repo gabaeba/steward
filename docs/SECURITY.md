@@ -54,8 +54,9 @@ nothing it does not have to, and keep what it learns local.
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It asks for steward's own feed only when the user presses Check for updates, and downloads and installs a newer steward only when the user presses Install steward X (see "Updates"). It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs a package manager only after the user pressed Approve and run under an action's full disclosure, through `steward_app::apply::approved` with the same rules as `steward apply` (the plan made again, the lock, the preconditions, the runner, the history; see "Maintenance actions"); the command's output is drawn as cleaned plain text and never stored. While an action runs the window refuses to close and to start anything else. It runs no other command of its own besides the scan's probes and, after Install steward X, the update's own steps (the setup, msiexec, `tar`, and the new copy it starts before quitting): "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | Desktop window ↔ a theme file the user imports | Untrusted. At most 64 KiB is read and parsed as JSON; it must have steward's marker, a name (control and direction characters removed, 60 characters at most) and nine `#rrggbb` colors, and nothing else in it is used (`steward_app::appearance::import_theme`). It names no file, address or font, so it can change only colors, and text stays readable whatever they are. The same checks apply to custom themes in the settings file. An export goes only where the save dialog says. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
+| steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: five file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
-| AI providers, privileged execution, registered repos, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
+| AI providers, privileged execution, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
 
 ## Threats
 
@@ -72,7 +73,7 @@ nothing it does not have to, and keep what it learns local.
 | Privilege escalation | No elevation code. Programs run with the user's rights. An MSI update runs msiexec, whose Windows Installer asks for administrator rights itself; steward never does. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
 | Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. The one thing steward runs from a download is a newer steward, and only a file whose signature verified with the key built into steward, after the user's yes; the feed can name a version and signatures, never a command, a path or an address. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
-| Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. | Registered repos (Phase 4) only when the user registers them. |
+| Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. A repository is read only when the user registered it, and in it only files with one of five names (see "Registered repositories"). `.env`, `.npmrc` and every other file are never opened. | Configuration files (Phase 4, milestone 4) only one by one, when the user registers them. |
 
 ## Maintenance actions (Phase 3)
 
@@ -200,6 +201,45 @@ yourself has those effects, whatever steward checked.
 - What is recorded: the approval row's detail starts with `authorized by <id> (<what it allows>)`
   and says how maintenance was started. Creating and revoking an authorization are not recorded
   in the database; the file's `created` and the approval rows are the record.
+
+## Registered repositories (Phase 4)
+
+What is read:
+
+- Only a folder the user registered with `steward repo add` or in `repositories.json`, and only when
+  `steward repo scan` is run. `steward scan` and `steward check` never look at repositories.
+- A professional repository is not read, and its folder not even looked at, unless its entry says
+  `"read_offline": true`. There is no default kind, and an invalid file stops every command that uses
+  it.
+- When such a folder lies inside a personal repository, reading that one leaves it out: steward does not
+  enter it, and keeps only the packages that the other members ask for themselves, since a lock file of
+  the repository can list the folder's own package and what it needs. A personal repository inside a
+  professional folder is read, because its own entry says so.
+- The folder needs `.git` at its top. A drive or file system root, the home folder and a network path
+  are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
+  real path; a registered path that leads through a link is refused at every reading.
+- In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` and
+  `pnpm-lock.yaml` are opened. Hidden folders, `node_modules`, `target`, `vendor`, `dist` and folders of
+  test data are skipped, other repositories inside it are skipped and named, links are never followed,
+  and a file or folder that would first be downloaded from a cloud folder is left alone.
+- In a WSL distro steward runs only `/bin/sh` with its own fixed scripts, which use `find`, `readlink`,
+  `stat` and `head`, and only while `wsl.exe --list` says the distro is running. Paths travel as
+  positional arguments. Docker Desktop's distros are refused.
+
+A hostile file cannot end steward or fill the memory: sizes, counts and names are bounded, and a file
+over a limit is left out by name.
+
+What is stored, in the local database and in an export: the repository's path, and of its last reading
+the project folders, the package names, versions and requirements, and a word for where each package
+came from. Never an address, a token, a hash or a path from a lock file. A name or a version the
+ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
+
+An export leaves out a reading that `repositories.json` does not allow any more, and stops when that file
+is invalid.
+
+A package counts as public, which a later online check will need, only when its lock file names the
+public registry for it. Whatever is unclear counts as private, and so does everything in a project
+without a usable lock file.
 
 ## Network access (Phase 2)
 
@@ -555,6 +595,30 @@ and cannot change a classification or start an action.
 - The window refuses to close while an action runs, but ending its process (Task Manager, a
   shutdown) does what closing the terminal does: the command may run on, the history keeps it
   open until the next action's recovery, and the window, opened again, names it as open.
+- A repository's file is checked and then opened by its path: a program that swaps it for a link in
+  between, while steward reads, can make steward read another file of the user. Only
+  package names, versions and folder names that parse out of it would be kept.
+- A distro that stops between the check that it is running and the reading of a repository is started
+  again by `wsl.exe`. A drive letter mapped to a distro's share, or a link that leads there, can start
+  the distro too: steward sees where it leads only by asking Windows for the real path, and refuses it
+  then.
+- Any program running as the user can write `repositories.json` and so allow a professional repository
+  to be read, offline.
+- To leave a professional folder out of a personal repository steward compares the text of their paths,
+  because it does not look at a professional folder. A professional entry whose path leads through a
+  link or uses a short Windows name (`CLIENT~1`), and a distro that mounts Windows drives somewhere other
+  than `/mnt`, are not recognized as the same folder.
+- The other members of a personal repository can name a professional folder's package in their own
+  manifests. That name stays, as a local folder's.
+- npm's documentation calls `registry.npmjs.org` in a lock file a stand-in for the registry that is
+  configured. When a project uses another registry that hands such addresses on, a private package can
+  look public.
+- A cloud folder that is only filled when it is opened is left alone when its provider marks it so. One
+  without the mark is not recognized, and listing it can download it.
+- A crate or npm package counts as public by where its lock file says it came from. The name of a
+  private package on npmjs.com counts as public, since its address is the same. So does a crate from a
+  registry that `.cargo/config.toml` puts in the place of crates.io, since Cargo still writes crates.io
+  into the lock file and steward does not read that file.
 - Any program running as the user can write `authorizations.json`, as it can `policies.json`
   and the settings: a valid entry it adds is honoured by the next `steward maintain`, which
   still lists each action with its authorization and asks before it runs anything.

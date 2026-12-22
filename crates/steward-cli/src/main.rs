@@ -12,6 +12,7 @@ use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::CheckOptions;
 use steward_app::maintain;
 use steward_app::policy::{self, Policy};
+use steward_app::repos::{self, Repositories};
 use steward_app::settings::{self, Settings};
 use steward_app::update::{self, Latest};
 use steward_app::updates::{Label, Updates, updates};
@@ -223,6 +224,16 @@ enum Command {
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Option<String>,
     },
+    /// Register repositories and show which packages they use.
+    ///
+    /// Offline: reads the lock files and manifests of Cargo, npm and pnpm in the folders you
+    /// register, and nothing else in them. It runs nothing from a repository, no package manager
+    /// either, and writes nothing into it. `steward scan` and `steward check` leave repositories
+    /// out. They are listed in repositories.json beside the settings file.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
     /// Locate, export or delete local data.
     Data {
         #[command(subcommand)]
@@ -239,7 +250,8 @@ enum Command {
 enum DataCommand {
     /// Print the database path.
     Path,
-    /// Write every environment, its retained scans and its expected findings as one JSON document.
+    /// Write every environment, its retained scans and its expected findings, and the last reading
+    /// of each registered repository, as one JSON document.
     Export {
         /// Write to this file instead of standard output.
         #[arg(long, value_name = "FILE")]
@@ -248,15 +260,64 @@ enum DataCommand {
         #[arg(long, requires = "output")]
         force: bool,
     },
-    /// Delete the database (scans, stored answers and the history of maintenance actions) and
-    /// steward's probe directory. On Windows, deleting the default
+    /// Delete the database (scans, stored answers, the history of maintenance actions and the
+    /// readings of repositories) and steward's probe directory. On Windows, deleting the default
     /// database also removes the desktop window's notification registration. The settings,
-    /// policies.json and authorizations.json stay.
+    /// policies.json, authorizations.json and repositories.json stay.
     Delete {
         /// Confirm deletion.
         #[arg(long)]
         yes: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum RepoCommand {
+    /// Register a repository's folder. Reads no file in it.
+    ///
+    /// The folder must have .git at its top. A professional repository is never read, and its
+    /// folder not even looked at, unless you pass --read-offline.
+    #[command(group = clap::ArgGroup::new("kind").required(true))]
+    Add {
+        /// The folder. For --env wsl:NAME, its path inside the distro.
+        path: String,
+        /// Your own: steward reads it when you ask.
+        #[arg(long, group = "kind")]
+        personal: bool,
+        /// For work: steward does not read it.
+        #[arg(long, group = "kind")]
+        professional: bool,
+        /// Allow steward to read the professional repository, offline.
+        #[arg(long)]
+        read_offline: bool,
+        /// Where the folder is (default: the environment steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
+        /// What to call it (default: the folder's name).
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// List the registered repositories and when each was last read.
+    List,
+    /// Read the named repositories, or all, and keep what they use in place of the last reading.
+    Scan {
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
+    },
+    /// Show what a repository uses, from its last reading.
+    Show {
+        name: String,
+        /// Also list the packages that only other packages need.
+        #[arg(long)]
+        all: bool,
+        /// Only packages with this in their name, without case.
+        #[arg(long, value_name = "TEXT")]
+        search: Option<String>,
+    },
+    /// Forget a repository and its reading. Its folder is not touched.
+    Remove { name: String },
+    /// Print the repository file path and whether it exists.
+    Path,
 }
 
 #[derive(Subcommand)]
@@ -471,6 +532,7 @@ fn main() -> Result<()> {
             output::print_policy(&Policy::load(&path)?, &path, cli.json);
             Ok(())
         }
+        Command::Repo { command } => repo(&db, &config()?, command, cli.json),
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
             command: DataCommand::Path,
@@ -480,16 +542,16 @@ fn main() -> Result<()> {
         }
         Command::Data {
             command: DataCommand::Export { output, force },
-        } => export(&db, output.as_deref(), force, cli.json),
+        } => export(&db, &config()?, output.as_deref(), force, cli.json),
         Command::Data {
             command: DataCommand::Delete { yes },
         } => {
-            // Kept, and said so: it still lets `steward maintain` run actions.
-            let kept = config()
-                .ok()
-                .map(|c| authorize::path(&c))
-                .filter(|p| p.exists());
-            delete_data(&db, kept.as_deref(), yes, cli.json)
+            // Kept, and said so: one still lets `steward maintain` run actions, the other still
+            // names the repositories steward may read.
+            let kept =
+                |path: fn(&Path) -> PathBuf| config().ok().map(|c| path(&c)).filter(|p| p.exists());
+            let (auths, repos) = (kept(authorize::path), kept(repos::path));
+            delete_data(&db, auths.as_deref(), repos.as_deref(), yes, cli.json)
         }
         Command::Config {
             command: ConfigCommand::Path,
@@ -1083,6 +1145,84 @@ fn authorization(
     Ok(())
 }
 
+/// `steward repo ...`: everything about registered repositories.
+fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()> {
+    let file = repos::path(config);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    match command {
+        RepoCommand::Path => output::print_repositories_path(&file, json),
+        RepoCommand::Add {
+            path,
+            personal,
+            read_offline,
+            env,
+            name,
+            ..
+        } => {
+            // The command line requires exactly one of the two.
+            let kind = if personal {
+                repos::Kind::Personal
+            } else {
+                repos::Kind::Professional
+            };
+            let env = selector(env);
+            let added = repos::add(&file, db, name, env, &path, kind, read_offline);
+            output::print_repository_added(&rt.block_on(added)?, &file, json);
+        }
+        RepoCommand::List => {
+            let repos = Repositories::load(&file)?;
+            let store = repos::store(&repos, db)?;
+            let rows = repos
+                .list
+                .iter()
+                .map(|r| Ok((r, repos::last(store.as_ref(), r)?)))
+                .collect::<Result<Vec<_>>>()?;
+            output::print_repositories(&rows, &file, repos.exists, json);
+        }
+        RepoCommand::Scan { names } => {
+            let results = rt.block_on(repos::scan(&file, db, &names))?;
+            output::print_repository_scans(&results, json);
+            // Not being allowed to read one is a failure only when it was asked for by name.
+            let failed = results
+                .iter()
+                .filter(|(_, o)| match o {
+                    repos::Outcome::Read(_) => false,
+                    repos::Outcome::NotAllowed => !names.is_empty(),
+                    repos::Outcome::Failed(_) => true,
+                })
+                .count();
+            if failed > 0 {
+                bail!(
+                    "{} not read",
+                    plural(failed, "repository was", "repositories were")
+                );
+            }
+        }
+        RepoCommand::Show { name, all, search } => {
+            let repos = Repositories::load(&file)?;
+            let r = repos.find(&name)?;
+            let store = repos::store(&repos, db)?;
+            if !r.readable() {
+                bail!("{} is not read: {}", r.name, repos::PROFESSIONAL);
+            }
+            let last = repos::last(store.as_ref(), r)?.with_context(|| {
+                format!(
+                    "{0} has not been read yet; run `steward repo scan {0}`",
+                    r.name
+                )
+            })?;
+            output::print_repository(r, &last, all, search.as_deref(), json);
+        }
+        RepoCommand::Remove { name } => {
+            let gone = repos::remove(&file, db, &name)?;
+            output::print_repository_removed(&gone, &file, json);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn interrupts() -> std::io::Result<tokio::signal::windows::CtrlC> {
     tokio::signal::windows::ctrl_c()
@@ -1134,8 +1274,10 @@ fn capabilities(db: &Path, selector: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
-fn export(db: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()> {
-    let doc = steward_app::export(&open_existing(db)?)?;
+fn export(db: &Path, config: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()> {
+    // Without a valid one steward cannot tell which readings may still be exported.
+    let repos = Repositories::load(&repos::path(config))?;
+    let doc = steward_app::export(&open_existing(db)?, &repos)?;
     let text = serde_json::to_string_pretty(&doc)? + "\n";
     let Some(file) = file else {
         print!("{text}");
@@ -1164,20 +1306,36 @@ fn export(db: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()>
     Ok(())
 }
 
-/// `kept`: the authorization file, which deleting the data leaves in place.
-fn delete_data(db: &Path, kept: Option<&Path>, yes: bool, json: bool) -> Result<()> {
-    let keeps = kept.map(|k| {
+/// `kept` and `kept_repos`: the authorization and the repository file, which deleting the data
+/// leaves in place.
+fn delete_data(
+    db: &Path,
+    kept: Option<&Path>,
+    kept_repos: Option<&Path>,
+    yes: bool,
+    json: bool,
+) -> Result<()> {
+    let auths = kept.map(|k| {
         format!(
             "{} stays: it still lets `steward maintain` run the actions it covers; revoke them \
              with `steward authorization revoke`",
             k.display()
         )
     });
+    let repos = kept_repos.map(|k| {
+        format!(
+            "{} stays: it still names the repositories steward may read; remove them with \
+             `steward repo remove`",
+            k.display()
+        )
+    });
+    let keeps: Vec<String> = auths.into_iter().chain(repos).collect();
     if !yes {
-        let keeps = keeps.map(|k| format!("; {k}")).unwrap_or_default();
+        let keeps: String = keeps.iter().map(|k| format!("; {k}")).collect();
         bail!(
-            "this deletes {} with its scan history, its stored answers and the history of \
-             maintenance actions{keeps}; re-run with --yes to confirm",
+            "this deletes {} with its scan history, its stored answers, the history of \
+             maintenance actions and the readings of repositories{keeps}; re-run with --yes to \
+             confirm",
             db.display()
         );
     }
@@ -1187,7 +1345,10 @@ fn delete_data(db: &Path, kept: Option<&Path>, yes: bool, json: bool) -> Result<
         .collect();
     deleted.extend(steward_app::delete_notification_registration(db)?);
     if json {
-        println!("{}", json!({ "deleted": deleted, "kept": kept }));
+        println!(
+            "{}",
+            json!({ "deleted": deleted, "kept": kept, "kept_repositories": kept_repos })
+        );
         return Ok(());
     }
     if deleted.is_empty() {
@@ -1196,7 +1357,7 @@ fn delete_data(db: &Path, kept: Option<&Path>, yes: bool, json: bool) -> Result<
     for d in deleted {
         println!("deleted {d}");
     }
-    if let Some(k) = keeps {
+    for k in keeps {
         println!("{k}");
     }
     Ok(())

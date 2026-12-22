@@ -385,10 +385,31 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 A fresh-context review of everything that executes comes before the release that ships it.
 Nothing elevates in Phase 3: apt, Chocolatey and the other managers stay plan-only.
 
-## Phase 4: Developer intelligence
+## Phase 4: Developer intelligence (decided on 2026-12-22, in progress)
 
-Registered repositories, dependency intelligence, configuration snapshots
-and diffs, performance history, development environment diagnostics.
+Goal: say what the repositories you register depend on, what of it needs attention, whether this
+computer fits what they ask for, and how its configuration and performance changed. Everything
+starts from a folder or file you name; nothing is searched for. Decisions in ADR-031.
+
+| Question | Decision |
+|---|---|
+| How a repository is registered | `steward repo add`, kept in its own strict file, `repositories.json` |
+| Personal or professional | Always said, no default |
+| A professional repository offline | Not read until `read_offline` allows it for that repository |
+| Names from pnpm projects, whose lock file does not name the registry | Sent only after confirming it per repository |
+| What a check sends of a lock file | Direct public dependencies to their registry, all public ones to OSV.dev |
+| Files for configuration snapshots | Git, terminals and PowerShell, WSL, editors, shell startup files, macOS and Linux desktop, any other text file you register |
+| The window | Commands first; a Repositories page after milestone 3 |
+
+| # | Milestone | Accepted when | Status |
+|---|---|---|---|
+| 1 | Registered repositories and their dependencies, offline (Cargo, npm, pnpm; schema 10) | only registered folders and five file names are read, never through a link or in a nested repository; nothing of a repository runs; no address or token is stored; damaged files are named; each rule was broken once and a test failed | done on `development` 2026-12-22; read for real on two Cargo repositories, npm and pnpm with fixtures only |
+| 2 | Repositories in the online check: `check`, `updates` and `explain` with `--repo` | a professional repository never adds a name; only proven public names are sent; every request is in the printed list | planned |
+| 3 | Environment diagnostics: what a project asks for against what the scan of its environment found | a finding names the file, the demand and what is there; no scan means "not known" | planned |
+| 3b | The window's Repositories page | shows what the commands show | planned |
+| 4 | Configuration snapshots and diffs of files registered one by one | a value that looks like a secret is never stored; steward never writes to the file | planned |
+| 5 | Performance history from what scans already store | compared only within one environment; never a regression from fewer than five values on each side | planned |
+| 6 | More ecosystems: Yarn, Python, Go, GitHub Actions, Docker | the rules of milestones 1 and 2 for each | planned |
 
 ## Phase 5: Advanced
 

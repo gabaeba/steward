@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use steward_core::evidence::{Evidence, EvidenceKind, Subject};
+use steward_core::repo::Reading;
 use steward_core::text::now_ms;
 use steward_core::version::Scheme;
 use steward_core::{
@@ -178,6 +179,17 @@ CREATE TRIGGER action_history_no_replace BEFORE INSERT ON action_history
 WHEN EXISTS (SELECT 1 FROM action_history WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT, 'the action history is append-only'); END;
 "#,
+    // v10 (Phase 4, milestone 1): the last reading of each registered repository (ADR-031), a
+    // `steward_core::repo::Reading` as JSON.
+    r#"
+CREATE TABLE repository_readings (
+    environment TEXT NOT NULL,
+    path TEXT NOT NULL,
+    read_at INTEGER NOT NULL,
+    report TEXT NOT NULL,
+    PRIMARY KEY (environment, path)
+);
+"#,
 ];
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
@@ -294,6 +306,16 @@ pub struct EnvironmentSummary {
     pub last_seen_ms: i64,
     pub scan_count: i64,
     pub last_scan_ms: Option<i64>,
+}
+
+/// The last reading of one registered repository.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredReading {
+    /// The selector: `host` or `wsl:<distro>`.
+    pub environment: String,
+    pub path: String,
+    pub read_at_ms: i64,
+    pub reading: Reading,
 }
 
 pub struct Store {
@@ -803,6 +825,66 @@ impl Store {
         .collect()
     }
 
+    /// Stores the reading of a repository in place of its last one.
+    pub fn save_reading(&self, r: &StoredReading) -> Result<()> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO repository_readings (environment, path, read_at, report)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                r.environment,
+                r.path,
+                r.read_at_ms,
+                serde_json::to_string(&r.reading)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The last reading of the repository at `path` in `environment`.
+    pub fn reading(&self, environment: &str, path: &str) -> Result<Option<StoredReading>> {
+        let all = self.select_readings(
+            "WHERE environment = ?1 AND path = ?2",
+            params![environment, path],
+        )?;
+        Ok(all.into_iter().next())
+    }
+
+    /// The last reading of every repository.
+    pub fn readings(&self) -> Result<Vec<StoredReading>> {
+        self.select_readings("ORDER BY environment, path", params![])
+    }
+
+    pub fn delete_reading(&self, environment: &str, path: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM repository_readings WHERE environment = ?1 AND path = ?2",
+            params![environment, path],
+        )?;
+        Ok(())
+    }
+
+    fn select_readings(
+        &self,
+        which: &str,
+        params: &[&dyn rusqlite::ToSql],
+    ) -> Result<Vec<StoredReading>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT environment, path, read_at, report FROM repository_readings {which}"
+        ))?;
+        let rows = stmt.query_map(params, |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, String>(3)?))
+        })?;
+        rows.map(|row| {
+            let (environment, path, read_at_ms, report) = row?;
+            Ok(StoredReading {
+                environment,
+                path,
+                read_at_ms,
+                reading: serde_json::from_str(&report)?,
+            })
+        })
+        .collect()
+    }
+
     fn components(&self, scan_id: i64) -> Result<Vec<Component>> {
         // rowid order is insertion order, which is discovery (search) order.
         let mut stmt = self.conn.prepare_cached(
@@ -1011,10 +1093,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 9,
+                    found: 10,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 9 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 10 > {supported}, got {other:?}"),
             }
         }
     }
