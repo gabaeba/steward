@@ -558,6 +558,17 @@ with an error naming the file. Fields steward does not know are ignored.
 ```json
 {
   "theme": "system",
+  "appearance": {
+    "light_theme": "Lookout",
+    "dark_theme": "Catppuccin Mocha",
+    "custom_themes": [],
+    "increase_contrast": false,
+    "font": null,
+    "text_size": 15,
+    "rows": "default",
+    "corners": "subtle",
+    "reduce_motion": false
+  },
   "open_on": "all",
   "last_environment": null,
   "scan_on_launch": false,
@@ -588,9 +599,14 @@ with an error naming the file. Fields steward does not know are ignored.
   started. Security updates do not wait.
 - `notifications.enabled`: whether the window shows a system notification after
   a check that finds something needing attention (at most one per check).
-- `theme`, `open_on` (`all`, `host` or `last`), `last_environment`,
+- `theme` is `system`, `light` or `dark`; `appearance` names the theme of each mode, holds the
+  custom themes and says how the window looks (`text_size` 13 to 20, `rows` `default` or
+  `compact`, `corners` `square`, `subtle` or `round`). A value in `appearance` that cannot be used
+  does not make the file invalid: its default applies and Settings > Appearance says which one,
+  and a custom theme that cannot be read stays in the file as it is.
+- `theme`, `appearance`, `open_on` (`all`, `host` or `last`), `last_environment`,
   `scan_on_launch` and `notifications` are for the GUI; the CLI ignores them.
-  The window's Settings page has a control for every field.
+  The window's Settings page has a control for every field it can set.
 
 ## Your data
 

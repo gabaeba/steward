@@ -10,6 +10,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ### Added
 
+- The settings file has an `appearance` part. A value in it that cannot be used falls back to its
+  default instead of making the file invalid.
 - Standing authorizations: `steward authorization add` creates one for an environment, npm,
   pipx or uv, optionally one package, the labels Safe to update and Security update
   recommended, and at most a minor-version jump, for up to 90 days, after showing what it

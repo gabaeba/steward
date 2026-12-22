@@ -15,6 +15,7 @@ use steward_discovery::{scan_host, scan_wsl_distro};
 use steward_store::{ActionEvent, EnvironmentSummary, Store, StoredScan, is_expected};
 
 pub mod actions;
+pub mod appearance;
 pub mod apply;
 pub mod authorize;
 pub mod check;

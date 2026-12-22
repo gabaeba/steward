@@ -1135,3 +1135,34 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    The 0.1.4 release waits for those runs and its own release request.
 8. `steward data delete` keeps `authorizations.json`, as it keeps `policies.json`, and says so,
    naming the file, since it still lets `steward maintain` run what it covers.
+
+## ADR-030: The redesigned window and its themes
+
+Decided on 2026-12-22, after a design study with an interactive prototype. It replaces the layout
+decided for the mockup in ADR-023: the environment selector moves from the sidebar to the header,
+and sections of later phases are no longer shown until they are built.
+
+1. The sidebar has Overview, Inventory, Changes and Health, then Updates, Actions and Policies,
+   with Settings at its bottom. Machines and environments is no longer a page: an environment's
+   row opens everything the page showed, and its volumes and checks besides.
+2. The Overview starts with what asks for something instead of eight equal cards. The brief's
+   questions keep their answers (`model::overview`), folded under the page. "Has performance
+   regressed?" returns with performance history (Phase 4).
+3. Preview online check on the Overview opens the list of what a check would send in one click.
+   Sending stays a decision of its own, Send this list, with the same plan moved into the check.
+4. An action's disclosure is a dialog. It shows every line of `actions::action_text`, taken apart
+   into rows, with the command first; ADR-029's order holds for the rest. Approve and run, its
+   guards and what is recorded are unchanged.
+5. Twelve built-in themes, four light and eight dark, and one preferred theme for each mode, so
+   `theme` (`system`, `light`, `dark`) keeps its meaning and older settings files work as they are.
+   The community palettes are adapted: their colors are used for steward's roles.
+6. Built-in themes never change. Changing a color makes a named copy in the settings file, so
+   Delete all steward data and `--config` cover custom themes without another file.
+7. `appearance` is read leniently, an exception to ADR-024: a wrong color must not put the window
+   on defaults, stop it from saving or keep an online check from running, as an invalid settings
+   file does. Nothing is dropped silently: the Appearance page names what it could not use, and an
+   unreadable theme stays in the file. An unusable scalar is replaced by its default at the next
+   save.
+8. Contrast protection is always on. The theme keeps the colors that were chosen; only what is
+   drawn changes, and the page says so.
+9. No dependency was added. GPUI draws the controls, the color picker and the previews.

@@ -29,7 +29,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources` | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `view` (window, pages, themes), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -485,6 +485,14 @@ and renames it over the old one. Fields: `theme`, `open_on`,
 `check.exclude`, `updates.wait_days`, `updates.new_runtime_line_wait_days` and
 `notifications.enabled` (GUI only); see `README.md`. `Settings::validate` is public,
 so the window checks a value with the same rules before it saves it.
+
+`appearance` (`steward_app::appearance`, GUI only) is the exception to the strict rules
+(ADR-030). Each of its fields is read on its own: one that cannot be used falls back to its
+default and is named in `Appearance::unusable`, which the Appearance page shows and which is
+never saved. A custom theme that cannot be read is kept as raw JSON and written back unchanged.
+A theme file is the same entry with a `steward_theme: 1` marker; `import_theme` reads at most
+64 KiB, needs a name (at most 60 characters, control characters removed) and nine `#rrggbb`
+colors, and ignores the rest.
 
 ## Expected findings
 

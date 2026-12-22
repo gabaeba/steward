@@ -7,6 +7,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use steward_online::Source;
 
+use crate::appearance::Appearance;
+
 /// Valid range of `history.scans_per_environment`. Two scans are the least a diff needs.
 pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 2..=1000;
 
@@ -16,7 +18,10 @@ pub const MAX_WAIT_DAYS: u32 = 365;
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Which of the two themes in `appearance` the GUI shows.
     pub theme: Theme,
+    /// GUI only.
+    pub appearance: Appearance,
     /// Which environment the GUI shows when it starts.
     pub open_on: OpenOn,
     /// The environment the GUI showed last (a selector such as `host` or `wsl:Ubuntu`),
@@ -258,6 +263,17 @@ mod tests {
             serde_json::to_value(&s).unwrap(),
             serde_json::json!({
                 "theme": "system",
+                "appearance": {
+                    "light_theme": "Lookout",
+                    "dark_theme": "Catppuccin Mocha",
+                    "custom_themes": [],
+                    "increase_contrast": false,
+                    "font": null,
+                    "text_size": 15,
+                    "rows": "default",
+                    "corners": "subtle",
+                    "reduce_motion": false,
+                },
                 "open_on": "all",
                 "last_environment": null,
                 "scan_on_launch": false,
