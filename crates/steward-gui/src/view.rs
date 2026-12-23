@@ -1648,7 +1648,9 @@ impl Root {
             };
             let task = cx.background_executor().spawn(async move {
                 let registered = repos::Repositories::load(&repos::path(&config))?;
-                let doc = steward_app::export(&steward_app::open_existing(&db)?, &registered)?;
+                let files = steward_app::files::Files::load(&config)?;
+                let store = steward_app::open_existing(&db)?;
+                let doc = steward_app::export(&store, &registered, &files)?;
                 let text = serde_json::to_string_pretty(&doc)? + "\n";
                 std::fs::write(&path, text)
                     .with_context(|| format!("writing {}", path.display()))?;
@@ -1688,15 +1690,17 @@ impl Root {
         };
         let detail = format!(
             "This deletes the database {} with all scan history, stored answers and the \
-             history of maintenance actions and the readings of repositories, and the settings \
-             file {}{registry}. It cannot be undone. {}, {} and {} stay: delete them by hand, \
-             revoke each authorization with `steward authorization revoke`, or remove each \
-             repository with `steward repo remove`.",
+             history of maintenance actions, the readings of repositories and the snapshots of \
+             configuration files, and the settings file {}{registry}. It cannot be undone. {}, {}, \
+             {} and {} stay: delete them by hand, revoke each authorization with `steward \
+             authorization revoke`, or remove each repository with `steward repo remove` and each \
+             file with `steward file remove`.",
             self.db.display(),
             self.config.display(),
             policy::path(&self.config).display(),
             authorize::path(&self.config).display(),
-            repos::path(&self.config).display()
+            repos::path(&self.config).display(),
+            steward_app::files::path(&self.config).display()
         );
         let answer = window.prompt(
             PromptLevel::Critical,

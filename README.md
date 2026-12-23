@@ -35,6 +35,8 @@ can:
 - **Decide on updates.** Each one gets a label, such as *Safe to update* or
   *Security update recommended*, with the reasons and their sources.
 - **Install updates from npm, pipx and uv** after you approve the exact command.
+- **Follow your configuration files.** `steward file` keeps snapshots of the ones you
+  [register](docs/COMMAND_LINE.md#configuration-files) and shows what changed, without passwords and tokens.
 - **See which packages your projects use**, from the lock files of the
   repositories you register, and which of them have updates or security
   advisories. steward also says whether the versions of Rust, Node or a package

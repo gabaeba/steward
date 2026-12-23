@@ -1449,3 +1449,40 @@ ADR-032. The page shows what `steward repo`, `steward updates --repo` and `stewa
     What came of the check is on the repository's page.
 12. A package of a repository leads to no action: its evidence looks for none in the plan, and its results have a type that
     the planner does not take (ADR-032 item 14).
+
+## ADR-035: Configuration snapshots (Phase 4, milestone 4)
+
+Decided on 2026-12-23, before it was built. It completes item 11 of ADR-031 for milestone 4. The brief also asks for restoring, synchronizing, checking
+and proposing changes to configuration files; none of it is part of this milestone.
+
+1. A file is registered by its path, one by one, in `files.json`, parsed strictly like `repositories.json`. steward never looks for
+   configuration files, reads one only on request, and never writes to one. There is no list of kinds: Git, terminals, WSL, editors,
+   shells, the desktop and any other text file are all just files. The commands are under `steward file`, since
+   `steward config` is about steward's own settings.
+2. An entry has no personal or professional mark, unlike a repository. Nothing about these files is ever sent, and registering one
+   file by its path is the permission to read it; a mark that changes nothing would only look like a protection. But a file inside a
+   repository that is registered as professional and may not be read is refused, because steward promised not to look there.
+3. Secrets are kept out before anything else happens. The filter is pure, and `Filtered`, a type only it can make, is what the store
+   takes and what is shown, compared and exported.
+4. In shell files every assigned value is left out unless its name or its form is known to be harmless, because tokens live there
+   under any name. In other files only what looks like a secret is, by its name or its form: a window manager's file is almost only
+   assignments, and a snapshot of gaps would be useless. Going from strict to loose later is cheap; the other way the values are stored already.
+5. Behind a name that says secret the whole rest of the line goes, not only the value. So no quoting has to be understood to get a line right, and
+   where a value goes on is the only thing that needs a lexer. An earlier version guessed the end of a value from the value alone; a review
+   showed that it lost whole files and, after that, ended too early. The lexer replaced it, and reads a file once from its start, since a
+   string can have begun further up. Without an end the rest of the file goes.
+6. One mark stands for everything left out: no length, no first letters, not whether two are equal. No hash is kept either, so
+   steward cannot say whether such a value changed, and says that it cannot. A hash of a short password can be guessed back.
+7. The filter will get better and old snapshots will not. It runs again on everything that comes out of the store, and
+   every `file` command writes again what it would change today. A name that is refused today hides and deletes the snapshots of
+   its file. A `files.json` that is missing deletes nothing: snapshots cannot be made again.
+8. Files that usually hold secrets are refused by name, as typed and behind a link. A file that is mostly secrets is refused whole.
+9. A link is followed once, when the file is registered, and its real path stored, as for repositories (ADR-031 item 4). A link that is changed later is not
+   followed; that keeps a changed link from leading steward to a file nobody named.
+10. Schema 13 keeps up to 50 snapshots of each file (`history.snapshots_per_file`). An unchanged file makes none, so they are 50
+    different versions.
+11. `secure_delete` is on for every connection, and deleting a snapshot empties the write-ahead log. `steward file remove` says when another
+    steward made that impossible. What the disk, backups and exports still hold is out of reach, and the docs say so.
+12. The diff is steward's own code. The crate `similar` (Apache-2.0, no dependencies, maintained) would have done, but about 100 lines, checked against
+    a plain table of the longest common subsequence, need no version to follow.
+13. The other commands do not read `files.json`, so an invalid one is an error of the `file` commands and the export only.

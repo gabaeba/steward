@@ -20,6 +20,7 @@ pub mod apply;
 pub mod authorize;
 pub mod check;
 pub mod dependencies;
+pub mod files;
 pub mod health;
 pub mod maintain;
 pub mod policy;
@@ -362,8 +363,9 @@ fn delete_registration(key: &str) -> Result<Option<String>> {
 /// summary, its retained scans (newest first, with components and findings) and its
 /// expected findings, the stored answers of online sources and their failed attempts, the action
 /// history in the order it was recorded, and the last reading of each registered repository that
-/// `repos` still allows with its expected findings.
-pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
+/// `repos` still allows with its expected findings, and the snapshots of the configuration files
+/// `files` registers.
+pub fn export(store: &Store, repos: &repos::Repositories, files: &files::Files) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
     let mut environments = Vec::new();
@@ -445,6 +447,16 @@ pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
             }))
         })
         .collect::<Result<_>>()?;
+    let config_files: Vec<Value> = files
+        .list
+        .iter()
+        .map(|f| {
+            let mut v = json!(f);
+            let snapshots = files.snapshots(Some(store), f)?;
+            v["snapshots"] = snapshots.iter().map(files::snapshot_json).collect();
+            Ok(v)
+        })
+        .collect::<Result<_>>()?;
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
@@ -455,6 +467,7 @@ pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
         "failed_attempts": failed,
         "actions": actions,
         "repositories": repositories,
+        "config_files": config_files,
     }))
 }
 
@@ -647,8 +660,8 @@ mod tests {
             ],
             exists: true,
         };
-        let doc = export(&store, &registered).unwrap();
-        assert_eq!(doc["schema_version"], 12);
+        let doc = export(&store, &registered, &files::Files::default()).unwrap();
+        assert_eq!(doc["schema_version"], 13);
         assert_eq!(
             doc["repositories"],
             json!([{

@@ -25,6 +25,7 @@ use steward_core::text::{format_utc, now_ms};
 use steward_online::http::Https;
 use steward_store::{ActionState, Store};
 
+mod files;
 mod output;
 
 #[derive(Parser)]
@@ -256,6 +257,16 @@ enum Command {
         #[command(subcommand)]
         command: RepoCommand,
     },
+    /// Registered configuration files, their snapshots and what changed.
+    ///
+    /// steward reads only the files you register, one by one, and only when a command here asks for it. It
+    /// never writes to one and never sends anything about them. What looks like a secret is left out before
+    /// anything is stored or shown; read `docs/SECURITY.md` for what steward cannot recognize. The files are
+    /// listed in files.json beside the settings file. steward's own settings are under `steward config`.
+    File {
+        #[command(subcommand)]
+        command: files::FileCommand,
+    },
     /// Locate, export or delete local data.
     Data {
         #[command(subcommand)]
@@ -272,8 +283,9 @@ enum Command {
 enum DataCommand {
     /// Print the database path.
     Path,
-    /// Write every environment, its retained scans and its expected findings, and the last reading
-    /// of each registered repository, as one JSON document.
+    /// Write every environment, its retained scans and its expected findings, the last reading of
+    /// each registered repository and the snapshots of each registered configuration file, as one
+    /// JSON document.
     Export {
         /// Write to this file instead of standard output.
         #[arg(long, value_name = "FILE")]
@@ -282,10 +294,11 @@ enum DataCommand {
         #[arg(long, requires = "output")]
         force: bool,
     },
-    /// Delete the database (scans, stored answers, the history of maintenance actions and the
-    /// readings of repositories) and steward's probe directory. On Windows, deleting the default
-    /// database also removes the desktop window's notification registration. The settings,
-    /// policies.json, authorizations.json and repositories.json stay.
+    /// Delete the database (scans, stored answers, the history of maintenance actions, the readings
+    /// of repositories and the snapshots of configuration files) and steward's probe directory. On
+    /// Windows, deleting the default database also removes the desktop window's notification
+    /// registration. The settings, policies.json, authorizations.json, repositories.json and
+    /// files.json stay.
     Delete {
         /// Confirm deletion.
         #[arg(long)]
@@ -594,6 +607,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Repo { command } => repo(&db, &config()?, command, cli.json),
+        Command::File { command } => files::run(&db, &config()?, command, cli.json),
         Command::Capabilities { env } => capabilities(&db, &selector(env), cli.json),
         Command::Data {
             command: DataCommand::Path,
@@ -607,12 +621,14 @@ fn main() -> Result<()> {
         Command::Data {
             command: DataCommand::Delete { yes },
         } => {
-            // Kept, and said so: one still lets `steward maintain` run actions, the other still
-            // names the repositories steward may read.
+            // Kept, and said so: one still lets `steward maintain` run actions, the others still
+            // name the repositories and files steward may read.
             let kept =
                 |path: fn(&Path) -> PathBuf| config().ok().map(|c| path(&c)).filter(|p| p.exists());
             let (auths, repos) = (kept(authorize::path), kept(repos::path));
-            delete_data(&db, auths.as_deref(), repos.as_deref(), yes, cli.json)
+            let files = kept(steward_app::files::path);
+            let kept = [auths.as_deref(), repos.as_deref(), files.as_deref()];
+            delete_data(&db, kept, yes, cli.json)
         }
         Command::Config {
             command: ConfigCommand::Path,
@@ -1431,9 +1447,10 @@ fn capabilities(db: &Path, selector: &str, json: bool) -> Result<()> {
 }
 
 fn export(db: &Path, config: &Path, file: Option<&Path>, force: bool, json: bool) -> Result<()> {
-    // Without a valid one steward cannot tell which readings may still be exported.
+    // Without valid ones steward cannot tell which readings and snapshots may still be exported.
     let repos = Repositories::load(&repos::path(config))?;
-    let doc = steward_app::export(&open_existing(db)?, &repos)?;
+    let files = steward_app::files::Files::load(config)?;
+    let doc = steward_app::export(&open_existing(db)?, &repos, &files)?;
     let text = serde_json::to_string_pretty(&doc)? + "\n";
     let Some(file) = file else {
         print!("{text}");
@@ -1466,8 +1483,7 @@ fn export(db: &Path, config: &Path, file: Option<&Path>, force: bool, json: bool
 /// leaves in place.
 fn delete_data(
     db: &Path,
-    kept: Option<&Path>,
-    kept_repos: Option<&Path>,
+    [kept, kept_repos, kept_files]: [Option<&Path>; 3],
     yes: bool,
     json: bool,
 ) -> Result<()> {
@@ -1485,13 +1501,20 @@ fn delete_data(
             k.display()
         )
     });
-    let keeps: Vec<String> = auths.into_iter().chain(repos).collect();
+    let files = kept_files.map(|k| {
+        format!(
+            "{} stays: it still names the configuration files steward may read; remove them with \
+             `steward file remove`",
+            k.display()
+        )
+    });
+    let keeps: Vec<String> = [auths, repos, files].into_iter().flatten().collect();
     if !yes {
         let keeps: String = keeps.iter().map(|k| format!("; {k}")).collect();
         bail!(
             "this deletes {} with its scan history, its stored answers, the history of \
-             maintenance actions and the readings of repositories{keeps}; re-run with --yes to \
-             confirm",
+             maintenance actions, the readings of repositories and the snapshots of configuration \
+             files{keeps}; re-run with --yes to confirm",
             db.display()
         );
     }
@@ -1503,7 +1526,12 @@ fn delete_data(
     if json {
         println!(
             "{}",
-            json!({ "deleted": deleted, "kept": kept, "kept_repositories": kept_repos })
+            json!({
+                "deleted": deleted,
+                "kept": kept,
+                "kept_repositories": kept_repos,
+                "kept_files": kept_files,
+            })
         );
         return Ok(());
     }

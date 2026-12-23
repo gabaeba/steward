@@ -10,6 +10,7 @@ use steward_core::{
 };
 
 pub mod exec;
+pub mod file;
 pub mod identity;
 pub mod langpkg;
 pub mod macos;

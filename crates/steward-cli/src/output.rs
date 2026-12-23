@@ -42,7 +42,7 @@ const KINDS: [ComponentKind; 4] = [
     ComponentKind::Package,
 ];
 
-fn print_json(v: &Value) {
+pub fn print_json(v: &Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
@@ -1955,7 +1955,7 @@ pub fn print_repositories(
     }
 }
 
-fn count(n: usize, what: &str) -> String {
+pub fn count(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 

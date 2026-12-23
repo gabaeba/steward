@@ -97,7 +97,7 @@ fn is_version_file(name: &str) -> bool {
     demands::FILES.contains(&name)
 }
 
-fn larger_than(bytes: u64) -> String {
+pub(crate) fn larger_than(bytes: u64) -> String {
     match bytes / MIB {
         0 => format!("larger than {} KiB", bytes / 1024),
         n => format!("larger than {n} MiB"),
@@ -189,8 +189,8 @@ pub fn made_without(reading: &Reading, withheld: &[String]) -> bool {
     withheld.iter().all(|f| reading.left_out.contains(&told(f)))
 }
 
-/// The rules for the text of a repository's path, before anything is looked at. `windows`: a
-/// path of a Windows host, otherwise a unix one.
+/// The rules for the text of a registered path, before anything is looked at. `windows`: a path of a
+/// Windows host, otherwise a unix one.
 pub fn check_path(path: &str, windows: bool) -> Result<(), String> {
     if has_control(path) {
         return Err("path has a control character".into());
@@ -225,7 +225,7 @@ pub fn check_path(path: &str, windows: bool) -> Result<(), String> {
     };
     let parts: Vec<&str> = parts.split(['\\', '/'][usize::from(!windows)]).collect();
     if parts.iter().all(|p| p.is_empty()) {
-        return Err("path must be a repository's folder, not a whole drive or file system".into());
+        return Err("path must be a folder or a file, not a whole drive or file system".into());
     }
     if let Some(p) = parts.iter().find(|p| matches!(**p, "" | "." | "..")) {
         return Err(format!("path must not have a part {p:?}"));
@@ -240,14 +240,17 @@ pub fn check_path(path: &str, windows: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether two paths of the host name the same folder as text.
-fn same_path(a: &str, b: &str, windows: bool) -> bool {
+/// Whether two paths of the host name the same folder or file as text.
+pub(crate) fn same_path(a: &str, b: &str, windows: bool) -> bool {
     a == b || (windows && a.to_lowercase() == b.to_lowercase())
 }
 
 /// The real path of a repository's folder on the host, if steward may read it: a folder on a
 /// local disk, not a root, not the home folder, with `.git` at its top, which is never opened.
 pub fn host_folder(path: &str) -> Result<String, String> {
+    if leaves_this_computer(path) {
+        return Err(format!("{path} leads to the network, or into a WSL distro"));
+    }
     let real = std::fs::canonicalize(path).map_err(|e| format!("{path} cannot be read: {e}"))?;
     let text = real
         .to_str()
@@ -278,11 +281,66 @@ pub fn host_folder(path: &str) -> Result<String, String> {
     Ok(text)
 }
 
+/// Whether a link on the way leads to a network share. Asking Windows for the real path would go there, and
+/// start the distro whose share it is; reading a link does not. Only text elsewhere: a unix path has no share.
+#[cfg(windows)]
+pub(crate) fn leaves_this_computer(path: &str) -> bool {
+    let link = |path: &Path| {
+        let is_link = std::fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink());
+        is_link.then(|| std::fs::read_link(path).ok()).flatten()
+    };
+    leads_to_share(PathBuf::from(path), link)
+}
+
+/// `link`: where a path leads that is a link itself.
+#[cfg(windows)]
+fn leads_to_share(mut path: PathBuf, link: impl Fn(&Path) -> Option<PathBuf>) -> bool {
+    /// As many links as Windows follows.
+    const LINKS: usize = 63;
+    for _ in 0..LINKS {
+        if is_share(&path) {
+            return true;
+        }
+        let mut whole = PathBuf::new();
+        let mut parts = path.components();
+        let to = parts.find_map(|part| {
+            // What stands before it has no link in it any more.
+            if part == std::path::Component::ParentDir {
+                whole.pop();
+                return None;
+            }
+            whole.push(part);
+            link(&whole)
+        });
+        let Some(to) = to else {
+            return false;
+        };
+        // A relative one begins where the link is.
+        let from = whole.parent().unwrap_or(&whole);
+        path = from.join(to).join(parts.as_path());
+    }
+    false
+}
+
+#[cfg(windows)]
+fn is_share(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(p)) = path.components().next() else {
+        return false;
+    };
+    !matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn leaves_this_computer(_: &str) -> bool {
+    false
+}
+
 fn no_git(path: &str) -> String {
     format!("{path} has no .git at its top, so it is not a repository's folder")
 }
 
-fn moved(path: &str, real: &str) -> String {
+pub(crate) fn moved(path: &str, real: &str) -> String {
     format!("{path} is really {}; register that path", clean(real))
 }
 
@@ -511,7 +569,7 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
 
 /// False for a file or folder that reading would download first (a cloud folder's placeholder).
 #[cfg(windows)]
-fn on_this_disk(m: &std::fs::Metadata) -> bool {
+pub(crate) fn on_this_disk(m: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const OFFLINE: u32 = 0x1000;
     const RECALL_ON_OPEN: u32 = 0x4_0000;
@@ -519,8 +577,16 @@ fn on_this_disk(m: &std::fs::Metadata) -> bool {
     m.file_attributes() & (OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) == 0
 }
 
-#[cfg(not(windows))]
-fn on_this_disk(_: &std::fs::Metadata) -> bool {
+/// The same for iCloud.
+#[cfg(target_os = "macos")]
+pub(crate) fn on_this_disk(m: &std::fs::Metadata) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    const SF_DATALESS: u32 = 0x4000_0000;
+    m.st_flags() & SF_DATALESS == 0
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub(crate) fn on_this_disk(_: &std::fs::Metadata) -> bool {
     true
 }
 
@@ -746,7 +812,7 @@ fn refused(path: &str, out: &CommandOutput) -> Option<String> {
 }
 
 /// How a script failed. Without what it printed, which can be the content of a file.
-fn failure(out: &CommandOutput) -> String {
+pub(crate) fn failure(out: &CommandOutput) -> String {
     CommandOutput {
         code: out.code,
         stdout: Vec::new(),
@@ -1175,4 +1241,38 @@ fn valid_name(manager: Manager, name: &str) -> bool {
                 .is_some_and(|(scope, n)| chars(scope, "-_.~") && chars(n, "-_.~")),
             (_, None) => chars(name, "-_.~"),
         }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Windows would go to the share, and start the distro whose share it is, before steward could refuse it.
+    #[test]
+    fn a_link_to_a_share_is_seen_before_it_is_followed() {
+        let link = |path: &Path| -> Option<PathBuf> {
+            let to = match path.to_str()? {
+                r"C:\u\share.conf" => r"\\wsl.localhost\Ubuntu\home\x.conf",
+                r"C:\u\long" => r"\\?\UNC\server\share",
+                r"C:\u\next" => r"D:\files",
+                r"D:\files\far" => r"..\u\share",
+                r"D:\u\share" => r"\\wsl$\Ubuntu",
+                r"C:\u\circle" => r"C:\u\circle",
+                _ => return None,
+            };
+            Some(PathBuf::from(to))
+        };
+        for (path, leaves) in [
+            (r"C:\u\share.conf", true),
+            (r"C:\u\long\x.conf", true),
+            (r"C:\u\next\far\x.conf", true),
+            (r"\\server\share\x.conf", true),
+            (r"C:\u\next\x.conf", false),
+            (r"C:\u\circle\x.conf", false),
+            (r"C:\u\x.conf", false),
+            (r"\\?\C:\u\x.conf", false),
+        ] {
+            assert_eq!(leads_to_share(PathBuf::from(path), link), leaves, "{path}");
+        }
+    }
 }

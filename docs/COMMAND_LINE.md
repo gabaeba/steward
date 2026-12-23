@@ -28,6 +28,7 @@ data and settings.
 | `history` | Shows every approval, start and result | No |
 | `policy`, `authorization` | Show what may be prepared, and approve routine updates in advance | No |
 | `update` | Updates steward itself | Yes |
+| `file` | Keeps snapshots of configuration files you register and shows what changed | No |
 | `repo` | Registers repositories and shows which packages they use. `check`, `updates` and `explain` take them with `--repo` | No |
 | `config`, `data` | Locate the settings and the data; export or delete the data | No |
 
@@ -426,6 +427,57 @@ npmjs.com. [SECURITY.md](SECURITY.md#known-limitations) lists the cases.
 
 A reading older than a day gets a note, because the lock files may have changed since.
 
+## Configuration files
+
+`steward file` keeps snapshots of configuration files and shows what changed. It reads only the files you register, one by
+one, and only when you run one of these commands. It never writes to a file and never sends anything about one.
+
+```sh
+steward file add ~/.gitconfig
+steward file add C:\Users\me\.wslconfig --name wsl
+steward file add /etc/wsl.conf --env wsl:Ubuntu-26.04
+steward file snapshot               # all of them, or the ones you name
+steward file list
+steward file status                 # which ones changed since their newest snapshot
+steward file diff gitconfig         # the newest snapshot against the file as it is now
+steward file diff gitconfig 3       # snapshot 3 against the file as it is now
+steward file diff gitconfig 3 5     # snapshot 3 against snapshot 5
+steward file history gitconfig
+steward file show gitconfig 3
+steward file remove gitconfig       # deletes its snapshots too; the file is not touched
+```
+
+Files for Git, Windows Terminal, PowerShell, WSL, editors, shells and the desktop all work, and so does any other text file of up to 1 MiB in UTF-8 or
+UTF-16. `add` looks at the file and does not open it. It follows a link once and registers the real file. `--name` gives the file another name than its own.
+
+What looks like a secret is left out before anything is stored or shown, and `[left out]` stands in its place. In shell
+files that is every assigned value, except for names such as `PATH` and `EDITOR` and values such as `true` or a path. steward
+keeps no trace of what it left out, so it cannot tell whether such a value changed, and says that. Files that usually
+hold secrets, such as `.env`, `.npmrc` and key files, are refused by their name, and a file that is mostly secrets as a whole.
+
+The filter cannot know every secret. Look at `steward file show` after the first snapshot of a file. [SECURITY.md](SECURITY.md#registered-configuration-files-phase-4)
+says what it looks for, and under "Known limitations" what it cannot recognize. If a secret got into a snapshot, run `steward file remove` and change the secret.
+
+Line numbers are those of the snapshot, where a value of several lines that is left out counts as one line.
+
+An unchanged file gets no new snapshot. steward keeps the newest 50 of each file (`history.snapshots_per_file`). `snapshot`, `status` and `diff` end with an error when
+a file could not be read, after doing the others. A change of line ends or encoding is one line of the diff.
+
+The list is `files.json` beside the settings file; `steward file path` prints where it is. An unknown field or an invalid
+value stops the `file` commands and the export with an error that names the entry. So does an invalid `repositories.json`, because
+steward does not read a file inside a professional repository that it may not read.
+
+```json
+{
+  "files": [
+    { "name": "gitconfig", "environment": "host", "path": "/home/me/.gitconfig" }
+  ]
+}
+```
+
+When you remove an entry or change its path in the file, its snapshots are deleted by the next `file` command, which says so.
+Without a `files.json` nothing is deleted.
+
 ## Update steward
 
 ```bash
@@ -481,7 +533,7 @@ steward ignores fields it does not know. These are the defaults:
   "last_environment": null,
   "scan_on_launch": false,
   "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
-  "history": { "scans_per_environment": 50 },
+  "history": { "scans_per_environment": 50, "snapshots_per_file": 50 },
   "check": { "disabled_sources": [], "exclude": [] },
   "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
   "notifications": { "enabled": true }
@@ -493,6 +545,7 @@ steward ignores fields it does not know. These are the defaults:
 | `wsl.scan` | Distros to scan without `--wsl` or `--all-running-wsl`: `none`, `all_running` or `selected`, which takes the names in `wsl.distros` |
 | `wsl.stopped` | `skip`, or `ask` to have the window ask before starting a stopped distro. The command line never asks; pass `--allow-start` |
 | `history.scans_per_environment` | Scans to keep per environment, 2 to 1000 |
+| `history.snapshots_per_file` | Snapshots to keep of each registered configuration file, 2 to 1000 |
 | `check.disabled_sources` | Sources never contacted: `npm`, `crates.io`, `pypi`, `go-proxy`, `chocolatey`, `nodejs`, `go-releases`, `endoflife`, `osv`, `github`, `steward` |
 | `check.exclude` | Package names never sent, each an exact name or a prefix ending in `*`, such as `@your-company/*` |
 | `updates.wait_days` | Days after its release before an update can be safe, 0 to 365. Security updates do not wait |

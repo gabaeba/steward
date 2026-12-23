@@ -5,7 +5,6 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::de::{Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use steward_core::repo::Reading;
 use steward_core::text::{clean, now_ms};
@@ -17,6 +16,7 @@ use steward_discovery::wsl::WslDistro;
 use steward_store::{Store, StoredReading};
 
 use crate::authorize::check_environment;
+use crate::settings::numbered;
 use crate::{apply, probe_dir, running_distro};
 
 pub const FILE_NAME: &str = "repositories.json";
@@ -81,32 +81,8 @@ struct File {
     repositories: Vec<Repository>,
 }
 
-/// The entries, with the number of the one an error is in. Straight from the text: a field given
-/// twice is an error too, where the last one would silently win.
 fn entries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Repository>, D::Error> {
-    struct Entries;
-    impl<'de> Visitor<'de> for Entries {
-        type Value = Vec<Repository>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a list of repositories")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut list = Vec::new();
-            loop {
-                match seq.next_element() {
-                    Ok(Some(r)) => list.push(r),
-                    Ok(None) => return Ok(list),
-                    Err(e) => {
-                        let n = list.len() + 1;
-                        return Err(A::Error::custom(format_args!("repository {n}: {e}")));
-                    }
-                }
-            }
-        }
-    }
-    d.deserialize_seq(Entries)
+    numbered(d, "repository")
 }
 
 impl Repository {
@@ -267,7 +243,7 @@ fn valid_scope(scope: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && !name.starts_with(['-', '.'])
         && name
@@ -356,6 +332,21 @@ impl Repositories {
         Ok(stored.filter(|s| self.allows(s)))
     }
 
+    /// The repository steward may not read that the file at `path` is inside of.
+    pub(crate) fn closed_around(&self, environment: &str, path: &str) -> Option<&Repository> {
+        let file = Repository {
+            name: String::new(),
+            environment: environment.into(),
+            path: path.into(),
+            kind: Kind::Personal,
+            read_offline: false,
+            public_npm_registry: false,
+            public_scopes: Vec::new(),
+        };
+        let mut closed = self.list.iter().filter(|r| !r.readable());
+        closed.find(|r| file.below(r).is_some())
+    }
+
     pub fn find(&self, name: &str) -> Result<&Repository> {
         self.list
             .iter()
@@ -395,15 +386,7 @@ pub async fn add(
         .environment
         .eq_ignore_ascii_case(&steward_discovery::local_selector());
     if local {
-        // Made absolute as text; the disk is not asked about it.
-        let absolute = std::path::absolute(&r.path)
-            .with_context(|| format!("{path:?} cannot be made an absolute path"))?;
-        let absolute = absolute.to_str().context("the path is not in Unicode")?;
-        r.path = without_end(absolute).to_string();
-        // Before anything is looked at: opening a distro's share would start the distro.
-        if r.path.starts_with(r"\\") {
-            check_path(&r.path, cfg!(windows)).map_err(anyhow::Error::msg)?;
-        }
+        r.path = absolute(&path)?;
     }
     if !r.readable() {
         // Nothing of it is looked at, not even whether it exists.
@@ -433,6 +416,19 @@ pub async fn add(
     repos.list.push(r.clone());
     repos.save(file)?;
     Ok(r)
+}
+
+/// A path of the environment steward runs in made absolute, as text; the disk is not asked about it.
+pub(crate) fn absolute(path: &str) -> Result<String> {
+    let absolute = std::path::absolute(without_end(path))
+        .with_context(|| format!("{path:?} cannot be made an absolute path"))?;
+    let absolute = absolute.to_str().context("the path is not in Unicode")?;
+    let absolute = without_end(absolute).to_string();
+    // Before anything is looked at: opening a distro's share would start the distro.
+    if absolute.starts_with(r"\\") {
+        check_path(&absolute, cfg!(windows)).map_err(anyhow::Error::msg)?;
+    }
+    Ok(absolute)
 }
 
 /// Without the separators a completed path ends with, except where they are all of it.
@@ -548,7 +544,7 @@ async fn read(r: &Repository, withheld: &[String], db: &Path) -> Result<Reading,
 
 /// The host's list of WSL distros read right now, when steward can look into `environment` from
 /// where it runs.
-async fn distros(environment: &str, db: &Path) -> Result<Option<Vec<WslDistro>>> {
+pub(crate) async fn distros(environment: &str, db: &Path) -> Result<Option<Vec<WslDistro>>> {
     if !cfg!(windows) {
         bail!(
             "steward can look only into {} from here, not {environment}",
@@ -560,7 +556,10 @@ async fn distros(environment: &str, db: &Path) -> Result<Option<Vec<WslDistro>>>
 
 /// The distro of `environment`, only when the list says it is running: `wsl.exe` would start a
 /// stopped one. Docker Desktop's are never touched.
-fn reachable(environment: &str, listed: Option<Vec<WslDistro>>) -> Result<WslDistro, String> {
+pub(crate) fn reachable(
+    environment: &str,
+    listed: Option<Vec<WslDistro>>,
+) -> Result<WslDistro, String> {
     let name = environment.strip_prefix("wsl:").unwrap_or(environment);
     let d = running_distro(name, listed).map_err(|e| e.replacen("not scanned: ", "", 1))?;
     if d.docker_desktop() {

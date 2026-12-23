@@ -1,15 +1,17 @@
 //! The settings file the CLI and the GUI share: pretty JSON at `<config dir>/config.json`
 //! (ADR-024). A missing file means defaults; fields a newer steward added are ignored.
 
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use steward_online::Source;
 
 use crate::appearance::Appearance;
 
-/// Valid range of `history.scans_per_environment`. Two scans are the least a diff needs.
+/// Valid range of the numbers in `history`. Two scans or snapshots are the least a diff needs.
 pub const HISTORY_RANGE: std::ops::RangeInclusive<usize> = 2..=1000;
 
 /// Longest waiting period in `updates.*`, in days.
@@ -90,12 +92,15 @@ pub enum Stopped {
 #[serde(default)]
 pub struct History {
     pub scans_per_environment: usize,
+    /// Snapshots kept of each registered configuration file (ADR-035).
+    pub snapshots_per_file: usize,
 }
 
 impl Default for History {
     fn default() -> Self {
         Self {
             scans_per_environment: steward_store::RETENTION,
+            snapshots_per_file: steward_store::RETENTION,
         }
     }
 }
@@ -185,13 +190,17 @@ impl Settings {
     /// The rules [`Settings::load`] and [`Settings::save`] apply, for a front end to check a
     /// value before it saves it.
     pub fn validate(&self) -> Result<()> {
-        let n = self.history.scans_per_environment;
-        if !HISTORY_RANGE.contains(&n) {
-            bail!(
-                "history.scans_per_environment must be between {} and {}, not {n}",
-                HISTORY_RANGE.start(),
-                HISTORY_RANGE.end()
-            );
+        for (name, n) in [
+            ("scans_per_environment", self.history.scans_per_environment),
+            ("snapshots_per_file", self.history.snapshots_per_file),
+        ] {
+            if !HISTORY_RANGE.contains(&n) {
+                bail!(
+                    "history.{name} must be between {} and {}, not {n}",
+                    HISTORY_RANGE.start(),
+                    HISTORY_RANGE.end()
+                );
+            }
         }
         for (name, days) in [
             ("wait_days", self.updates.wait_days),
@@ -247,6 +256,37 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// The entries of a list in a strict file, with the number of the one an error is in: `what` 2: ... Straight
+/// from the text: a field given twice is an error too, where the last one would silently win.
+pub(crate) fn numbered<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    what: &'static str,
+) -> Result<Vec<T>, D::Error> {
+    struct Entries<T>(&'static str, PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for Entries<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a list")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut list = Vec::new();
+            loop {
+                match seq.next_element() {
+                    Ok(Some(entry)) => list.push(entry),
+                    Ok(None) => return Ok(list),
+                    Err(e) => {
+                        let (what, n) = (self.0, list.len() + 1);
+                        return Err(A::Error::custom(format_args!("{what} {n}: {e}")));
+                    }
+                }
+            }
+        }
+    }
+    d.deserialize_seq(Entries(what, PhantomData))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
@@ -278,7 +318,7 @@ mod tests {
                 "last_environment": null,
                 "scan_on_launch": false,
                 "wsl": { "scan": "none", "distros": [], "stopped": "skip" },
-                "history": { "scans_per_environment": 50 },
+                "history": { "scans_per_environment": 50, "snapshots_per_file": 50 },
                 "check": { "disabled_sources": [], "exclude": [] },
                 "updates": { "wait_days": 7, "new_runtime_line_wait_days": 30 },
                 "notifications": { "enabled": true },
@@ -317,6 +357,10 @@ mod tests {
             (
                 "{\"history\":{\"scans_per_environment\":1}}",
                 "history.scans_per_environment",
+            ),
+            (
+                "{\"history\":{\"snapshots_per_file\":1}}",
+                "history.snapshots_per_file",
             ),
             (
                 "{\"history\":{\"scans_per_environment\":1001}}",

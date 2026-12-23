@@ -561,8 +561,9 @@ impl Root {
                         self.setting(
                             "Export data",
                             "Every environment, its kept scans, its expected findings, the \
-                             action history and the readings of repositories as JSON. It has \
-                             local paths in it: read it before sharing.",
+                             action history, the readings of repositories and the snapshots of \
+                             configuration files as JSON. It has local paths and the text of those \
+                             files in it: read it before sharing.",
                             self.button("export", "Export data", "Export…", Msg::Export, cx),
                             cx,
                         ),
@@ -592,8 +593,8 @@ impl Root {
                     [self.setting(
                         "Delete all steward data",
                         format!(
-                            "Scans, history, stored answers and the settings file with your \
-                             custom themes{registry}. Asks you to confirm first."
+                            "Scans, history, snapshots, stored answers and the settings file with \
+                             your custom themes{registry}. Asks you to confirm first."
                         ),
                         delete,
                         cx,

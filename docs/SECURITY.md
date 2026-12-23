@@ -27,7 +27,9 @@ nothing it does not have to, and keep what it learns local.
   result in an append-only history. Nothing runs by itself: there is no
   schedule.
 - Minimal collection: steward does not read browser data, cookies, SSH or GPG
-  keys, tokens, shell history or documents. It lists directory entries on
+  keys, tokens, shell history or documents. The one exception is a configuration
+  file you register by its path, and only when you ask for it (see "Registered
+  configuration files"). steward lists directory entries on
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
   registry values), runs version commands, and runs package managers' own
   offline listing commands (see "Language packages" in `ARCHITECTURE.md`).
@@ -55,6 +57,7 @@ nothing it does not have to, and keep what it learns local.
 | Desktop window ↔ a theme file the user imports | Untrusted. At most 64 KiB is read and parsed as JSON; it must have steward's marker, a name (control and direction characters removed, 60 characters at most) and nine `#rrggbb` colors, and nothing else in it is used (`steward_app::appearance::import_theme`). It names no file, address or font, so it can change only colors, and text stays readable whatever they are. The same checks apply to custom themes in the settings file. An export goes only where the save dialog says. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: five file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
+| steward ↔ a registered configuration file | Only a file in `files.json`, only in `steward file status`, `snapshot` and `diff`, offline. Refused by name when it usually holds secrets. Its content goes through one filter before anything else sees it, and only what the filter lets through is stored, shown or exported. Nothing is ever written into it (see "Registered configuration files"). |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
 | AI providers, privileged execution, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
 
@@ -73,7 +76,7 @@ nothing it does not have to, and keep what it learns local.
 | Privilege escalation | No elevation code. Programs run with the user's rights. An MSI update runs msiexec, whose Windows Installer asks for administrator rights itself; steward never does. Windows `.bat/.cmd` probes use Rust's argument escaping; only `.com/.exe/.bat/.cmd` from PATHEXT are run, never script hosts (`.js`, `.vbs`). | Privileged execution will be a separate, approved component. |
 | Unauthenticated remote commands | No listener, no IPC. The online check only sends requests; nothing it receives starts an action. The one thing steward runs from a download is a newer steward, and only a file whose signature verified with the key built into steward, after the user's yes; the feed can name a version and signatures, never a command, a path or an address. | Multi-machine sync (Phase 6) will be encrypted and opt-in. |
 | Sensitive data in logs | Logging is off by default (`STEWARD_LOG`), goes to stderr only, and logs commands steward itself built. Raw machine ids are hashed before storage. | Redaction for any future log export. |
-| Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. A repository is read only when the user registered it, and in it only files with one of five names (see "Registered repositories"). `.env`, `.npmrc` and every other file are never opened. | Configuration files (Phase 4, milestone 4) only one by one, when the user registers them. |
+| Scope creep into private files | Discovery reads only the paths listed in `docs/ARCHITECTURE.md`. A repository is read only when the user registered it, and in it only files with one of five names (see "Registered repositories"). `.env`, `.npmrc` and every other file are never opened. | A configuration file is read only when the user registered it by its path (see "Registered configuration files"). |
 
 ## Maintenance actions (Phase 3)
 
@@ -294,6 +297,62 @@ reading: what a lock file cannot tell is under "Known limitations".
 A repository's packages are never updated by steward: `plan`, `apply` and `maintain` do not see them, and the window offers no
 action for them. After a check of a repository the window shows no system notification, so neither its name nor its packages
 appear outside the window.
+
+## Registered configuration files (Phase 4)
+
+steward keeps snapshots of configuration files you name and shows what changed (ADR-035). Such files can hold passwords and
+tokens, so this part has rules of its own.
+
+What is read:
+
+- Only a file you registered with `steward file add` or in `files.json`, one by one. steward never looks for
+  configuration files.
+- Only when you ask: `steward file status`, `snapshot` and `diff`. Nothing runs in the background.
+- Only a regular file on this disk of at most 1 MiB, at its registered real path. `steward file add` follows a
+  link once and stores where it leads; a path that leads through a link later is refused. A link to a network share, which is
+  also what a distro's files are for Windows, is refused without following it, since following it would start the distro. A folder, a device, a pipe,
+  `/proc`, `/sys`, `/dev`, a network path and a file that is only in the cloud are refused.
+- Never a file whose name says that it holds secrets: `.env*`, `.npmrc`, `.netrc`, `.pypirc`, names with
+  `credential`, `secret`, `password`, `token`, `cookie` or `history`, key files, Docker's `config.json`, and files in
+  `.aws`, `.kube` and `.ssh` (except its `config`), among others (`config::refused_name`). The name is checked as you typed it, at the end of a
+  link, and again before every reading.
+- Never a file inside a repository that is registered as professional and may not be read.
+- In a WSL distro with one fixed script, which uses `readlink`, `stat` and `head`, and only while `wsl.exe --list` says the distro is
+  running. Docker Desktop's distros are refused, and so is a file on a Windows drive (`/mnt/c`), which is
+  registered with its Windows path instead.
+
+What is left out, before anything is stored or shown:
+
+1. Behind a name that says secret (password, token, API key, authorization and others) the rest of the line,
+   whatever format the file has, and the lines after it up to the end of the value: quotes, brackets, here-documents,
+   lines that continue, YAML blocks. When the end of a value is unclear, everything up to the end of the file.
+2. By its form: key blocks, user and password in an address, the beginnings of known tokens, and long mixtures of
+   letters and digits as only a machine writes them.
+3. In shell files (sh, zsh, fish, csh, cmd, PowerShell) every assigned value, unless its name is known to be harmless,
+   such as `PATH` or `EDITOR`, or the value is `true` or the like, a number of one or two digits, a path or another
+   variable. What a here-document holds is left out too.
+
+A file where that is most of the lines, a private key and anything that is not text is refused as a whole.
+
+In place of each one stands the same mark, shown as `[left out]`, so nothing says how long it was, how it began or
+whether two are equal. No hash of it is kept, so steward cannot tell whether a value that is left out changed, and says so.
+Error texts and logs name a file and never quote it.
+
+What is stored: the path, the time, the encoding, the kind of line ends and the text without what was left out. At most 50 snapshots
+of each file by default (`history.snapshots_per_file`). They are part of an export, which has only what is still registered and
+stops when `files.json` is invalid.
+
+The filter of today runs again on every stored snapshot before it is shown, compared or exported, so text that an earlier
+steward let through is not repeated. Every `steward file` command also writes such text again without it.
+
+Deleting: `steward file remove` deletes the snapshots of a file. SQLite overwrites deleted text (`secure_delete`), and
+steward then moves its write-ahead log into the database and empties it. When another program has the database open that is not
+possible, and the command says so; the next `steward file` command clears it. Every `file` command deletes the snapshots of files
+that are not in `files.json` any more, and says that it did. Without a `files.json` it deletes nothing: the list can be lost, or
+`--config` can name another folder. If a secret did get into a snapshot, remove the file from steward this way, and change the secret.
+
+Nothing about these files is ever sent. They have no part in an online check. steward never writes to one: there is no restore and
+no synchronization.
 
 ## Network access (Phase 2)
 
@@ -659,9 +718,9 @@ and cannot change a classification or start an action.
   between, while steward reads, can make steward read another file of the user. Only
   package names, versions and folder names that parse out of it would be kept.
 - A distro that stops between the check that it is running and the reading of a repository is started
-  again by `wsl.exe`. A drive letter mapped to a distro's share, or a link that leads there, can start
+  again by `wsl.exe`. A drive letter mapped to a distro's share can start
   the distro too: steward sees where it leads only by asking Windows for the real path, and refuses it
-  then.
+  then. A link that leads there is refused without following it.
 - Any program running as the user can write `repositories.json` and so allow a professional repository
   to be read, offline, or call it personal. A check still asks with the whole list before it sends anything,
   unless `--yes` is passed.
@@ -720,6 +779,32 @@ and cannot change a classification or start an action.
   elevated console it has administrator rights. steward checks the user only on unix.
 - On macOS no `timeout` wraps the command; only steward's own timer stops it, and only while
   steward runs.
+- The filter for registered configuration files looks for names and forms. It cannot recognize:
+  - a password under a name that says nothing, outside of shell files, when it is an ordinary word or shorter than 12 characters
+    (`x = tulip`), and some longer ones: about one in four of 24 random letters, and a few in a hundred of 16 letters and digits;
+  - a sentence used as a password, and a UUID used as a key;
+  - a secret in front of the word that says so (`tulip # the password`);
+  - in shell files, one that is neither assigned nor behind such a name (`echo tulip`), a number of one or two digits, and one that
+    looks like a path or a variable;
+  - names in languages other than English, apart from a few words.
+
+  Look at the first snapshot of a file (`steward file show`) before you keep it.
+- It also leaves out harmless text: the end of a comment that mentions a password, long hashes, and values it cannot
+  tell from secrets. When it finds no end of a value, the rest of the file is missing from the snapshot.
+- Control characters of a registered file are not kept, so a change of only those is not seen.
+- A registered configuration file is checked and then opened by its path, like a file of a repository: a program that
+  swaps it in between can make steward read another file of the user, which then goes through the same filter. A hard link
+  to a refused file under a harmless name is not recognized.
+- When a registered link is pointed at another file, steward goes on reading the one it led to when it was registered.
+- A file inside a professional repository is recognized by the text of the two paths, as for repositories: not when the repository was
+  registered through a link or a short Windows name. Inside WSL, a file on a Windows drive is recognized only below `/mnt`.
+- A drive letter mapped to a distro's share can start the distro when a file on it is registered or read, as for repositories.
+- `steward file add` and `remove` each read `files.json`, change it and rename a new file over it, without a lock: two of them within the
+  same few milliseconds can lose one change.
+- Of a file that mixes line ends steward does not compare which line has which, and says so.
+- Text deleted from the database can still be in the file system's free space, on an SSD in blocks that only the drive can reach, in backups, and in
+  exports you made.
+- When an entry of `files.json` was removed by hand, its snapshots stay in the database until the next `steward file` command.
 - `snap --version` and `snap list` talk to snapd, which may be
   socket-activated.
 - Chocolatey appends to `C:\ProgramData\chocolatey\logs\chocolatey.log` on

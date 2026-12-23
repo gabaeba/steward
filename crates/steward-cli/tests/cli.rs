@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 12);
+    assert_eq!(export["schema_version"], 13);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -666,7 +666,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 12);
+    assert_eq!(export["schema_version"], 13);
     assert_eq!(export["actions"], before);
 }
 
@@ -1335,4 +1335,194 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         before,
         "the repositories are unchanged"
     );
+}
+
+/// `steward file` from registering to removing, on made-up files that hold a secret of every kind. The marker
+/// is in no output, no error, no log, no export and no byte of the database.
+#[test]
+fn configuration_files_are_registered_kept_compared_and_removed_without_their_secrets() {
+    const MARKER: &str = "hunter2";
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    let write = |name: &str, text: &str| -> String {
+        let path = home.join(name);
+        std::fs::write(&path, text).unwrap();
+        let real = std::fs::canonicalize(path).unwrap();
+        real.to_str().unwrap().replace(r"\\?\", "")
+    };
+    let git = "[user]\n\tname = User\n[core]\n\tautocrlf = input\n\
+               [url \"https://me:hunter2@example.org/\"]\n\tinsteadOf = https://example.org/\n\
+               [http]\n\textraheader = Authorization: Basic hunter2\n[alias]\n\tst = status\n";
+    let shell = "alias ll='ls -l'\nexport EDITOR=vim\nexport ACME=hunter2\n# token: hunter2\n\
+                 ACME_KEY=\"first\nhunter2\"\ncat > ~/x <<EOF\nhunter2\nEOF\n\
+                 tool --token \\\n  hunter2\nset -o vi\nalias a=b\nalias c=d\nshopt -s histappend\n";
+    let editor = "{\n  // a comment\n  \"theme\": \"dark\",\n  \"apiKey\": \"hunter2\",\n  \"args\": [\n    \"--token\",\n    \
+                  \"hunter2\"\n  ],\n  \"size\": 12,\n  \"wrap\": true\n}\n";
+    let key =
+        "a = 1\nb = 2\n-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\nc = 3\n";
+    let paths = [
+        write(".gitconfig", git),
+        write(".bashrc", shell),
+        write("editor.json", editor),
+        write("app.conf", key),
+        write("bad.conf", "password = hunter2\n"),
+        write("binary.conf", "hunter2\0\u{1}"),
+    ];
+    let secret = write(".env", "TOKEN=hunter2");
+    let mut said = String::new();
+    let mut run = |args: &[&str]| -> (bool, String) {
+        let out = command(&db, args).env("STEWARD_LOG", "debug").output();
+        let out = out.unwrap();
+        let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+        let (stdout, stderr) = (text(&out.stdout), text(&out.stderr));
+        said += &format!("{args:?}\n{stdout}{stderr}");
+        let all = if out.status.success() { stdout } else { stderr };
+        (out.status.success(), all)
+    };
+    let parse = |text: String| -> Value { serde_json::from_str(&text).unwrap() };
+
+    let (ok, text) = run(&["file", "list"]);
+    assert!(ok && text.contains("No file is registered"), "{text}");
+    for path in &paths {
+        let (ok, text) = run(&["file", "add", path]);
+        assert!(ok && text.contains("not opened"), "{text}");
+    }
+    let (ok, text) = run(&["file", "add", &secret]);
+    assert!(!ok && text.contains("usually hold secrets"), "{text}");
+    assert!(!db.exists(), "nothing was read yet");
+    let states = parse(run(&["file", "status", "gitconfig", "--json"]).1);
+    assert_eq!(states["results"][0]["state"], "no_snapshot");
+
+    // Two of them give nothing, and the others get their snapshot all the same.
+    let (ok, text) = run(&["file", "snapshot"]);
+    assert!(!ok && text.contains("2 files were not read"), "{text}");
+    let list = parse(run(&["file", "list", "--json"]).1);
+    let counts: Vec<i64> = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["snapshots"].as_i64().unwrap())
+        .collect();
+    assert_eq!(counts, [1, 1, 1, 1, 0, 0]);
+    let names = ["gitconfig", "bashrc", "editor.json", "app.conf"];
+    let (ok, text) = run(&["file", "snapshot", names[0], names[1]]);
+    assert!(
+        ok && text.matches("no change since snapshot").count() == 2,
+        "{text}"
+    );
+    assert!(text.contains("cannot tell whether that changed"), "{text}");
+    for name in names {
+        let (ok, text) = run(&["file", "show", name]);
+        assert!(ok && text.contains("[left out]"), "{text}");
+    }
+    let shown = run(&["file", "show", "gitconfig"]).1;
+    for line in [
+        "name = User",
+        "https://[left out]@example.org/",
+        "extraheader = [left out]",
+        "st = status",
+    ] {
+        assert!(shown.contains(line), "{shown}");
+    }
+    let shown = parse(run(&["file", "show", "app.conf", "--json"]).1);
+    let lines = &shown["snapshot"]["lines"];
+    assert_eq!(
+        *lines,
+        serde_json::json!([["a = 1"], ["b = 2"], [null], ["c = 3"]])
+    );
+
+    // A change of the file, and another value where something is left out.
+    write(
+        ".gitconfig",
+        &git.replace("st = status", "st = status -sb")
+            .replace("Basic hunter2", "Basic other-hunter2"),
+    );
+    let (ok, text) = run(&["file", "status", "gitconfig"]);
+    assert!(ok && text.contains("changed since snapshot"), "{text}");
+    let (ok, text) = run(&["file", "diff", "gitconfig"]);
+    assert!(
+        ok && text.contains("\n-\tst = status\n+\tst = status -sb\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("left out on lines 5 and 8, the same as before"),
+        "{text}"
+    );
+    run(&["file", "snapshot", "gitconfig"]);
+    let history = parse(run(&["file", "history", "gitconfig", "--json"]).1);
+    let ids: Vec<String> = history["snapshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].to_string())
+        .collect();
+    assert_eq!(ids.len(), 2);
+    let d = parse(run(&["file", "diff", "gitconfig", &ids[1], &ids[0], "--json"]).1);
+    assert_eq!(
+        (&d["changed"], d["hunks"].as_array().unwrap().len()),
+        (&Value::Bool(true), 1)
+    );
+    assert_eq!(d["not_known"], serde_json::json!([5, 8]));
+    let (ok, text) = run(&["file", "diff", "gitconfig"]);
+    assert!(
+        ok && text.contains("No change that steward can see"),
+        "{text}"
+    );
+    let (ok, text) = run(&["file", "diff", "gitconfig", "999"]);
+    assert!(!ok && text.contains("no snapshot 999"), "{text}");
+    let (ok, _) = run(&["file", "diff", "bad.conf"]);
+    assert!(!ok);
+
+    let (ok, text) = run(&["data", "export"]);
+    let export = parse(text);
+    assert!(ok);
+    let files = export["config_files"].as_array().unwrap();
+    assert_eq!(files.len(), 6);
+    assert_eq!(files[0]["snapshots"].as_array().unwrap().len(), 2);
+    let (ok, text) = run(&["data", "delete"]);
+    assert!(
+        !ok && text.contains("snapshots of configuration files")
+            && text.contains("files.json stays"),
+        "{text}"
+    );
+
+    // An invalid list stops these commands and the export, and no other.
+    let list = dir.path().join("files.json");
+    let good = std::fs::read(&list).unwrap();
+    std::fs::write(&list, "{\"files\": [{}]}").unwrap();
+    for args in [
+        &["file", "list"][..],
+        &["file", "snapshot"],
+        &["data", "export"],
+    ] {
+        let (ok, text) = run(args);
+        assert!(
+            !ok && text.contains("files.json") && text.contains("file 1"),
+            "{text}"
+        );
+    }
+    assert!(run(&["environments"]).0 && run(&["repo", "list"]).0);
+    std::fs::write(&list, good).unwrap();
+
+    let removed = parse(run(&["file", "remove", "gitconfig", "--json"]).1);
+    assert_eq!(
+        (&removed["snapshots_deleted"], &removed["erased"]),
+        (&Value::from(2), &Value::Bool(true))
+    );
+    assert_eq!(
+        std::fs::read_to_string(home.join(".bashrc")).unwrap(),
+        shell,
+        "no file was written"
+    );
+    let mut bytes = std::fs::read(&db).unwrap();
+    bytes.extend(std::fs::read(db.with_file_name("steward.db-wal")).unwrap_or_default());
+    let has = |text: &str| bytes.windows(text.len()).any(|w| w == text.as_bytes());
+    assert!(
+        has("shopt -s histappend") && !has("insteadOf"),
+        "the removed file is gone"
+    );
+    assert!(!has(MARKER));
+    assert!(!said.contains(MARKER), "{said}");
 }

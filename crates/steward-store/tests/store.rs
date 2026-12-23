@@ -2,6 +2,7 @@
 
 use std::time::Instant;
 
+use steward_core::config::{Filtered, Format, read};
 use steward_core::diff::{Direction, diff};
 use steward_core::evidence::{AdvisoryRef, Evidence, EvidenceKind, Facts, Subject};
 use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Reading, Use, UseKind};
@@ -103,7 +104,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -118,7 +119,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -135,17 +136,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 12,
+            supported: 13,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v11 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v13 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v11() {
+fn v1_database_migrates_to_v13() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -158,7 +159,7 @@ fn v1_database_migrates_to_v11() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -269,7 +270,7 @@ fn v1_database_migrates_to_v11() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 12);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 13);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -294,7 +295,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 12);
+        assert_eq!(t.join().unwrap().unwrap(), 13);
     }
 }
 
@@ -634,7 +635,7 @@ fn answers_that_lack_newer_facts_are_asked_again() {
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 12);
+        assert_eq!(store.schema_version().unwrap(), 13);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -898,10 +899,11 @@ fn unfinished_actions_are_those_whose_newest_row_is_approved_or_started() {
     );
 }
 
-/// Takes away what v12 added, so that the file is one an older steward leaves.
+/// Takes away what v12 and v13 added, so that the file is one an older steward leaves.
 fn before_v12(conn: &rusqlite::Connection) {
     conn.execute_batch(
-        "DROP TABLE expected_repository_findings; ALTER TABLE scans DROP COLUMN tool_search",
+        "DROP TABLE expected_repository_findings; ALTER TABLE scans DROP COLUMN tool_search;
+         DROP TABLE config_snapshots",
     )
     .unwrap();
 }
@@ -928,7 +930,7 @@ fn a_v11_database_keeps_its_scans_and_readings() {
     conn.pragma_update(None, "user_version", 11).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     let scan = &store.recent_scans(&env, 9).unwrap()[0].report;
     assert_eq!((scan.components.len(), &scan.tool_search), (2, &None));
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
@@ -1003,7 +1005,7 @@ fn a_v8_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 8).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     let scans = store.recent_scans(&env, 9).unwrap();
     assert_eq!(scans[0].report.components.len(), 3);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
@@ -1029,7 +1031,7 @@ fn a_v9_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 9).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 12);
+    assert_eq!(store.schema_version().unwrap(), 13);
     assert_eq!(store.action_history().unwrap().len(), 1);
     assert!(store.readings().unwrap().is_empty());
 }
@@ -1090,4 +1092,147 @@ fn only_the_last_reading_of_a_repository_is_kept() {
     assert_eq!(store.readings().unwrap(), [host.clone(), wsl]);
     store.delete_reading("wsl:a", "/code/x").unwrap();
     assert_eq!(store.readings().unwrap(), [host]);
+}
+
+fn kept(text: &str) -> (Format, Filtered) {
+    read("/x.conf", text.as_bytes()).unwrap()
+}
+
+/// The bytes of the database and of its write-ahead log.
+fn raw(path: &std::path::Path) -> Vec<u8> {
+    let log = path.with_file_name("steward.db-wal");
+    let mut all = std::fs::read(path).unwrap();
+    all.extend(std::fs::read(log).unwrap_or_default());
+    all
+}
+
+fn holds(path: &std::path::Path, text: &str) -> bool {
+    raw(path).windows(text.len()).any(|w| w == text.as_bytes())
+}
+
+#[test]
+fn snapshots_are_kept_per_file_up_to_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        for path in ["/x.conf", "/y.conf"] {
+            let (format, text) = kept(&format!("n = {n}\r\n"));
+            let new = store.save_snapshot("host", path, n, &format, &text, 3);
+            ids.push(new.unwrap().unwrap().id);
+            // The same again is not stored again.
+            let same = store.save_snapshot("host", path, 99, &format, &text, 3);
+            assert_eq!(same.unwrap().unwrap_err().taken_at_ms, n);
+        }
+    }
+    let all = store.snapshots("host", "/x.conf", usize::MAX).unwrap();
+    let times: Vec<i64> = all.iter().map(|s| s.taken_at_ms).collect();
+    assert_eq!(times, [4, 3, 2], "the newest, and first");
+    let (format, text) = kept("n = 4\r\n");
+    assert_eq!(
+        (all[0].id, all[0].format, &all[0].text),
+        (ids[8], format, &text)
+    );
+    assert_eq!(store.snapshots("host", "/x.conf", 1).unwrap(), all[..1]);
+    assert!(
+        store
+            .snapshots("wsl:Ubuntu", "/x.conf", 9)
+            .unwrap()
+            .is_empty()
+    );
+    let files = store.snapshot_files().unwrap();
+    let files: Vec<_> = files
+        .iter()
+        .map(|f| (f.path.as_str(), f.count, f.newest, f.newest_ms))
+        .collect();
+    assert_eq!(
+        files,
+        [("/x.conf", 3, ids[8], 4), ("/y.conf", 3, ids[9], 4)]
+    );
+}
+
+/// Deleting overwrites the text in the file, and the log is emptied. With texts of many sizes, since a large
+/// one has pages of its own and small ones move between pages.
+#[test]
+fn the_text_of_deleted_snapshots_is_in_none_of_the_databases_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    for n in 0..60usize {
+        let words = format!("gone{n:03}x ").repeat(1 + n * n * 3);
+        let (format, text) = kept(&words);
+        let file = if n % 3 == 0 { "/stays" } else { "/x.conf" };
+        store
+            .save_snapshot("host", file, 1, &format, &text, 1000)
+            .unwrap()
+            .unwrap();
+    }
+    assert!(holds(&path, "gone001x"));
+    assert_eq!(store.delete_snapshots("host", "/x.conf").unwrap(), 40);
+    assert!(store.erase().unwrap());
+    let bytes = raw(&path);
+    for n in 0..60usize {
+        let word = format!("gone{n:03}x");
+        let there = bytes.windows(word.len()).any(|w| w == word.as_bytes());
+        assert_eq!(there, n % 3 == 0, "{word}");
+    }
+    // The limit deletes like that too.
+    let (format, text) = kept("last");
+    store
+        .save_snapshot("host", "/stays", 2, &format, &text, 1)
+        .unwrap()
+        .unwrap();
+    assert!(store.erase().unwrap());
+    assert!(!holds(&path, "gone0"));
+}
+
+/// Someone who reads holds the log: steward says so instead of claiming that the text is gone.
+#[test]
+fn erasing_says_when_another_connection_is_in_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    let (format, text) = kept("gone001x");
+    store
+        .save_snapshot("host", "/x.conf", 1, &format, &text, 9)
+        .unwrap()
+        .unwrap();
+    let other = rusqlite::Connection::open(&path).unwrap();
+    let count = "SELECT COUNT(*) FROM config_snapshots";
+    other.execute_batch("BEGIN").unwrap();
+    let n: i64 = other.query_row(count, [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+    store.delete_snapshots("host", "/x.conf").unwrap();
+    assert!(!store.erase().unwrap());
+    other.execute_batch("COMMIT").unwrap();
+    assert!(store.erase().unwrap());
+    assert!(!holds(&path, "gone001x"));
+}
+
+/// Text that a steward with a weaker filter stored: never read as it is, and written again without it.
+#[test]
+fn an_older_filters_text_is_filtered_on_the_way_out_and_in_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    let (format, text) = kept("a = 1");
+    store
+        .save_snapshot("host", "/x.conf", 1, &format, &text, 9)
+        .unwrap()
+        .unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    raw.execute_batch(
+        "UPDATE config_snapshots SET text = 'a = 1\npassword = hunter2\n', filter = 0",
+    )
+    .unwrap();
+    drop(raw);
+    let seen = store.snapshots("host", "/x.conf", 9).unwrap();
+    assert_eq!(seen[0].text.gaps(), [2]);
+    assert!(!format!("{seen:?}").contains("hunter2"));
+    assert!(holds(&path, "hunter2"), "looking writes nothing");
+    assert_eq!(store.filter_snapshots().unwrap(), 1);
+    assert!(store.erase().unwrap());
+    assert!(!holds(&path, "hunter2"));
+    assert_eq!(store.snapshots("host", "/x.conf", 9).unwrap(), seen);
+    assert_eq!(store.filter_snapshots().unwrap(), 0);
 }

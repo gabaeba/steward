@@ -35,14 +35,21 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   list of all packages you can search. You can read a repository again, mark a finding as expected with Undo, and check
   one personal repository online after seeing everything that would be sent. The Overview shows a row when a repository
   has a finding. Adding and removing repositories stays in `steward repo`.
+- `steward file` keeps snapshots of configuration files you register one by one, for Git, terminals, shells, WSL, editors, the
+  desktop or any other text file, and shows what changed: against the file as it is now, or between two snapshots. It reads a
+  file only when you ask, never writes to one and never sends anything about one. What looks like a secret is left out before
+  anything is stored, and files that usually hold secrets are refused. `docs/SECURITY.md` says what the filter cannot recognize.
+- `history.snapshots_per_file` sets how many snapshots of a file are kept, 50 by default. `steward data export` includes the
+  snapshots of the files that are registered.
 
 ### Changed
 
-- The database moves to schema 12; an older steward refuses the upgraded file. The stored answers of the package
+- The database moves to schema 13; an older steward refuses the upgraded file. It overwrites what is deleted from it instead
+  of only marking the space as free. The stored answers of the package
   registries are deleted, so the next check asks them again.
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
-- `steward data delete` keeps `repositories.json` and says so.
+- `steward data delete` keeps `repositories.json` and `files.json` and says so.
 
 ## [0.2.0] - 2026-12-22
 

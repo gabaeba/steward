@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use steward_core::config::{self, Filtered, Format, again};
 use steward_core::evidence::{Evidence, EvidenceKind, Subject};
 use steward_core::repo::Reading;
 use steward_core::text::now_ms;
@@ -214,6 +215,21 @@ CREATE TABLE expected_repository_findings (
         ON DELETE CASCADE
 );
 "#,
+    // v13 (Phase 4, milestone 4): snapshots of registered configuration files (ADR-035). `text` is
+    // `steward_core::config::Filtered` as stored, `filter` the filter it went through (`config::version`), `format` its
+    // `Format` as JSON.
+    r#"
+CREATE TABLE config_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    environment TEXT NOT NULL,
+    path TEXT NOT NULL,
+    taken_at INTEGER NOT NULL,
+    format TEXT NOT NULL,
+    text TEXT NOT NULL,
+    filter INTEGER NOT NULL
+);
+CREATE INDEX config_snapshots_by_file ON config_snapshots (environment, path, id);
+"#,
 ];
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
@@ -342,6 +358,27 @@ pub struct StoredReading {
     pub reading: Reading,
 }
 
+/// One snapshot of a registered configuration file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StoredSnapshot {
+    pub id: i64,
+    pub taken_at_ms: i64,
+    pub format: Format,
+    /// Filtered again on the way out of the database, so what an earlier steward let through is not in it.
+    pub text: Filtered,
+}
+
+/// The snapshots of one file, without their text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SnapshotFile {
+    pub environment: String,
+    pub path: String,
+    pub count: usize,
+    /// The id of the newest, and when it was taken.
+    pub newest: i64,
+    pub newest_ms: i64,
+}
+
 pub struct Store {
     conn: Connection,
     retention: usize,
@@ -357,6 +394,8 @@ impl Store {
         let mut conn = Connection::open(path)?;
         conn.busy_timeout(Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // What is deleted is overwritten: a snapshot can hold a secret steward did not recognize.
+        conn.pragma_update(None, "secure_delete", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         migrate(&mut conn, MIGRATIONS)?;
         Ok(Self {
@@ -951,6 +990,125 @@ impl Store {
         .collect()
     }
 
+    /// Stores a snapshot of the file at `path` and deletes the oldest over `limit`, unless the newest one has the
+    /// same: then that one comes back as `Err`. In one step, so that two stewards never store the same twice.
+    pub fn save_snapshot(
+        &mut self,
+        environment: &str,
+        path: &str,
+        taken_at_ms: i64,
+        format: &Format,
+        text: &Filtered,
+        limit: usize,
+    ) -> Result<std::result::Result<StoredSnapshot, StoredSnapshot>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let newest = select_snapshots(&tx, environment, path, 1)?
+            .into_iter()
+            .next();
+        if let Some(newest) = newest.filter(|s| s.format == *format && s.text == *text) {
+            return Ok(Err(newest));
+        }
+        tx.execute(
+            "INSERT INTO config_snapshots (environment, path, taken_at, format, text, filter)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                environment,
+                path,
+                taken_at_ms,
+                serde_json::to_string(format)?,
+                text.stored(),
+                config::version()
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "DELETE FROM config_snapshots WHERE environment = ?1 AND path = ?2 AND id NOT IN
+             (SELECT id FROM config_snapshots WHERE environment = ?1 AND path = ?2
+              ORDER BY id DESC LIMIT ?3)",
+            params![environment, path, limit.max(1) as i64],
+        )?;
+        tx.commit()?;
+        Ok(Ok(StoredSnapshot {
+            id,
+            taken_at_ms,
+            format: *format,
+            text: text.clone(),
+        }))
+    }
+
+    /// The snapshots of the file at `path`, newest first, at most `limit` of them.
+    pub fn snapshots(
+        &self,
+        environment: &str,
+        path: &str,
+        limit: usize,
+    ) -> Result<Vec<StoredSnapshot>> {
+        select_snapshots(&self.conn, environment, path, limit)
+    }
+
+    /// Every file that has snapshots.
+    pub fn snapshot_files(&self) -> Result<Vec<SnapshotFile>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT environment, path, COUNT(*), MAX(id), MAX(taken_at) FROM config_snapshots
+             GROUP BY environment, path ORDER BY environment, path",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let count: i64 = r.get(2)?;
+            Ok(SnapshotFile {
+                environment: r.get(0)?,
+                path: r.get(1)?,
+                count: usize::try_from(count).unwrap_or(0),
+                newest: r.get(3)?,
+                newest_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Deletes the snapshots of a file. Returns how many. Call [`Store::erase`] afterwards.
+    pub fn delete_snapshots(&self, environment: &str, path: &str) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM config_snapshots WHERE environment = ?1 AND path = ?2",
+            params![environment, path],
+        )?)
+    }
+
+    /// Writes every snapshot again that the filter of today would change. Returns how many. Call
+    /// [`Store::erase`] afterwards.
+    pub fn filter_snapshots(&self) -> Result<usize> {
+        let mut changed = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, path, text FROM config_snapshots WHERE filter != ?1")?;
+            let mut rows = stmt.query(params![config::version()])?;
+            while let Some(r) = rows.next()? {
+                let (id, path, old): (i64, String, String) = (r.get(0)?, r.get(1)?, r.get(2)?);
+                let new = again(&path, &old).stored();
+                changed.push((id, new != old, new));
+            }
+        }
+        for (id, _, text) in &changed {
+            self.conn.execute(
+                "UPDATE config_snapshots SET text = ?2, filter = ?3 WHERE id = ?1",
+                params![id, text, config::version()],
+            )?;
+        }
+        Ok(changed.iter().filter(|(_, other, _)| *other).count())
+    }
+
+    /// Moves the write-ahead log into the database file and empties it: deleted text is overwritten in
+    /// the file, and the log would keep its old pages. False when another connection holds the log, so that
+    /// old text can still be in it.
+    pub fn erase(&self) -> Result<bool> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        Ok(busy == 0)
+    }
+
     fn select_readings(
         &self,
         which: &str,
@@ -1020,6 +1178,37 @@ impl Store {
         rows.map(|row| row?.map_err(|kind| StoreError::Corrupt(format!("component kind {kind:?}"))))
             .collect()
     }
+}
+
+fn select_snapshots(
+    conn: &Connection,
+    environment: &str,
+    path: &str,
+    limit: usize,
+) -> Result<Vec<StoredSnapshot>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, taken_at, format, text FROM config_snapshots
+         WHERE environment = ?1 AND path = ?2 ORDER BY id DESC LIMIT ?3",
+    )?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = stmt.query_map(params![environment, path, limit], |r| {
+        Ok((
+            r.get(0)?,
+            r.get(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (id, taken_at_ms, format, text) = row?;
+        Ok(StoredSnapshot {
+            id,
+            taken_at_ms,
+            format: serde_json::from_str(&format)?,
+            text: again(path, &text),
+        })
+    })
+    .collect()
 }
 
 const SELECT_EVIDENCE: &str = "SELECT id, source, kind, url, ecosystem, package, version, facts,
@@ -1182,10 +1371,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 12,
+                    found: 13,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 12 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 13 > {supported}, got {other:?}"),
             }
         }
     }

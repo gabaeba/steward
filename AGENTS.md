@@ -86,6 +86,11 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   down, never touch `docker-desktop*` distros implicitly.
 - Do not read private user files, browser data, keys or tokens. Store hashes,
   not raw machine ids.
+- The one exception is a configuration file the user registered in `files.json` (ADR-035). Only
+  `steward_discovery::file` opens one, only for a `steward file` command, and its bytes go only to
+  `steward_core::config::read`, which leaves out what looks like a secret. Whatever is stored, shown, compared or exported is a `config::Filtered`: never make a second way around it, and never quote a
+  registered file in an error, a log or a test. steward never writes to one, never looks for one, and nothing about one
+  is part of an online check. Tests and evidence use made-up files in temporary folders, never a real one.
 - Strip control characters from external text before storing or printing
   (`ScanReport::sanitize`).
 - Network access lives only in the explicit online check and in the updater

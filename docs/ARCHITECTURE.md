@@ -25,11 +25,11 @@ front ends depend on `steward-online` for that type and for `Source`.
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan) | do IO or depend on an OS |
-| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers) | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository | know about platforms |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan), `config` (what is kept of a registered configuration file, and what is left out as a secret), `linediff` (two texts compared) | do IO or depend on an OS |
+| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers), `file` (reading one registered configuration file) | write files or settings, or start anything that keeps running |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository, the snapshots of configuration files | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `files` (registered configuration files: the list, which may be read, snapshots, comparing them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `theme` (the built-in themes, contrast, colors and sizes by role), `view` (the window's state and frame, with `ui` for the shared controls and `pages`, `dialogs`, `prefs` and `editor` for what it shows), `assets` (icons and the lookout drawing), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -605,6 +605,47 @@ plain ranges.
 The items of a finding hold no time and no scan number, so a mark stays valid until a version, a path or a demand changes.
 `Project::several_versions` and `project::pins` give the two kinds of information.
 
+## Registered configuration files (`steward_app::files`, `core::config`, `steward_discovery::file`)
+
+`files.json` sits beside the settings file: `{"files": [{"name", "environment", "path"}]}`, parsed as strictly as
+`repositories.json` with the same helper (`settings::numbered`). `Files::load` reads both lists, because a file inside a
+professional repository that may not be read is refused; an invalid one of the two is an error of the `file` commands and the
+export.
+
+`Files::refused` is the one decision about whether anything of an entry is read or shown, from its text alone: its name
+(`config::refused_name`), a distro's `/mnt/<letter>`, a closed repository around it. `Files::now`, `Files::snapshots` and
+`Files::tidy` ask it.
+
+The way of a file's content:
+
+1. `file::read_host` or `file::read_wsl`. The real path must be the registered one, a regular file on this disk of at most
+   1 MiB, looked at right before it is opened. `FILE_SCRIPT` checks the same in a distro and prints `<size>`, a NUL and the content;
+   a size that does not add up refuses all of it.
+2. `config::read(path, bytes)`, pure. Bytes to lines (UTF-8, or UTF-16 with or without a byte order mark) with a `Format`
+   beside them: encoding, line ends, whether the last line ends. Control characters go before the filter runs, so that none
+   can split a word it looks for.
+3. The filter (`config::filter`). `style` says how the file is written (plain text, Lisp, Vim, sh, fish, cmd, PowerShell) from its name, its
+   first line, or a line that exports a variable. For each line `token::without` takes out what is written like a token (rule 2), then `find`
+   gives the first thing that ends what is kept of the rest: a name (rule 1, `words`), a command with a password option, a key block
+   or, in shell files, an assignment (rule 3). `lexer` says how many more lines belong to it. It reads a line from its start,
+   because the quote that closes a string looks like one that opens another, and what has no end goes on to the end of the file. Lines that
+   continue each other are also looked at joined (`first_in_group`), and lines beside a name such as `name: API_TOKEN` count
+   as its value (`beside_names`). The filter runs until nothing changes any more, so on its own result it changes nothing.
+4. `Filtered`, a type only `read` and `again` make. What was left out is one control character in it, which no file can bring
+   along. `parts` tells it from the text, `shown` writes `[left out]`.
+
+`Store::save_snapshot` takes only a `Filtered`, and `Store::snapshots` gives one: it runs `config::again` on what the database has. In one
+transaction it compares with the newest snapshot and stores a new one only when the format or the text differs, so two stewards never
+store the same twice. A file is stored under `File::key`, its path without case on Windows. `Files::store`, which every `file` command uses to
+open the database and nothing else does, deletes the snapshots no entry allows (none when there is no `files.json`), writes those again that went
+through another filter (`Store::filter_snapshots`; `config::version` is a hash of the filter's source, stored with each), and empties the write-ahead log
+(`Store::erase`). It returns what it deleted or changed, for the user. `files::snapshot` reads both lists again right before it stores, since reading can
+take seconds.
+
+`files::compare` gives the changes of the format in words and `linediff::diff`: Myers' algorithm on the lines between the common start and
+end, given up after 1,500 changed lines or 100 million comparisons, when all lines between count as replaced. `Diff::not_known` has the
+lines that are equal on both sides and have something left out.
+
 ## Settings (`steward_app::settings`)
 
 One JSON file, `config.json` in the platform's configuration directory
@@ -612,12 +653,12 @@ One JSON file, `config.json` in the platform's configuration directory
 path given with `--config` or `STEWARD_CONFIG` (ADR-024). Every field has a
 default, so a missing file or a missing field means the default; unknown
 fields are ignored, so a newer steward's file still opens. Invalid JSON, an
-unknown enum value or `history.scans_per_environment` outside 2 to 1000 is
+unknown enum value or a number in `history` outside 2 to 1000 is
 an error naming the file; steward never falls back to defaults silently.
 `Settings::save` validates, writes a temporary file in the same directory
 and renames it over the old one. Fields: `theme`, `open_on`,
 `last_environment`, `scan_on_launch` (GUI only), `wsl.scan`, `wsl.distros`,
-`wsl.stopped`, `history.scans_per_environment`, `check.disabled_sources`,
+`wsl.stopped`, `history.scans_per_environment`, `history.snapshots_per_file`, `check.disabled_sources`,
 `check.exclude`, `updates.wait_days`, `updates.new_runtime_line_wait_days` and
 `notifications.enabled` (GUI only); see `COMMAND_LINE.md`. `Settings::validate` is public,
 so the window checks a value with the same rules before it saves it.
@@ -649,7 +690,8 @@ summary), and per environment its summary, every retained scan newest first
 (OS, resources, capabilities, components, findings) and its expected
 findings, plus every evidence row, every failed attempt, the action history in the order it
 was recorded (`actions`) and the last reading of each repository that `repositories.json` still
-allows (`repositories`). An invalid `repositories.json` stops the export. `steward data export` prints it or writes it to `--output`
+allows (`repositories`), and each registered configuration file with its snapshots (`config_files`). There a line is a
+list of its parts, with `null` for what was left out. An invalid `repositories.json` or `files.json` stops the export. `steward data export` prints it or writes it to `--output`
 (refusing to overwrite without `--force`).
 
 ## Desktop window (`steward-gui`)
@@ -1102,11 +1144,11 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history`, `repository_readings` and
-`expected_repository_findings`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history`, `repository_readings`,
+`expected_repository_findings` and `config_snapshots`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
-is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
-only.
+is refused. WAL journal, foreign keys on, deleted content overwritten
+(`secure_delete`), 5 s busy timeout, parameterized SQL only.
 
 | Version | Change |
 |---|---|
@@ -1122,6 +1164,7 @@ only.
 | 10 | New table `repository_readings (environment, path, read_at, report)`, primary key `(environment, path)`: the last reading of each registered repository, `report` as JSON (`steward_core::repo::Reading`). Replaced by the next reading, deleted when no entry of `repositories.json` allows it any more. |
 | 11 | Deletes the `evidence` rows of npm, crates.io, PyPI, the Go module proxy and Chocolatey, whose facts now hold up to 1,000 releases and say when older ones were left out, and all `repository_readings`, which now hold the npm scopes of the own packages and say which folders a lock file also covers. No table changes. |
 | 12 | `scans` gains `tool_search` (JSON, `ScanReport::tool_search`), NULL for older scans: which tools are on PATH and which did not answer. New table `expected_repository_findings (environment, path, finding_id, items, created_at)`, primary key `(environment, path, finding_id)`, with a foreign key to `repository_readings` that deletes the marks with the reading. A new reading therefore updates its row instead of replacing it. The readings of an earlier steward stay, without `demands`. |
+| 13 | New table `config_snapshots (id, environment, path, taken_at, format, text, filter)`, indexed by `(environment, path, id)`: the snapshots of registered configuration files, `text` without what looked like a secret, `format` as JSON (`config::Format`), `filter` the filter it went through. The oldest over the limit are deleted when one is stored. |
 
 ## Environments
 
