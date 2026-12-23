@@ -1571,6 +1571,56 @@ ten small defects, such as a token behind a hyphen kept as a version. The one of
 comparison found four serious ones. Three were about Rust, where the output said which of two Rusts runs. That rule was
 replaced twice by a simpler one, and it now claims nothing about it.
 
+## Phase 4, milestone 3b: the window's Repositories page (2026-12-22)
+
+ADR-034: the page Repositories with the findings, updates and packages of each registered repository, Read, Mark as expected, the
+online check of one personal repository, and the shared functions the page and the commands use.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 474 passed, 4 ignored | pass: 476 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+The commands say what they said before their rules moved into the library crates: 213 outputs of `repo list`, `repo show`,
+`health --repo`, `updates --repo`, `check --repo --dry-run`, `explain --repo` and the marks, as text and JSON, on three
+databases, were captured before and after and are equal.
+
+The page and the commands say the same. A program built from the window's own model was compared with the commands on copies of four
+databases, two with real readings and answers and two made up, with 18 registered repositories: all 483 comparisons of entries, findings,
+marks, what is not known, demands, packages, counts, labels, reasons, packages that stay and the list of a check are equal.
+What the view draws from the model was looked at in screenshots.
+
+| What, on a Windows desktop of its own | Result |
+|---|---|
+| `ui-automation.ps1` with nine made-up repositories; with three real readings, their answers and a policy; without data | all 123 checks passed; all 268 passed; all 69 passed when nothing else ran; one select of the settings answered too late in two runs beside builds |
+| Read pressed for this repository from Windows, and as `/mnt/d/steward` in Ubuntu 26.04 | 2 projects and 1,335 packages each; Git status, and time and size of every tracked file, unchanged |
+| Read pressed for a repository in a distro that WSL does not list | the reason, and the reading before stays |
+| `budgets.ps1` with three repositories registered: start, median of 5; idle for 30 s; working set | 461 ms; 1.35 % of one core; 65.4 MiB, beside other programs that used 14 % of the CPU |
+| The page's read of the stored data, release build, median of 5: findings alone; as on entering the page | three real repositories: 6 ms; 52 ms; ten made-up ones with 800 packages each: 26 ms; 430 ms, away from the UI thread |
+
+Looked at in screenshots: the list, every state of a repository, its three parts, the dialogs and the list of a check at 1200
+by 780; high contrast in light and dark; 20-pixel text; 800 pixels wide, and 800 by 600 with 20-pixel text, where the package list had no
+room until the page was made to scroll; a name of 64 letters, a path of 159, a package name of 174 and 1,201 packages; an empty and
+an invalid `repositories.json`.
+
+Not done: Send this list was never pressed for a repository. What follows it (Stop check on that page, the message at the end, no
+notification) was read in the code and not seen. No screen reader. The window was not opened on Linux or macOS. No real Node project was read.
+
+39 new rules were each broken once in a copy of the sources, and a test failed for every one, for one of them only after its test was made
+sharper; so did 75 older ones on the files that changed. That a check of a repository shows no notification has no test: it follows
+from the type that says what a check is about.
+
+Both parts were reviewed in a fresh context before their push, and the fixes again. Nothing was found that could be sent and should not be, nor
+two things that run at once and should not. The first review found five small defects, such as a mark that could land on another folder
+with the same name. The second found nine false or missing statements on the page, such as the reason of one manager's package
+under another's of the same name, and one more in a fix. The message of a failed Read had gone wrong twice by then and was replaced by the
+window's ordinary error line.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

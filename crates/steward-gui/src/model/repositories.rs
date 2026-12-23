@@ -626,9 +626,9 @@ pub fn set_expected(
     }
 }
 
-/// What the window says when a repository was not read. The last reading stays.
+/// What the window says when Read failed. The last reading stays, unless no entry allows it any more.
 pub fn not_read(name: &str, why: &str) -> String {
-    format!("{name} was not read, and nothing was stored: {why}")
+    format!("Reading {name} failed, and nothing was stored: {why}")
 }
 
 /// How Read ended: what it found, or why the repository was not read.
@@ -1451,7 +1451,7 @@ mod tests {
         let said = not_read("app", &why);
         assert_eq!(
             said,
-            "app was not read, and nothing was stored: Ubuntu is not running"
+            "Reading app failed, and nothing was stored: Ubuntu is not running"
         );
         // Reading it again takes that away, and what is said of another one stays.
         assert!(said.starts_with(&not_read("app", "")) && !said.starts_with(&not_read("ap", "")));

@@ -231,7 +231,7 @@ impl Root {
         .detach();
     }
 
-    /// Read: `steward repo scan` for this one repository, on its own thread. The last reading stays when
+    /// Read: `steward repo scan` for this one repository, on its own thread. Nothing is stored when
     /// it fails.
     pub(super) fn read_repository(
         &mut self,

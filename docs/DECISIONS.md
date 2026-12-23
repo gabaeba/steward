@@ -1435,7 +1435,7 @@ ADR-032. The page shows what `steward repo`, `steward updates --repo` and `stewa
    only with the page open, for each repository by itself, since `dependencies::choose` fails for all it is asked about
    when one was not read. The packages are kept in memory only for the repository that is open.
 8. Read is `steward repo scan` for one repository, on a thread of its own, and starts no stopped distro. A reading
-   that fails leaves the last one and says why. It runs alone, as a scan does: not during a scan, a check or its open
+   that fails stores nothing and says why on every page, as a failed scan does. It runs alone, as a scan does: not during a scan, a check or its open
    list, a deletion, an action or an update of steward, and none of those starts while it reads. The window can be closed
    meanwhile, since a reading is stored in one step at its end.
 9. Mark as expected and its Undo are about the entry and the finding that were shown. When `repositories.json` has another

@@ -14,10 +14,14 @@ Windows PowerShell 5.1.
 .PARAMETER Database
 A database with scans, best one a check filled. The file itself is never opened.
 
+.PARAMETER Repositories
+A repositories.json to copy beside the settings file, whose readings the database has: the window reads
+their findings at every start.
+
 .PARAMETER Display
 Display index passed to --display (1 is the second display on the development PC).
 #>
-param([Parameter(Mandatory)] [string]$Database, [int]$Display = 1)
+param([Parameter(Mandatory)] [string]$Database, [string]$Repositories, [int]$Display = 1)
 
 $ErrorActionPreference = 'Stop'
 $startMs = 1500; $idlePercent = 2.0; $memoryMiB = 100
@@ -56,6 +60,7 @@ function Stop-Window($it) {
 
 try {
     Copy-Item $Database "$work\steward.db"
+    if ($Repositories) { Copy-Item $Repositories "$work\repositories.json" }
     [IO.File]::WriteAllText("$work\config.json", '{ "notifications": { "enabled": false } }')
 
     $starts = foreach ($i in 1..5) { $it = Start-Window; Start-Sleep -Milliseconds 1500; Stop-Window $it; $it.Ms }
