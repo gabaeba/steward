@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+pub mod config;
 pub mod diff;
 pub mod evidence;
 pub mod findings;
+pub mod linediff;
 pub mod project;
 pub mod range;
 pub mod repo;
