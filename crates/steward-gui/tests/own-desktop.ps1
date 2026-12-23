@@ -6,8 +6,10 @@ Runs one of the window's test scripts on a Windows desktop of its own, which is 
 .DESCRIPTION
 Everything the script opens, the steward window and native dialogs included, stays on that
 desktop: it cannot take the focus or cover anything on the desktop in use, so the script can run
-while somebody works. System notifications are the exception, which is why the test scripts turn
-them off. Prints the script's output when it ends and exits with its code. Windows PowerShell 5.1.
+while somebody works. Two things do not stay there. System notifications, which is why the test scripts turn
+them off. And Windows Terminal, where it is the default: it opens on the desktop in use for every console program that is
+started with a console of its own, so a script must start such programs, steward-gui too, with -NoNewWindow.
+Prints the script's output when it ends and exits with its code. Windows PowerShell 5.1.
 
 .PARAMETER Script
 The script to run, for example ui-automation.ps1.

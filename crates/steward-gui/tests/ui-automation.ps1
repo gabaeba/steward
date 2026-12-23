@@ -146,8 +146,10 @@ try {
     }
 
     $started = Get-Date
-    $proc = Start-Process -FilePath $gui -PassThru -ArgumentList @(
+    # -NoNewWindow: steward-gui is a console program. With a console of its own, Windows Terminal, where it is the default, opens for it on the desktop in use.
+    $proc = Start-Process -FilePath $gui -NoNewWindow -PassThru -ArgumentList @(
         '--display', "$Display", '--no-activate', '--db', "`"$db`"", '--config', "`"$config`"")
+    $null = $proc.Handle   # keeps ExitCode readable
     $win = $null
     $byPid = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $proc.Id)
     while (-not $win -and ((Get-Date) - $started).TotalSeconds -lt 30) {

@@ -1730,6 +1730,10 @@ Not done: the page was not seen with large text or in high contrast. The budgets
 reader. The window was not opened on Linux or macOS. No real disk filled up, the system version was the same in every real scan, and no real scan became
 slower for good.
 
+The runs of the window were on a desktop of its own, and still each start opened a terminal in front of the desktop in use: `steward-gui` is a console program, and the scripts
+started it with a console of its own. Windows' log of started packages has terminals within seconds of every such run, of this milestone and of the two before it as far as the log goes back, and none during builds, tests and scans. The scripts start it with `-NoNewWindow` now; no window
+was opened since, so that is not tried.
+
 106 new rules were each broken once in a copy of the sources, and a test failed for every one. They were not all broken again after the last change of the limit, only the
 rules of the page and of the limit.
 

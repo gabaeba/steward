@@ -195,7 +195,10 @@ computers. The measurements behind them are in `PROGRESS.md`.
 through Windows UI Automation, as the GPUI spike's check did. `cargo test`
 does not run it. It needs Windows PowerShell 5.1 and the release binaries.
 `own-desktop.ps1` runs it on a Windows desktop of its own that is never shown, so the window,
-its native dialogs and the focus they take stay away from whoever uses the computer:
+its native dialogs and the focus they take stay away from whoever uses the computer. The scripts start
+`steward-gui` with `-NoNewWindow`: it is a console program, and for one with a console of its own Windows Terminal, where
+it is the default, opens on the desktop in use, also when the program runs on the other desktop. Until 2026-12-23
+they did not, and the runs opened terminals in front of somebody's work:
 
 ```powershell
 cargo build --release -p steward-cli -p steward-gui

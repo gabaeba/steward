@@ -40,7 +40,8 @@ function Test-Budget([string]$what, [double]$value, [double]$budget, [string]$un
 
 function Start-Window {
     $clock = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process $gui -PassThru -ArgumentList '--display', $Display, '--no-activate', '--db', "`"$work\steward.db`"", '--config', "`"$work\config.json`""
+    # -NoNewWindow: see ui-automation.ps1.
+    $process = Start-Process $gui -NoNewWindow -PassThru -ArgumentList '--display', $Display, '--no-activate', '--db', "`"$work\steward.db`"", '--config', "`"$work\config.json`""
     $null = $process.Handle   # keeps ExitCode readable
     $mine = New-Object System.Windows.Automation.PropertyCondition($Element::ProcessIdProperty, $process.Id)
     $window = $null
