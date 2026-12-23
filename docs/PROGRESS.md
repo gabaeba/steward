@@ -1621,6 +1621,63 @@ with the same name. The second found nine false or missing statements on the pag
 under another's of the same name, and one more in a fix. The message of a failed Read had gone wrong twice by then and was replaced by the
 window's ordinary error line.
 
+## Phase 4, milestone 4: configuration snapshots (2026-12-23)
+
+ADR-035: `steward file` registers configuration files one by one, keeps snapshots of them without what looks like a secret and shows what
+changed; schema 13; the window's page Config files.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 531 passed, 4 ignored | pass: 532 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+What the filter was tried on, besides its tables:
+
+- Several hundred thousand made-up texts from fragments of all its languages: it never panicked, and on its own result it changed nothing.
+- Texts of 1 MiB of the kinds that could make it slow: the time grows with the size and not with its square.
+- More than 2,500 public configuration files that came with installed packages, to see what it takes out for nothing. Lines with something left
+  out: 1.97 % in JSON, 1.0 % in YAML, 0.10 % in TOML, 0.36 % in XML, 7.6 % in shell scripts, where every assigned value goes that is not known to be harmless.
+
+These numbers say nothing about secrets the filter does not know; docs/SECURITY.md lists the kinds that stay.
+
+With made-up files from Windows in the running Ubuntu 26.04: a file behind a link was registered by its real path, stored, compared and
+exported. A refused name behind a harmless link, a pipe, a folder, a file that is too big, unreadable or missing, one on a Windows
+drive, a distro WSL does not list and one of Docker Desktop's were each refused with their reason. A made-up password was in none of the
+outputs and not in the bytes of the database.
+
+The page and the commands say the same: a program built from the window's own model was compared with the commands on made-up files, with every
+snapshot and every pair of them. All 2,910 comparisons are equal, and all 2,955 after the files were compared, and opening the page left the database file as it was.
+
+| What | Result |
+|---|---|
+| `ui-automation.ps1` with eight made-up files, Compare all and Take snapshots pressed | 287 of 298 checks passed; the other 11 read what a row says to a screen reader from a field the window does not fill. The script was corrected, and its part about these files passed all of its 40 checks; the other parts were not repeated |
+| The same without data | all 70 checks passed |
+| The page's read of the stored data, release build, median of 5: the list; one file opened | 0.6 ms; 23 ms |
+| What the page works out for two files of 1 MiB, release build, median of 5 | 3 ms for one long line, 253 ms when every one of 524,288 lines changed; on the thread that draws the window |
+| Storing a scan of 5,000 components with `secure_delete`, release build, best of 5, three runs | 7.6 to 7.9 ms, as before (7.7 ms) |
+
+Looked at in screenshots: the list before and after a comparison, a diff, the text of a snapshot, a file without a snapshot and a refused
+one, and a failed snapshot at 1200 by 780; high contrast; 800 by 780, and 800 by 600 with 20-pixel text; an empty and an invalid `files.json`.
+
+Not done: no real configuration file was registered or read. A link to a share is refused by a rule that was tested alone, since making
+such a link needs rights this account does not have. Files that iCloud keeps elsewhere were not tried on macOS. No
+screen reader. The window was not opened on Linux or macOS.
+
+113 new rules were each broken once in a copy of the sources. For 102 of them a test failed. Each of the other 11 matters on some text, which a comparison of the filter
+with and without them showed, and three of them keep a secret out; they got a test, and a test now fails for all 113. So it does for 110 older rules on the files that changed.
+
+Everything was reviewed in a fresh context before its push: the filter three times, reading, storing and the commands once, the page three times. The first
+review of the filter found secrets that got through where a value goes on over several lines. That way of guessing where a value ends was replaced by
+one reader of strings, comments and brackets, and made simpler once more after the second review. The review of the commands found that a missing
+`files.json` would have deleted every snapshot, and that a link to a distro's share would have started the distro. The reviews of
+the page found what it claimed without knowing it: a comparison that still counted after another snapshot, or never again after a wrong clock, and a failure
+worded twice. One small thing stays: when a command takes a snapshot of a file while the window works, an earlier failure stands beside it until the next comparison.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
