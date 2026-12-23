@@ -504,7 +504,7 @@ fn main() -> Result<()> {
             let config = config()?;
             let opts = CheckOptions::from_settings(&Settings::load(&config)?, refresh);
             let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
-            check(store, &config, &envs, named, &opts, dry_run, yes, cli.json)
+            check(store, &envs, named, &opts, dry_run, yes, cli.json)
         }
         Command::Updates { env, repo } => {
             let config = config()?;
@@ -727,19 +727,12 @@ fn repository_health(
         names.iter().map(one).collect::<Result<Vec<_>>>()
     };
     let mut found = all(names)?;
-    if let Some(store) = &store
-        && let Some(id) = expect.as_ref().or(unexpect.as_ref())
-    {
-        let h = &found[0];
-        let (env, path, name) = (&h.entry.environment, &h.entry.path, &h.entry.name);
+    if let Some(id) = expect.as_ref().or(unexpect.as_ref()) {
+        let (store, entry) = (store.as_ref(), &found[0].entry);
         if expect.is_some() {
-            let mut known = h.findings.iter().chain(&h.expected);
-            let f = known.find(|f| f.id == *id).with_context(|| {
-                format!("no finding {id:?} for {name}; see `steward health --repo {name}`")
-            })?;
-            store.mark_expected_in(env, path, f)?;
-        } else if !store.unmark_expected_in(env, path, id)? {
-            bail!("{id:?} is not marked as expected for {name}");
+            health::expect(&repos, store, entry, id, None)?;
+        } else {
+            health::unexpect(&repos, store, entry, id)?;
         }
         found = all(names)?;
         if !json {
@@ -778,7 +771,7 @@ fn asked_about(
     let store = open_existing(db)?;
     let named = match repo {
         [] => Named::default(),
-        names => dependencies::choose(&repos::path(config), &store, names, opts)?,
+        names => dependencies::choose(config, &store, names, opts)?,
     };
     Ok((envs, store, named))
 }
@@ -797,21 +790,9 @@ fn no_answer_about(named: &Named, why: Option<&str>, name: &str) -> String {
     })
 }
 
-/// An error when the settings say something else about a check than when its list was made: the list
-/// tells to exclude names in them, which can happen while the question is open.
-fn settings_unchanged(config: &Path, opts: &CheckOptions) -> Result<()> {
-    if CheckOptions::from_settings(&Settings::load(config)?, opts.refresh) != *opts {
-        bail!(
-            "nothing was sent: the settings changed since the list was made; run the check again"
-        );
-    }
-    Ok(())
-}
-
 #[allow(clippy::too_many_arguments)] // Each is one option of the command.
 fn check(
     mut store: Store,
-    config: &Path,
     envs: &[String],
     named: Named,
     opts: &CheckOptions,
@@ -843,9 +824,6 @@ fn check(
             output::print_dry_run(&plan, "", json);
             return Ok(());
         }
-    }
-    if !plan.named.repositories.is_empty() {
-        settings_unchanged(config, opts)?;
     }
     let https = Https::new().map_err(anyhow::Error::msg)?;
     // Nothing stops a check from the command line.
@@ -1350,7 +1328,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             let rows = repos
                 .list
                 .iter()
-                .map(|r| Ok((r, repos::last(store.as_ref(), r)?)))
+                .map(|r| Ok((r, repos.last(store.as_ref(), r)?)))
                 .collect::<Result<Vec<_>>>()?;
             output::print_repositories(&rows, &file, repos.exists, json);
         }
@@ -1385,7 +1363,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             if !r.readable() {
                 bail!("{} is not read: {}", r.name, repos::PROFESSIONAL);
             }
-            let last = repos::last(store.as_ref(), r)?.with_context(|| {
+            let last = repos.last(store.as_ref(), r)?.with_context(|| {
                 format!(
                     "{0} has not been read yet; run `steward repo scan {0}`",
                     r.name
@@ -1564,20 +1542,6 @@ mod tests {
             assert_eq!(sent.ok(), Some(want), "{typed:?}");
             assert_eq!(asked, b"Install steward 0.2.0 now? [y/N] ");
         }
-    }
-
-    /// The list asks to exclude private names in the settings, so one added while it waits counts.
-    #[test]
-    fn a_name_excluded_while_the_list_waits_stops_the_check() {
-        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
-        let config = dir.path().join("config.json");
-        let write = |text: &str| std::fs::write(&config, text).unwrap_or_else(|e| panic!("{e}"));
-        write(r#"{"check": {"exclude": ["@acme/*"]}}"#);
-        let settings = Settings::load(&config).unwrap_or_else(|e| panic!("{e}"));
-        let opts = CheckOptions::from_settings(&settings, true);
-        assert!(settings_unchanged(&config, &opts).is_ok());
-        write(r#"{"check": {"exclude": ["@acme/*", "secret"]}}"#);
-        assert!(settings_unchanged(&config, &opts).is_err());
     }
 
     #[test]

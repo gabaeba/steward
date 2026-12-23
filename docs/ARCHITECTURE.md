@@ -497,7 +497,7 @@ professional entry.
 professional with `read_offline`. `add` of a readable one checks the folder and stores its real path;
 of another it only makes the path absolute as text. Every `repo` command that opens the database
 first deletes the readings no entry allows any more (`Repositories::allows`, which the export uses
-too). `add` loads the file again after looking at the folder, so a change made meanwhile is kept.
+too). `Repositories::last`, the only way to a stored reading for what shows or sends one, asks `allows` again. `add` loads the file again after looking at the folder, so a change made meanwhile is kept.
 
 `Repository::place` is where an entry's folder is, from its text: environment and path parts, with
 `/mnt/<letter>` of a distro as the host's drive on Windows. It finds the same folder registered twice,
@@ -555,6 +555,8 @@ What may be sent (`steward_app::dependencies`):
 1. `Repositories::never_online` refuses a professional repository and one whose folder lies inside a professional
    one. Its reading is then not even loaded. It does not use `readable`.
 2. The stored reading counts only when `Repositories::allows` it.
+   `Named` keeps the settings file, the entries and the options it was made from. `check::run` compares them with
+   both files and with the options it is given before the first request (`Named::unchanged`).
 3. `sendable` goes through each package: origin, lock file, pnpm's confirmation, npm scope, folders that are not the
    repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
    reason it stays.

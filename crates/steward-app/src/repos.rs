@@ -116,6 +116,21 @@ impl Repository {
         self.kind == Kind::Personal || self.read_offline
     }
 
+    /// What its entry says besides the folder: `personal, public scopes @me`.
+    pub fn about(&self) -> String {
+        let mut out = self.kind.as_str().to_string();
+        if self.read_offline {
+            out.push_str(", read offline");
+        }
+        if self.public_npm_registry {
+            out.push_str(", uses npm's public registry");
+        }
+        if !self.public_scopes.is_empty() {
+            out.push_str(&format!(", public scopes {}", self.public_scopes.join(" ")));
+        }
+        out
+    }
+
     /// Whether its path is one of a Windows host.
     fn on_windows(&self) -> bool {
         cfg!(windows) && self.environment == "host"
@@ -331,6 +346,16 @@ impl Repositories {
         })
     }
 
+    /// The stored reading of the entry `r`, when it may be shown ([`Repositories::allows`]). So one that may
+    /// not is also kept from whoever opened the store without [`store`], which deletes it.
+    pub fn last(&self, store: Option<&Store>, r: &Repository) -> Result<Option<StoredReading>> {
+        let Some(store) = store.filter(|_| r.readable()) else {
+            return Ok(None);
+        };
+        let stored = store.reading(&r.environment, &r.path)?;
+        Ok(stored.filter(|s| self.allows(s)))
+    }
+
     pub fn find(&self, name: &str) -> Result<&Repository> {
         self.list
             .iter()
@@ -448,14 +473,6 @@ fn open(repos: &Repositories, db: &Path) -> Result<Store> {
         }
     }
     Ok(store)
-}
-
-/// The stored reading of an entry.
-pub fn last(store: Option<&Store>, r: &Repository) -> Result<Option<StoredReading>> {
-    match store.filter(|_| r.readable()) {
-        Some(store) => Ok(store.reading(&r.environment, &r.path)?),
-        None => Ok(None),
-    }
 }
 
 /// What reading one repository came to.
@@ -913,7 +930,7 @@ mod tests {
             assert!(matches!(s.scan().await, Outcome::Read(_)));
             let repos = Repositories::load(&s.file).unwrap();
             let stored = store(&repos, &s.db).unwrap();
-            let last_read = last(stored.as_ref(), &repos.list[0]).unwrap();
+            let last_read = repos.last(stored.as_ref(), &repos.list[0]).unwrap();
             assert!(last_read.is_some(), "an allowed one stays");
 
             s.write("x", path, rest);
@@ -993,6 +1010,10 @@ mod tests {
         }
         // The reading from before has what the folders use.
         let repos = Repositories::load(&s.file).unwrap();
+        // Nobody gets it, however the store was opened.
+        let opened = Store::open(&s.db).unwrap();
+        assert_eq!(repos.last(Some(&opened), &repos.list[0]).unwrap(), None);
+        assert_eq!(s.readings(), 1, "looking deletes nothing");
         store(&repos, &s.db).unwrap();
         assert_eq!(s.readings(), 0);
 

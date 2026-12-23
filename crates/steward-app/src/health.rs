@@ -9,7 +9,7 @@ use steward_core::repo::Demand;
 use steward_discovery::repo::hides_demands;
 use steward_store::{Store, is_expected};
 
-use crate::repos::{self, PROFESSIONAL, Repositories, Repository};
+use crate::repos::{PROFESSIONAL, Repositories, Repository};
 
 /// One repository, as `steward health --repo` tells it.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,11 +29,57 @@ pub struct RepositoryHealth {
     pub others: Vec<Difference>,
 }
 
+impl RepositoryHealth {
+    /// What to say when there is nothing else to: no finding, also none that was marked, and
+    /// nothing that is not known.
+    pub fn fine(&self) -> Option<&'static str> {
+        let nothing =
+            self.findings.is_empty() && self.expected.is_empty() && self.not_known.is_empty();
+        nothing.then_some(match self.demands.as_deref() {
+            Some([_, ..]) => "The scan found every version it asks for.",
+            _ => "It asks for no version of a tool.",
+        })
+    }
+
+    /// Each reason why something is not known, with what it is about.
+    pub fn not_known_by_reason(&self) -> Vec<(&str, Vec<String>)> {
+        let mut out: Vec<(&str, Vec<String>)> = Vec::new();
+        for n in &self.not_known {
+            let at = out.iter().position(|(why, _)| *why == n.why);
+            let at = at.unwrap_or_else(|| {
+                out.push((&n.why, Vec::new()));
+                out.len() - 1
+            });
+            // `.`: all of the repository.
+            if n.places != "." {
+                out[at].1.push(match (&n.asks, n.tool.as_str()) {
+                    (Some(asks), tool) => format!("{tool} {asks} ({})", n.places),
+                    (None, "") => n.places.clone(),
+                    (None, tool) => format!("{tool} ({})", n.places),
+                });
+            }
+        }
+        out
+    }
+}
+
 /// The packages one lock file has in more than one version.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SeveralVersions {
     pub file: String,
     pub packages: Vec<Versions>,
+}
+
+impl SeveralVersions {
+    /// `2 packages in Cargo.lock`.
+    pub fn text(&self) -> String {
+        let n = self.packages.len();
+        format!(
+            "{n} package{} in {}",
+            if n == 1 { "" } else { "s" },
+            self.file
+        )
+    }
 }
 
 /// A tool that other registered repositories of the environment pin to other versions.
@@ -44,6 +90,16 @@ pub struct Difference {
     pub others: Vec<Versions>,
 }
 
+impl Difference {
+    /// `node: 24 here, 22 in api, 20 in billing`.
+    pub fn text(&self) -> String {
+        let one = |o: &Versions| format!("{} in {}", o.versions.join(" and "), o.name);
+        let others: Vec<String> = self.others.iter().map(one).collect();
+        let here = self.here.join(" and ");
+        format!("{}: {here} here, {}", self.tool, others.join(", "))
+    }
+}
+
 /// The versions of a package, or those a repository asks for.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Versions {
@@ -52,7 +108,7 @@ pub struct Versions {
 }
 
 /// Compares the last reading of the repository `name` with the latest scan of the environment its entry
-/// names, never of another one. `store`: from [`repos::store`], so without readings no entry allows.
+/// names, never of another one.
 pub fn of_repository(
     repos: &Repositories,
     store: Option<&Store>,
@@ -69,7 +125,7 @@ pub fn of_repository(
         )
     };
     let store = store.with_context(unread)?;
-    let read = repos::last(Some(store), entry)?.with_context(unread)?;
+    let read = repos.last(Some(store), entry)?.with_context(unread)?;
     let scan = match store.find_environment(&entry.environment)? {
         Some(env) => store.recent_scans(&env, 1)?.into_iter().next(),
         None => None,
@@ -136,6 +192,69 @@ pub fn of_repository(
     })
 }
 
+/// The health of the repository of `entry`, worked out again before its marks change. An error when the file has
+/// no such entry any more: another folder can have its name by now.
+fn of_entry(
+    repos: &Repositories,
+    store: Option<&Store>,
+    entry: &Repository,
+) -> Result<RepositoryHealth> {
+    if !repos.list.contains(entry) {
+        bail!(
+            "the entry of {} in repositories.json is not what it was; look at it again",
+            entry.name
+        );
+    }
+    of_repository(repos, store, &entry.name)
+}
+
+/// Marks the finding `id` of the repository of `entry` as expected. `shown`: the finding the answer was
+/// about, when it was shown before; another one by now is not marked.
+pub fn expect(
+    repos: &Repositories,
+    store: Option<&Store>,
+    entry: &Repository,
+    id: &str,
+    shown: Option<&Finding>,
+) -> Result<()> {
+    let h = of_entry(repos, store, entry)?;
+    let mut known = h.findings.iter().chain(&h.expected);
+    let f = known.find(|f| f.id == id).with_context(|| {
+        format!(
+            "no finding {id:?} for {0}; see `steward health --repo {0}`",
+            entry.name
+        )
+    })?;
+    if shown.is_some_and(|s| s != f) {
+        bail!(
+            "{id} of {} is not what it was; look at it again",
+            entry.name
+        );
+    }
+    if let Some(store) = store {
+        store.mark_expected_in(&entry.environment, &entry.path, f)?;
+    }
+    Ok(())
+}
+
+/// Takes the mark of [`expect`] back.
+pub fn unexpect(
+    repos: &Repositories,
+    store: Option<&Store>,
+    entry: &Repository,
+    id: &str,
+) -> Result<()> {
+    of_entry(repos, store, entry)?;
+    let gone = match store {
+        Some(store) => store.unmark_expected_in(&entry.environment, &entry.path, id)?,
+        None => false,
+    };
+    if !gone {
+        bail!("{id:?} is not marked as expected for {}", entry.name);
+    }
+    Ok(())
+}
+
 /// The tools that `entry` pins and another repository of its environment pins to other versions.
 fn differences(
     repos: &Repositories,
@@ -147,7 +266,7 @@ fn differences(
     let mine = project::pins(demands.unwrap_or_default());
     let same_place = |o: &&Repository| o.environment.eq_ignore_ascii_case(&entry.environment);
     for other in repos.list.iter().filter(same_place).filter(|o| *o != entry) {
-        let Some(read) = repos::last(Some(store), other)? else {
+        let Some(read) = repos.last(Some(store), other)? else {
             continue;
         };
         let theirs = project::pins(read.reading.demands.as_deref().unwrap_or_default());
@@ -179,7 +298,7 @@ mod tests {
     #![allow(clippy::unwrap_used)] // Tests may panic on unexpected values.
 
     use super::*;
-    use crate::repos::Kind;
+    use crate::repos::{self, Kind};
     use steward_core::repo::{
         DemandKind, LeftOut, Lock, Manager, Origin, Package, Project, Reading,
     };
@@ -401,7 +520,7 @@ mod tests {
         s.scan(Environment::host("m"), "18.19.1", 100);
         s.read("app", "host", Some(vec![node(".nvmrc", "24")]));
         let h = s.health("app");
-        assert_eq!((h.findings.len(), h.expected), (0, found));
+        assert_eq!((h.findings.len(), &h.expected), (0, &found));
         s.scan(Environment::host("m"), "20.10.0", 200);
         let h = s.health("app");
         assert_eq!((h.findings.len(), h.expected.len()), (1, 0));
@@ -412,6 +531,26 @@ mod tests {
             r#"{{"repositories": [{{"name": "app", "environment": "host", "path": "{path}", "kind": "personal"}}]}}"#
         );
         std::fs::write(&file, text).unwrap();
+        // Only about the finding that was shown, and only while the file has that very entry.
+        let (id, store, entry) = ("project.node", Some(&s.store), &s.repos.list[0]);
+        let e = expect(&s.repos, store, entry, id, Some(&found[0])).unwrap_err();
+        assert!(e.to_string().contains("not what it was"), "{e}");
+        assert_eq!(s.health("app").expected, []);
+        let shown = Some(&h.findings[0]);
+        expect(&s.repos, store, entry, id, shown).unwrap();
+        assert_eq!(s.health("app").expected, h.findings);
+        let (mut withdrawn, mut moved) = (s.repos.clone(), s.repos.clone());
+        withdrawn.list[0].kind = Kind::Professional;
+        moved.list[0].path = "/code/other".into();
+        for changed in [&withdrawn, &moved] {
+            assert!(expect(changed, store, entry, id, shown).is_err());
+            assert!(unexpect(changed, store, entry, id).is_err());
+        }
+        assert!(unexpect(&withdrawn, store, &withdrawn.list[0], id).is_err());
+        assert_eq!(s.health("app").expected, h.findings);
+        unexpect(&s.repos, store, entry, id).unwrap();
+        assert_eq!(s.health("app").expected, []);
+        assert!(unexpect(&s.repos, store, entry, id).is_err());
         // Registered at another path: the old reading and its marks go with the next command.
         let moved = Repositories::load(&file).unwrap();
         drop(repos::store(&moved, &s.dir.path().join("steward.db")).unwrap());

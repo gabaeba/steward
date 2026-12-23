@@ -1,10 +1,10 @@
 //! Should this be updated? Deterministic rules over stored answers (ADR-021). Contacts nothing.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use steward_core::evidence::{Evidence, Facts};
+use steward_core::evidence::{Advisory, Evidence, Facts};
 use steward_core::text::format_day;
 use steward_online::Source;
 use steward_store::Store;
@@ -686,6 +686,131 @@ pub fn same_update<'a>(items: &[&'a Judged]) -> Vec<(&'a Judged, usize)> {
     groups
 }
 
+/// What is known about items besides their labels. A package in several lock files counts once.
+pub struct Rest<'a> {
+    /// Advised against by their source, where no label says so.
+    pub advised: Vec<&'a Judged>,
+    /// Packages members of a repository ask for whose locked version has listed advisories, by name.
+    pub covered: Vec<&'a ItemReport>,
+    /// Without a newer version known.
+    pub current: usize,
+    /// How many of those have no answer about their advisories.
+    pub current_unknown: usize,
+    pub indirect: Indirect<'a>,
+    /// `3 components are judged from earlier answers that could not be renewed: npm (2026-12-20)`.
+    pub not_renewed: Option<String>,
+}
+
+/// The packages of repositories that only other packages need. OSV.dev alone is asked about them.
+pub struct Indirect<'a> {
+    pub packages: usize,
+    /// Without an answer.
+    pub unknown: usize,
+    /// With listed advisories, by name.
+    pub covered: Vec<&'a ItemReport>,
+}
+
+/// A package only another package needs. It has no newer version, because nobody was asked.
+pub fn is_indirect(i: &ItemReport) -> bool {
+    i.dependency.as_ref().is_some_and(|d| !d.is_direct())
+}
+
+/// One package in one version, wherever it is used.
+fn package(i: &ItemReport) -> (&str, &str, &str) {
+    (&i.package, &i.installed, &i.ecosystem)
+}
+
+fn has_advisories(i: &ItemReport) -> bool {
+    i.advisories.as_ref().is_some_and(|a| !a.is_empty())
+}
+
+pub fn rest<'a>(items: &[&'a Judged]) -> Rest<'a> {
+    let advised = items.iter().filter(|i| {
+        i.report.installed_withdrawn.is_some()
+            && (i.verdict.label.is_none() || i.report.dependency.is_some())
+    });
+    let direct = items.iter().map(|i| &i.report);
+    let direct = direct.filter(|r| r.dependency.is_some() && !is_indirect(r));
+    let covered: BTreeMap<_, _> = direct
+        .filter(|r| has_advisories(r))
+        .map(|r| (package(r), r))
+        .collect();
+    let mut seen = BTreeSet::new();
+    let current = items.iter().filter(|i| {
+        let r = &i.report;
+        i.verdict.label.is_none()
+            && !is_indirect(r)
+            && (r.dependency.is_none() || seen.insert(package(r)))
+    });
+    let current: Vec<&&Judged> = current.collect();
+    let unknown = |i: &&&&Judged| i.report.advisories.is_none() && !i.is_os();
+    let reports: Vec<&ItemReport> = items.iter().map(|i| &i.report).collect();
+    Rest {
+        advised: advised.copied().collect(),
+        covered: covered.into_values().collect(),
+        current: current.len(),
+        current_unknown: current.iter().filter(unknown).count(),
+        indirect: indirect(&reports),
+        not_renewed: not_renewed(&reports),
+    }
+}
+
+pub fn indirect<'a>(items: &[&'a ItemReport]) -> Indirect<'a> {
+    // The same package can be in several lock files, and direct in one of them.
+    let of = |indirect: bool| -> BTreeMap<_, &'a ItemReport> {
+        let these = items.iter().filter(|i| is_indirect(i) == indirect);
+        these.map(|i| (package(i), *i)).collect()
+    };
+    let (direct, mut all) = (of(false), of(true));
+    all.retain(|package, _| !direct.contains_key(package));
+    Indirect {
+        packages: all.len(),
+        unknown: all.values().filter(|i| i.advisories.is_none()).count(),
+        covered: all.into_values().filter(|i| has_advisories(i)).collect(),
+    }
+}
+
+fn not_renewed(items: &[&ItemReport]) -> Option<String> {
+    // Source → the latest day the components name for it.
+    let mut failed: BTreeMap<&str, i64> = BTreeMap::new();
+    let mut components = 0;
+    for i in items.iter().filter(|i| !i.failed.is_empty()) {
+        components += 1;
+        for f in &i.failed {
+            let latest = failed.entry(&f.source).or_insert(f.failed_at_ms);
+            *latest = f.failed_at_ms.max(*latest);
+        }
+    }
+    if failed.is_empty() {
+        return None;
+    }
+    let sources: Vec<String> = failed
+        .iter()
+        .map(|(source, ms)| format!("{source} ({})", format_day(*ms)))
+        .collect();
+    let judged = match components {
+        1 => "1 component is".to_string(),
+        n => format!("{n} components are"),
+    };
+    Some(format!(
+        "{judged} judged from earlier answers that could not be renewed: {}",
+        sources.join(", ")
+    ))
+}
+
+/// What the requirements say about the newer version of a dependency, in a few words.
+pub fn requirement_note(i: &ItemReport) -> Option<String> {
+    let (d, newer) = (i.dependency.as_ref()?, i.newer.as_ref()?);
+    match (&d.allowed, &d.newest) {
+        (None, _) => Some("what its requirement allows is not known".into()),
+        (Some(allowed), _) if allowed != newer => {
+            Some(format!("not allowed by {}", d.requirement()))
+        }
+        (_, Some(latest)) if latest != newer => Some(format!("the latest is {latest}")),
+        _ => None,
+    }
+}
+
 /// The dimensions no source says anything about.
 pub const NOT_JUDGED: [&str; 4] = [
     "performance",
@@ -724,6 +849,21 @@ pub struct Explanation {
     pub scanned_ms: i64,
     /// The stored answers the reasons cite, numbered from 1 in the order first cited.
     pub sources: Vec<SourceNote>,
+    /// Set for a package of a repository. `scanned_ms` is then when that was read.
+    pub dependency: Option<DependencyNotes>,
+}
+
+/// What a repository asks for of a package, and the advisories on the version its lock file has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DependencyNotes {
+    /// `packages/web: ^1.2.0 (normal)`. Empty: only another package needs it.
+    pub required_by: Vec<String>,
+    /// The newest version all of them allow, when that is known.
+    pub allowed: Option<String>,
+    /// The one its registry calls the latest.
+    pub newest: Option<String>,
+    /// [`locked_advisories`]. `None`: not known, which is among the reasons.
+    pub advisories: Option<Vec<String>>,
 }
 
 /// One reason with the sources it rests on.
@@ -774,6 +914,36 @@ fn word(v: impl Serialize) -> String {
         .as_str()
         .unwrap_or_default()
         .replace('_', " ")
+}
+
+/// `: Command Injection in lodash (HIGH; also CVE-2021-23337)`.
+fn advisory_text(a: &Advisory) -> String {
+    let mut out = a
+        .summary
+        .as_ref()
+        .map_or(String::new(), |s| format!(": {s}"));
+    let severity = a.severity.first().cloned();
+    let aliases = (!a.aliases.is_empty()).then(|| format!("also {}", a.aliases.join(", ")));
+    let more: Vec<String> = severity.into_iter().chain(aliases).collect();
+    if !more.is_empty() {
+        out.push_str(&format!(" ({})", more.join("; ")));
+    }
+    out
+}
+
+/// The advisories that cover the installed or locked version, each in a line. `None`: not known.
+pub fn locked_advisories(r: &ItemReport, evidence: &HashMap<i64, Evidence>) -> Option<Vec<String>> {
+    let line = |id: &String| {
+        let record = evidence.values().find_map(|e| match &e.facts {
+            Facts::Advisory(a) if a.id == *id => Some(a),
+            _ => None,
+        });
+        match record {
+            Some(a) => format!("{id}{}", advisory_text(a)),
+            None => format!("{id} (not read yet; the next check reads it)"),
+        }
+    };
+    Some(r.advisories.as_ref()?.iter().map(line).collect())
 }
 
 /// Builds what `steward explain` shows for `installs` installs judged like `i`. `evidence` holds
@@ -862,6 +1032,20 @@ pub fn explanation(
             })
         })
         .collect();
+    let dependency = r.dependency.as_ref().map(|d| DependencyNotes {
+        required_by: d
+            .used_by
+            .iter()
+            .map(|u| {
+                let requirement = u.requirement.as_deref();
+                let requirement = requirement.unwrap_or("not a plain version range");
+                format!("{}: {requirement} ({})", u.member, u.kind.as_str())
+            })
+            .collect(),
+        allowed: d.allowed.clone(),
+        newest: d.newest.clone(),
+        advisories: locked_advisories(r, evidence),
+    });
     Explanation {
         environment: r.environment.clone(),
         ecosystem: r.ecosystem.clone(),
@@ -884,6 +1068,7 @@ pub fn explanation(
             .filter(|_| r.notes.is_none() && v.version.is_some()),
         scanned_ms,
         sources,
+        dependency,
     }
 }
 

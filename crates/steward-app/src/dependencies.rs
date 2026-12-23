@@ -1,6 +1,7 @@
 //! What of a registered repository an online check may ask about (ADR-032). [`choose`] alone decides
 //! it, from `repositories.json` as it is at that moment and the stored reading. It contacts nothing
-//! and looks at no repository.
+//! and looks at no repository. What it returns remembers what it was made from, and a check sends
+//! nothing when that is something else by then ([`Named::unchanged`]).
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,7 +17,10 @@ use steward_online::{Source, parse};
 use steward_store::Store;
 
 use crate::check::{CheckOptions, NotAsked};
-use crate::repos::{Repositories, Repository};
+use crate::repos::{self, Repositories, Repository};
+use crate::settings::Settings;
+
+const OTHER_SETTINGS: &str = "the settings changed since the list was made; run the check again";
 
 /// A reading older than this is shown with the advice to read the repository again.
 const OLD_READING_MS: i64 = 24 * 3600 * 1000;
@@ -24,11 +28,19 @@ const OLD_READING_MS: i64 = 24 * 3600 * 1000;
 /// The repositories a check names. The default names none.
 #[derive(Debug, Default)]
 pub struct Named {
-    /// The registration file, and what it said when this was made.
-    registered: Option<(PathBuf, Repositories)>,
+    made_from: Option<MadeFrom>,
     pub repositories: Vec<Chosen>,
     /// Registered repositories whose private npm scopes steward does not know, or not all of them.
     pub scopes_unknown: Vec<String>,
+}
+
+/// What decided what is sent.
+#[derive(Debug)]
+struct MadeFrom {
+    /// The settings file, with `repositories.json` beside it.
+    config: PathBuf,
+    repos: Repositories,
+    opts: CheckOptions,
 }
 
 /// One named repository, and what of its last reading may be asked about.
@@ -91,10 +103,16 @@ impl Dependency {
     }
 }
 
-/// Works out what a check may ask about the repositories `names` of the file at `file`. An invalid
-/// file, an unknown name and a repository that was not read yet are errors.
-pub fn choose(file: &Path, store: &Store, names: &[String], opts: &CheckOptions) -> Result<Named> {
-    let repos = Repositories::load(file)?;
+/// Works out what a check with `opts`, from the settings file at `config`, may ask about the repositories
+/// `names` of the `repositories.json` beside it. An invalid file, an unknown name and a repository that was
+/// not read yet are errors.
+pub fn choose(
+    config: &Path,
+    store: &Store,
+    names: &[String],
+    opts: &CheckOptions,
+) -> Result<Named> {
+    let repos = Repositories::load(&repos::path(config))?;
     let (private, scopes_unknown) = private_scopes(&repos, store)?;
     let mut repositories: Vec<Chosen> = Vec::new();
     // What stays of each, in their order.
@@ -113,8 +131,7 @@ pub fn choose(file: &Path, store: &Store, names: &[String], opts: &CheckOptions)
         };
         let mut left = Vec::new();
         if chosen.refused.is_none() {
-            let stored = store.reading(&entry.environment, &entry.path)?;
-            let stored = stored.filter(|s| repos.allows(s)).with_context(|| {
+            let stored = repos.last(Some(store), entry)?.with_context(|| {
                 format!(
                     "{0} has not been read yet; run `steward repo scan {0}`",
                     entry.name
@@ -155,7 +172,11 @@ pub fn choose(file: &Path, store: &Store, names: &[String], opts: &CheckOptions)
         c.not_sent = not_sent;
     }
     Ok(Named {
-        registered: Some((file.to_path_buf(), repos)),
+        made_from: Some(MadeFrom {
+            config: config.to_path_buf(),
+            repos,
+            opts: opts.clone(),
+        }),
         repositories,
         scopes_unknown,
     })
@@ -282,8 +303,7 @@ fn sendable(
 fn private_scopes(repos: &Repositories, store: &Store) -> Result<(HashSet<String>, Vec<String>)> {
     let (mut scopes, mut unknown) = (HashSet::new(), Vec::new());
     for r in &repos.list {
-        let stored = store.reading(&r.environment, &r.path)?;
-        let Some(s) = stored.filter(|s| repos.allows(s)) else {
+        let Some(s) = repos.last(Some(store), r)? else {
             unknown.push(r.name.clone());
             continue;
         };
@@ -304,18 +324,33 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
 }
 
 impl Named {
-    /// An error when the registration file is not what it was: a repository can have become
-    /// professional, or a folder in one, while the list waited for its answer.
-    pub(crate) fn unchanged(&self) -> Result<()> {
-        if let Some((file, before)) = &self.registered
-            && Repositories::load(file)? != *before
-        {
+    /// An error unless `opts` are the options this was made with: a list and its check have one answer to
+    /// what is excluded.
+    pub(crate) fn made_with(&self, opts: &CheckOptions) -> Result<()> {
+        if self.made_from.as_ref().is_some_and(|m| m.opts != *opts) {
+            bail!("nothing was sent: {OTHER_SETTINGS}");
+        }
+        Ok(())
+    }
+
+    /// An error when a file that decided what is sent is not what it was when the list was made, which can
+    /// have waited for its answer for hours. A repository can have become professional since, or a
+    /// folder in one, and the list itself tells to exclude names in the settings. `opts`: what the check
+    /// is about to use.
+    pub(crate) fn unchanged(&self, opts: &CheckOptions) -> Result<()> {
+        self.made_with(opts)?;
+        let Some(MadeFrom { config, repos, .. }) = &self.made_from else {
+            return Ok(());
+        };
+        let file = repos::path(config);
+        if Repositories::load(&file)? != *repos {
             bail!(
                 "nothing was sent: {} changed since the list was made; run the check again",
                 file.display()
             );
         }
-        Ok(())
+        let now = CheckOptions::from_settings(&Settings::load(config)?, opts.refresh);
+        self.made_with(&now)
     }
 }
 

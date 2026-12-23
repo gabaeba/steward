@@ -78,6 +78,24 @@ impl Demand {
     }
 }
 
+impl Demand {
+    /// `rust 1.100.1`, or why it is not known.
+    pub fn text(&self) -> String {
+        let tool = if self.tool.is_empty() {
+            "tools"
+        } else {
+            &self.tool
+        };
+        match (self.asks(), &self.why) {
+            (Some(asks), _) => format!("{tool} {asks}"),
+            (None, why) => format!(
+                "{tool}, not known: {}",
+                why.as_deref().unwrap_or("not read")
+            ),
+        }
+    }
+}
+
 /// A file or folder steward did not read, or read only in part, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftOut {
@@ -132,7 +150,49 @@ pub struct Project {
     pub unread: Vec<String>,
 }
 
+/// Which packages of a project a list shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Show {
+    /// Those a member asks for itself.
+    Direct,
+    Indirect,
+    All,
+    /// Those the lock file has in more than one version.
+    Several,
+}
+
 impl Project {
+    /// How many packages its members ask for themselves.
+    pub fn direct(&self) -> usize {
+        self.packages
+            .iter()
+            .filter(|p| !p.used_by.is_empty())
+            .count()
+    }
+
+    /// The positions of the packages `show` lists whose name has `search` in it, in any case.
+    pub fn listed(&self, show: Show, search: &str) -> Vec<usize> {
+        let several: BTreeSet<&str> = match show {
+            Show::Several => self
+                .several_versions()
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        let search = search.to_lowercase();
+        let listed = |p: &Package| {
+            (match show {
+                Show::Direct => !p.used_by.is_empty(),
+                Show::Indirect => p.used_by.is_empty(),
+                Show::All => true,
+                Show::Several => several.contains(p.name.as_str()),
+            }) && p.name.to_lowercase().contains(&search)
+        };
+        let all = self.packages.iter().enumerate();
+        all.filter(|(_, p)| listed(p)).map(|(n, _)| n).collect()
+    }
+
     /// The packages its lock file has in more than one version, by name, each with its versions from the
     /// oldest on. Often necessary, so it says nothing about the project.
     pub fn several_versions(&self) -> Vec<(&str, Vec<&str>)> {
@@ -168,6 +228,34 @@ pub struct Package {
     pub origin: Origin,
     /// The members that ask for it themselves. Empty: only another package needs it.
     pub used_by: Vec<Use>,
+}
+
+impl Package {
+    /// How it is asked for and where it is from when that is not the public registry: `normal ^1.2`,
+    /// `indirect`, `git`. `own_scopes`: [`Reading::own_scopes`].
+    pub fn about(&self, own_scopes: &[String]) -> Vec<String> {
+        let mut about: Vec<String> = Vec::new();
+        for u in &self.used_by {
+            let text = match &u.requirement {
+                Some(req) => format!("{} {req}", u.kind.as_str()),
+                None => u.kind.as_str().to_string(),
+            };
+            if !about.contains(&text) {
+                about.push(text);
+            }
+        }
+        if about.is_empty() {
+            about.push("indirect".into());
+        }
+        if self.origin != Origin::Public {
+            about.push(self.origin.text().into());
+        }
+        let own = |scope: &str| own_scopes.iter().any(|o| o.eq_ignore_ascii_case(scope));
+        if scope(&self.name).is_some_and(own) {
+            about.push("in a scope of the repository's own".into());
+        }
+        about
+    }
 }
 
 /// The scope of an npm package's name, `@acme`.

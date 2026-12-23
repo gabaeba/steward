@@ -2301,16 +2301,25 @@ fn project(manager: Manager, dir: &str, packages: Vec<Package>) -> Project {
 
 /// Registered repositories in a temporary folder and what steward stored of them.
 struct Registered {
+    /// The settings file, which says what [`options`] has.
+    config: PathBuf,
     file: PathBuf,
     entries: Vec<Value>,
 }
 
 impl Registered {
     fn new(dir: &tempfile::TempDir) -> Self {
-        Self {
+        let r = Self {
+            config: dir.path().join("config.json"),
             file: dir.path().join("repositories.json"),
             entries: Vec::new(),
-        }
+        };
+        r.settings(json!({ "exclude": ["@acme/*"] }));
+        r
+    }
+
+    fn settings(&self, check: Value) {
+        std::fs::write(&self.config, json!({ "check": check }).to_string()).unwrap();
     }
 
     /// `more`: the kind and what else the entry says. `own`: the npm scope of its own packages.
@@ -2353,7 +2362,7 @@ impl Registered {
 
     fn choose(&self, store: &Store, names: &[&str], opts: &CheckOptions) -> Named {
         let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
-        choose(&self.file, store, &names, opts).unwrap()
+        choose(&self.config, store, &names, opts).unwrap()
     }
 }
 
@@ -2788,10 +2797,55 @@ fn nothing_is_sent_when_the_registrations_changed_since_the_list_was_made() {
     std::fs::write(&repos.file, r#"{"repositories": [{"name": "app"}]}"#).unwrap();
     assert!(run(&mut store, &p, &options(), &net, &GO).is_err());
     let names = ["app".to_string()];
-    let e = choose(&repos.file, &store, &names, &options()).unwrap_err();
+    let e = choose(&repos.config, &store, &names, &options()).unwrap_err();
     assert!(format!("{e:#}").contains("missing field"), "{e:#}");
     assert!(net.take().is_empty());
     assert!(store.all_evidence().unwrap().is_empty());
+}
+
+/// The list tells to exclude private names in the settings, so what they say when it is answered counts, and
+/// a check uses the options its list was made with.
+#[test]
+fn nothing_of_a_repository_is_sent_with_other_settings_than_the_list_was_made_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = repositories(&dir, &store);
+    let net = Net::new(recorded);
+    let named = repos.choose(&store, &["app"], &options());
+    let p = plan_with(&store, &[], named, &options(), net.now_ms()).unwrap();
+    let mut sent = |opts: &CheckOptions| run(&mut store, &p, opts, &net, &GO).map(|_| ());
+    let refused = |r: anyhow::Result<()>| {
+        let e = r.unwrap_err().to_string();
+        assert!(
+            e.starts_with("nothing was sent: the settings changed"),
+            "{e}"
+        );
+    };
+    for changed in [
+        json!({ "exclude": ["@acme/*", "secret"] }),
+        json!({}),
+        json!({ "exclude": ["@acme/*"], "disabled_sources": ["osv"] }),
+    ] {
+        repos.settings(changed);
+        refused(sent(&options()));
+    }
+    std::fs::write(&repos.config, "{").unwrap();
+    assert!(sent(&options()).is_err());
+    repos.settings(json!({ "exclude": ["@acme/*"] }));
+    refused(sent(&CheckOptions::default()));
+    // Nor is there a list with two answers to what is excluded.
+    let other = CheckOptions::default();
+    let named = repos.choose(&store, &["app"], &options());
+    refused(plan_with(&store, &both(), named, &other, net.now_ms()).map(|_| ()));
+    assert!(net.take().is_empty());
+
+    let again = CheckOptions {
+        refresh: true,
+        ..options()
+    };
+    let named = repos.choose(&store, &["app"], &again);
+    let p = plan_with(&store, &[], named, &again, net.now_ms()).unwrap();
+    run(&mut store, &p, &again, &net, &GO).unwrap();
 }
 
 /// Made when the folder was not registered as professional yet, a reading has its packages.
@@ -2806,9 +2860,9 @@ fn a_reading_that_has_a_professional_folder_in_it_is_not_used() {
     }));
     repos.write();
     let names = |n: &str| [n.to_string()];
-    let e = choose(&repos.file, &store, &names("app"), &options()).unwrap_err();
+    let e = choose(&repos.config, &store, &names("app"), &options()).unwrap_err();
     assert!(e.to_string().contains("`steward repo scan app`"), "{e}");
-    let e = choose(&repos.file, &store, &names("nope"), &options()).unwrap_err();
+    let e = choose(&repos.config, &store, &names("nope"), &options()).unwrap_err();
     assert!(e.to_string().contains("no repository \"nope\""), "{e}");
 }
 

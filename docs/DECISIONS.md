@@ -1263,7 +1263,8 @@ Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2
    nothing at all is sent, not even about an environment named beside the repository. Right before the
    first request the file is loaded again and compared with the one the list was made from. When it
    differs in anything nothing is sent, because the question "Send this?" can stay open for hours. The
-   command compares the settings the same way, since the list itself advises to exclude names there.
+   settings are compared the same way, since the list itself advises to exclude names there. `check::run` does
+   both, from what `choose` kept, so no front end can leave it out.
 3. Only a repository of `kind` `personal` can be sent. `Repository::readable` says what may be read and has
    no part in this. A personal repository whose folder lies inside a professional one is not sent either,
    although it may be read (ADR-031 item 3): a name that was sent cannot be taken back.

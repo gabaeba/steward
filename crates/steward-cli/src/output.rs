@@ -13,19 +13,20 @@ use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
-use steward_app::dependencies::{Chosen, Dependency, Named};
+use steward_app::dependencies::{Chosen, Named};
 use steward_app::health::RepositoryHealth;
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repository};
 use steward_app::settings::UpdateSettings;
 use steward_app::update::{self, Asset, Latest};
 use steward_app::updates::{
-    Judged, Label, NOT_JUDGED, RepositoryUpdates, Updates, explanation, same_update,
+    DependencyNotes, Indirect, Judged, Label, NOT_JUDGED, RepositoryUpdates, Updates, explanation,
+    indirect, is_indirect, requirement_note, rest, same_update,
 };
 use steward_app::{EnvironmentRow, ScanOutcome, ScanResult, maintain};
 use steward_core::diff::{Changes, Direction};
-use steward_core::evidence::{Advisory, Evidence, Facts};
-use steward_core::repo::{Demand, Origin, Package, Project, alike, places, scope};
+use steward_core::evidence::Evidence;
+use steward_core::repo::{Project, Show, alike, places};
 use steward_core::text::{ago, format_day as day, format_utc};
 use steward_core::{
     CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
@@ -502,33 +503,15 @@ fn repository_health_text(h: &RepositoryHealth, now_ms: i64) -> String {
     });
     let mut findings: Vec<&Finding> = h.findings.iter().collect();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
-    if findings.is_empty() && h.expected.is_empty() && h.not_known.is_empty() {
-        out.push_str(match h.demands.as_deref() {
-            Some([_, ..]) => "  The scan found every version it asks for.\n",
-            _ => "  It asks for no version of a tool.\n",
-        });
+    if let Some(text) = h.fine() {
+        out.push_str(&format!("  {text}\n"));
     }
     for f in findings {
         out.push_str(&finding_text(f, "  "));
     }
-    let mut reasons: Vec<&str> = Vec::new();
-    for n in &h.not_known {
-        if !reasons.contains(&n.why.as_str()) {
-            reasons.push(&n.why);
-        }
-    }
-    for why in reasons {
+    for (why, about) in h.not_known_by_reason() {
         out.push_str(&format!("  not known: {why}\n"));
-        for n in h
-            .not_known
-            .iter()
-            .filter(|n| n.why == why && n.places != ".")
-        {
-            let what = match (&n.asks, n.tool.as_str()) {
-                (Some(asks), tool) => format!("{tool} {asks} ({})", n.places),
-                (None, "") => n.places.clone(),
-                (None, tool) => format!("{tool} ({})", n.places),
-            };
+        for what in about {
             out.push_str(&format!("    - {what}\n"));
         }
     }
@@ -536,22 +519,9 @@ fn repository_health_text(h: &RepositoryHealth, now_ms: i64) -> String {
         out.push_str(&format!("  expected (marked): {} [{}]\n", f.summary, f.id));
     }
     for d in &h.others {
-        let others = d
-            .others
-            .iter()
-            .map(|o| format!("{} in {}", o.versions.join(" and "), o.name));
-        let others: Vec<String> = others.collect();
-        let here = d.here.join(" and ");
-        out.push_str(&format!(
-            "  {}: {here} here, {}\n",
-            d.tool,
-            others.join(", ")
-        ));
+        out.push_str(&format!("  {}\n", d.text()));
     }
-    let several = h.several_versions.iter();
-    let several: Vec<String> = several
-        .map(|s| format!("{} in {}", count(s.packages.len(), "package"), s.file))
-        .collect();
+    let several: Vec<String> = h.several_versions.iter().map(|s| s.text()).collect();
     if !several.is_empty() {
         out.push_str(&format!(
             "  in several versions: {} (steward repo show {name} --duplicates)\n",
@@ -652,24 +622,6 @@ fn used_in(i: &ItemReport, repository: &str) -> bool {
     i.dependency
         .as_ref()
         .is_some_and(|d| d.repository == repository)
-}
-
-/// A package only another package needs. It has no newer version, because nobody was asked.
-fn is_indirect(i: &ItemReport) -> bool {
-    i.dependency.as_ref().is_some_and(|d| !d.is_direct())
-}
-
-/// What the requirements say about the newer version of a dependency, in a few words.
-fn requirement_note(i: &ItemReport) -> Option<String> {
-    let (d, newer) = (i.dependency.as_ref()?, i.newer.as_ref()?);
-    match (&d.allowed, &d.newest) {
-        (None, _) => Some("what its requirement allows is not known".into()),
-        (Some(allowed), _) if allowed != newer => {
-            Some(format!("not allowed by {}", d.requirement()))
-        }
-        (_, Some(latest)) if latest != newer => Some(format!("the latest is {latest}")),
-        _ => None,
-    }
 }
 
 fn plan_json(plan: &Plan) -> Value {
@@ -973,7 +925,7 @@ fn check_text(items: &[&ItemReport]) -> String {
         );
         out.push_str(&wrapped(&open, ","));
     }
-    out.push_str(&indirect_text(items));
+    out.push_str(&indirect_text(&indirect(items)));
     let mut missing: BTreeMap<&str, Vec<String>> = BTreeMap::new();
     for i in items {
         for m in &i.missing {
@@ -1020,42 +972,36 @@ fn update_text(i: &Judged, n: usize) -> String {
 
 /// What is known about the packages of a repository that only other packages need: OSV.dev alone is
 /// asked about them.
-fn indirect_text(items: &[&ItemReport]) -> String {
-    // The same package can be in several lock files, and direct in one of them.
-    let of = |indirect: bool| -> BTreeMap<_, _> {
-        let these = items.iter().filter(|i| is_indirect(i) == indirect);
-        these
-            .map(|i| ((&i.package, &i.installed, &i.ecosystem), &i.advisories))
-            .collect()
-    };
-    let (direct, mut all) = (of(false), of(true));
-    all.retain(|package, _| !direct.contains_key(package));
-    if all.is_empty() {
+fn indirect_text(i: &Indirect) -> String {
+    if i.packages == 0 {
         return String::new();
     }
-    let unknown = all.values().filter(|a| a.is_none()).count();
-    let covered = all.iter().filter_map(|((package, installed, _), a)| {
-        let n = a.as_ref().map_or(0, Vec::len);
-        (n > 0).then(|| format!("{package} {installed} ({n})"))
-    });
-    let covered: Vec<String> = covered.collect();
     let mut out = format!(
         "  only other packages need {}, so only their advisories are asked for",
-        all.len()
+        i.packages
     );
-    if unknown > 0 {
-        out.push_str(&format!("; not known for {unknown} of them"));
+    if i.unknown > 0 {
+        out.push_str(&format!("; not known for {} of them", i.unknown));
     }
-    if unknown == all.len() {
+    if i.unknown == i.packages {
         out.push('\n');
-    } else if covered.is_empty() {
-        let others = if unknown > 0 { " for the others" } else { "" };
+    } else if i.covered.is_empty() {
+        let others = if i.unknown > 0 { " for the others" } else { "" };
         out.push_str(&format!(": none listed{others}\n"));
     } else {
         out.push_str(":\n");
-        out.push_str(&wrapped(&covered, ","));
+        out.push_str(&wrapped(&covered(&i.covered), ","));
     }
     out
+}
+
+/// `lodash 4.17.15 (2)`: each package with how many advisories it has.
+fn covered(all: &[&ItemReport]) -> Vec<String> {
+    let one = |r: &&ItemReport| {
+        let n = r.advisories.as_ref().map_or(0, Vec::len);
+        format!("{} {} ({n})", r.package, r.installed)
+    };
+    all.iter().map(one).collect()
 }
 
 /// [`update_text`] from its parts: the operating system is named by `os_name` alone.
@@ -1089,14 +1035,9 @@ fn heading(
 /// only counted.
 fn updates_text(items: &[&Judged]) -> String {
     let mut out = String::new();
-    let with = |l: Option<Label>| -> Vec<&Judged> {
-        let same = items
-            .iter()
-            .filter(|i| i.verdict.label == l && !is_indirect(&i.report));
-        same.copied().collect()
-    };
     for label in Label::ALL {
-        let labelled = with(Some(label));
+        let labelled = items.iter().filter(|i| i.verdict.label == Some(label));
+        let labelled: Vec<&Judged> = labelled.copied().collect();
         if labelled.is_empty() {
             continue;
         }
@@ -1138,13 +1079,8 @@ fn updates_text(items: &[&Judged]) -> String {
         out.push_str("  release lines past their end of support:\n");
         out.extend(ended);
     }
-    let advised: Vec<&Judged> = items
-        .iter()
-        .filter(|i| i.report.installed_withdrawn.is_some())
-        .filter(|i| i.verdict.label.is_none() || i.report.dependency.is_some())
-        .copied()
-        .collect();
-    for (i, n) in same_update(&advised) {
+    let rest = rest(items);
+    for (i, n) in same_update(&rest.advised) {
         let why = i.report.installed_withdrawn.as_deref().unwrap_or_default();
         let what = match (&i.report.dependency, i.verdict.label) {
             (Some(_), Some(_)) => "locked version advised against by its source",
@@ -1153,66 +1089,26 @@ fn updates_text(items: &[&Judged]) -> String {
         };
         out.push_str(&format!("  {what}: {}: {why}\n", update_text(i, n)));
     }
-    let covered: Vec<&Judged> = items
-        .iter()
-        .filter(|i| i.report.dependency.is_some() && !is_indirect(&i.report))
-        .filter(|i| i.report.advisories.as_ref().is_some_and(|a| !a.is_empty()))
-        .copied()
-        .collect();
-    if !covered.is_empty() {
-        let one = |i: &&Judged| {
-            let r = &i.report;
-            let n = r.advisories.as_ref().map_or(0, Vec::len);
-            format!("{} {} ({n})", r.package, r.installed)
-        };
-        let names: BTreeSet<String> = covered.iter().map(one).collect();
+    if !rest.covered.is_empty() {
         out.push_str("  locked versions with listed advisories (`steward explain` names them):\n");
+        // The same name and version of two registries is told once.
+        let names: BTreeSet<String> = covered(&rest.covered).into_iter().collect();
         out.push_str(&wrapped(&names.into_iter().collect::<Vec<_>>(), ","));
     }
-    let mut current = with(None);
-    // A package in several lock files of a repository is one package.
-    let mut seen = BTreeSet::new();
-    current.retain(|i| {
-        let r = &i.report;
-        r.dependency.is_none() || seen.insert((&r.ecosystem, &r.package, &r.installed))
-    });
-    if !current.is_empty() {
-        let unknown = current
-            .iter()
-            .filter(|i| i.report.advisories.is_none() && !i.is_os())
-            .count();
-        let mut line = format!("  no newer version known: {}", current.len());
-        if unknown > 0 {
-            line.push_str(&format!(" (advisories not known for {unknown} of them)"));
+    if rest.current > 0 {
+        let mut line = format!("  no newer version known: {}", rest.current);
+        if rest.current_unknown > 0 {
+            line.push_str(&format!(
+                " (advisories not known for {} of them)",
+                rest.current_unknown
+            ));
         }
         out.push_str(&line);
         out.push('\n');
     }
-    let reports: Vec<&ItemReport> = items.iter().map(|i| &i.report).collect();
-    out.push_str(&indirect_text(&reports));
-    // Source → the latest day the components name for it.
-    let mut failed: BTreeMap<&str, i64> = BTreeMap::new();
-    let mut components = 0;
-    for i in items.iter().filter(|i| !i.report.failed.is_empty()) {
-        components += 1;
-        for f in &i.report.failed {
-            let latest = failed.entry(&f.source).or_insert(f.failed_at_ms);
-            *latest = f.failed_at_ms.max(*latest);
-        }
-    }
-    if !failed.is_empty() {
-        let sources: Vec<String> = failed
-            .iter()
-            .map(|(source, ms)| format!("{source} ({})", day(*ms)))
-            .collect();
-        let judged = match components {
-            1 => "1 component is".to_string(),
-            n => format!("{n} components are"),
-        };
-        out.push_str(&format!(
-            "  {judged} judged from earlier answers that could not be renewed: {}\n",
-            sources.join(", ")
-        ));
+    out.push_str(&indirect_text(&rest.indirect));
+    if let Some(text) = &rest.not_renewed {
+        out.push_str(&format!("  {text}\n"));
     }
     out
 }
@@ -1306,18 +1202,10 @@ pub fn print_updates(
 }
 
 /// What a repository's requirements are, and the advisories on the version its lock file has.
-fn dependency_text(i: &Judged, d: &Dependency, evidence: &HashMap<i64, Evidence>) -> String {
+fn dependency_text(d: &DependencyNotes) -> String {
     let mut out = String::new();
-    for u in &d.used_by {
-        let requirement = u
-            .requirement
-            .as_deref()
-            .unwrap_or("not a plain version range");
-        out.push_str(&format!(
-            "  required by {}: {requirement} ({})\n",
-            u.member,
-            u.kind.as_str()
-        ));
+    for u in &d.required_by {
+        out.push_str(&format!("  required by {u}\n"));
     }
     if let Some(allowed) = &d.allowed {
         out.push_str(&format!("  newest allowed: {allowed}\n"));
@@ -1325,41 +1213,18 @@ fn dependency_text(i: &Judged, d: &Dependency, evidence: &HashMap<i64, Evidence>
     if let Some(newest) = &d.newest {
         out.push_str(&format!("  its registry's latest: {newest}\n"));
     }
-    let covering = i.report.advisories.as_deref().unwrap_or_default();
-    match &i.report.advisories {
+    match d.advisories.as_deref() {
         // Among the reasons.
         None => {}
-        Some(a) if a.is_empty() => out.push_str(
+        Some([]) => out.push_str(
             "  no listed advisory covers the locked version; that is not proof that there is none\n",
         ),
-        Some(_) => out.push_str(
-            "  advisories that cover the locked version (one problem can have several):\n",
-        ),
-    }
-    for id in covering {
-        let record = evidence.values().find_map(|e| match &e.facts {
-            Facts::Advisory(a) if a.id == *id => Some(a),
-            _ => None,
-        });
-        out.push_str(&match record {
-            Some(a) => format!("    {id}{}\n", advisory_text(a)),
-            None => format!("    {id} (not read yet; the next check reads it)\n"),
-        });
-    }
-    out
-}
-
-/// `: Command Injection in lodash (HIGH; also CVE-2021-23337)`.
-fn advisory_text(a: &Advisory) -> String {
-    let mut out = a
-        .summary
-        .as_ref()
-        .map_or(String::new(), |s| format!(": {s}"));
-    let severity = a.severity.first().cloned();
-    let aliases = (!a.aliases.is_empty()).then(|| format!("also {}", a.aliases.join(", ")));
-    let more: Vec<String> = severity.into_iter().chain(aliases).collect();
-    if !more.is_empty() {
-        out.push_str(&format!(" ({})", more.join("; ")));
+        Some(all) => {
+            out.push_str("  advisories that cover the locked version (one problem can have several):\n");
+            for a in all {
+                out.push_str(&format!("    {a}\n"));
+            }
+        }
     }
     out
 }
@@ -1408,8 +1273,8 @@ fn explain_text(
         };
         out.push_str(&format!("  - {}{marks}\n", reason.text));
     }
-    if let Some(d) = used {
-        out.push_str(&dependency_text(i, d, evidence));
+    if let Some(d) = &e.dependency {
+        out.push_str(&dependency_text(d));
     }
     if let Some(d) = &e.dimensions {
         let age = d.age_days.map_or("not known".into(), |n| {
@@ -2029,17 +1894,7 @@ pub fn print_repositories_path(path: &Path, json: bool) {
 
 /// `host D:\code, personal`.
 fn repository_text(r: &Repository) -> String {
-    let mut out = format!("{} {}, {}", r.environment, r.path, r.kind.as_str());
-    if r.read_offline {
-        out.push_str(", read offline");
-    }
-    if r.public_npm_registry {
-        out.push_str(", uses npm's public registry");
-    }
-    if !r.public_scopes.is_empty() {
-        out.push_str(&format!(", public scopes {}", r.public_scopes.join(" ")));
-    }
-    out
+    format!("{} {}, {}", r.environment, r.path, r.about())
 }
 
 pub fn print_repository_added(r: &Repository, file: &Path, json: bool) {
@@ -2154,7 +2009,7 @@ pub fn print_repository_scans(results: &[(Repository, repos::Outcome)], json: bo
     for (r, o) in results {
         match o {
             repos::Outcome::Read(s) => {
-                print!("{}", reading_text(r, s, |_| |_: &Package| false));
+                print!("{}", reading_text(r, s, |_| Vec::new()));
                 println!("  `steward repo show {}` lists the packages.", r.name);
             }
             repos::Outcome::NotAllowed => println!("{}: not read: {}", r.name, repos::PROFESSIONAL),
@@ -2171,25 +2026,18 @@ pub fn print_repository(
     duplicates: bool,
     json: bool,
 ) {
-    let search = search.map(str::to_lowercase);
-    let listed = |project: &Project| {
-        let several = project.several_versions().into_iter();
-        let several: Vec<String> = several.map(|(name, _)| name.to_string()).collect();
-        let search = search.clone();
-        move |p: &Package| {
-            (all || duplicates || !p.used_by.is_empty())
-                && (!duplicates || several.binary_search(&p.name).is_ok())
-                && search
-                    .as_deref()
-                    .is_none_or(|t| p.name.to_lowercase().contains(t))
-        }
+    let show = match (duplicates, all) {
+        (true, _) => Show::Several,
+        (false, true) => Show::All,
+        (false, false) => Show::Direct,
     };
+    let listed = |p: &Project| p.listed(show, search.unwrap_or_default());
     if json {
         let mut v = json!(r);
         let mut reading = s.reading.clone();
         for p in &mut reading.projects {
             let listed = listed(p);
-            p.packages.retain(listed);
+            p.packages = listed.iter().map(|n| p.packages[*n].clone()).collect();
         }
         v["read_at"] = json!(format_utc(s.read_at_ms));
         v["reading"] = json!(reading);
@@ -2200,7 +2048,7 @@ pub fn print_repository(
             .zip(&s.reading.projects)
         {
             p["package_count"] = json!(all.packages.len());
-            p["direct_count"] = json!(direct(all));
+            p["direct_count"] = json!(all.direct());
         }
         print_json(&v);
         return;
@@ -2208,28 +2056,11 @@ pub fn print_repository(
     print!("{}", reading_text(r, s, listed));
 }
 
-/// How many packages the project's members ask for themselves.
-fn direct(p: &Project) -> usize {
-    p.packages.iter().filter(|p| !p.used_by.is_empty()).count()
-}
-
-/// `rust 1.100.1`, or why it is not known.
-fn demand_text(d: &Demand) -> String {
-    let tool = if d.tool.is_empty() { "tools" } else { &d.tool };
-    match (d.asks(), &d.why) {
-        (Some(asks), _) => format!("{tool} {asks}"),
-        (None, why) => format!(
-            "{tool}, not known: {}",
-            why.as_deref().unwrap_or("not read")
-        ),
-    }
-}
-
 /// A reading in words, with the packages `listed` picks.
-fn reading_text<F: Fn(&Package) -> bool>(
+fn reading_text(
     r: &Repository,
     s: &StoredReading,
-    listed: impl Fn(&Project) -> F,
+    listed: impl Fn(&Project) -> Vec<usize>,
 ) -> String {
     let mut out = format!(
         "{}: {}, read {}\n",
@@ -2240,7 +2071,6 @@ fn reading_text<F: Fn(&Package) -> bool>(
     if s.reading.projects.is_empty() {
         out.push_str("  no Cargo, npm or pnpm project found\n");
     }
-    let own_scopes = &s.reading.own_scopes;
     for p in &s.reading.projects {
         let lock = match &p.lock {
             Some(l) => format!("{} (format {})", l.file, l.version),
@@ -2250,40 +2080,20 @@ fn reading_text<F: Fn(&Package) -> bool>(
         out.push_str(&format!(
             "    {}, {} direct; members: {}\n",
             count(p.packages.len(), "package"),
-            direct(p),
+            p.direct(),
             if p.members.is_empty() {
                 "none found".into()
             } else {
                 p.members.join(", ")
             }
         ));
-        let listed = listed(p);
-        for p in p.packages.iter().filter(|p| listed(p)) {
-            let mut about: Vec<String> = Vec::new();
-            for u in &p.used_by {
-                let text = match &u.requirement {
-                    Some(req) => format!("{} {req}", u.kind.as_str()),
-                    None => u.kind.as_str().to_string(),
-                };
-                if !about.contains(&text) {
-                    about.push(text);
-                }
-            }
-            if about.is_empty() {
-                about.push("indirect".into());
-            }
-            if p.origin != Origin::Public {
-                about.push(p.origin.text().into());
-            }
-            let own = |scope: &str| own_scopes.iter().any(|o| o.eq_ignore_ascii_case(scope));
-            if scope(&p.name).is_some_and(own) {
-                about.push("in a scope of the repository's own".into());
-            }
+        for n in listed(p) {
+            let p = &p.packages[n];
             out.push_str(&format!(
                 "      {} {}  {}\n",
                 p.name,
                 p.version.as_deref().unwrap_or("(no version)"),
-                about.join("; ")
+                p.about(&s.reading.own_scopes).join("; ")
             ));
         }
     }
@@ -2292,7 +2102,7 @@ fn reading_text<F: Fn(&Package) -> bool>(
         Some(demands) => {
             out.push_str("  asks for:\n");
             for alike in alike(demands) {
-                let (what, places) = (demand_text(alike[0]), places(&alike));
+                let (what, places) = (alike[0].text(), places(&alike));
                 out.push_str(&format!("    {what} ({places})\n"));
             }
         }

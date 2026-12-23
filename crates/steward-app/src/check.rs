@@ -428,6 +428,7 @@ pub fn plan_with(
     opts: &CheckOptions,
     now_ms: i64,
 ) -> Result<Plan> {
+    named.made_with(opts)?;
     let Scanned {
         environments,
         mut items,
@@ -1461,7 +1462,8 @@ struct Run<'a, T> {
 }
 
 /// Asks what `plan` lists and stores every answer as it arrives, so an interrupted check
-/// keeps what it already has. Once `stop` is set nothing more is sent and waits end; a request
+/// keeps what it already has. Nothing is sent about repositories when a file that decided the list
+/// changed since, or when `opts` are not the ones it was made with. Once `stop` is set nothing more is sent and waits end; a request
 /// already sent finishes and its answer is stored.
 pub fn run<T: Transport>(
     store: &mut Store,
@@ -1470,7 +1472,7 @@ pub fn run<T: Transport>(
     transport: &T,
     stop: &AtomicBool,
 ) -> Result<CheckReport> {
-    plan.named.unchanged()?;
+    plan.named.unchanged(opts)?;
     let transport = &Stoppable {
         inner: transport,
         stop,
