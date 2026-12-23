@@ -25,9 +25,9 @@ front ends depend on `steward-online` for that type and for `Source`.
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan), `config` (what is kept of a registered configuration file, and what is left out as a secret), `linediff` (two texts compared) | do IO or depend on an OS |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan), `config` (what is kept of a registered configuration file, and what is left out as a secret), `linediff` (two texts compared), `history` (what is kept of each scan, and what the values say over time) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers), `file` (reading one registered configuration file) | write files or settings, or start anything that keeps running |
-| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository, the snapshots of configuration files | know about platforms |
+| `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository, the snapshots of configuration files, the values of past scans | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
 | `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `files` (registered configuration files: the list, which may be read, snapshots, comparing them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
@@ -52,7 +52,8 @@ outside the diagram, never shipped and used by no other crate.
 3. Findings are computed from the scan data, every external string is
    sanitized (`ScanReport::sanitize`), and the report is saved with its
    components in one transaction. Retention keeps 50 scans per environment
-   by default (`history.scans_per_environment`, 2 to 1000).
+   by default (`history.scans_per_environment`, 2 to 1000). The same transaction stores what the history keeps of the scan
+   ("Performance history" below).
 4. On Windows the WSL distro list is stored as environments. Distros selected
    with `--wsl`, `--all-running-wsl` or the settings are scanned through
    `WslExec` and saved as their own environments.
@@ -651,6 +652,22 @@ diff; it counts only while the entry and its newest snapshot are the same (`Know
 end, given up after 1,500 changed lines or 100 million comparisons, when all lines between count as replaced. `Diff::not_known` has the
 lines that are equal on both sides and have something left out.
 
+## Performance history (`core::history`)
+
+What past scans say about time, free disk space, disk files and installed counts (ADR-036). `Sample::of` takes from a scan
+what is kept of it: how long it took, for each part its time and number of items or why it has none (`Part`), the disks that
+`findings::volumes` counts and that are not removable, at most 16, the size of the distro's disk file, and what the values can be compared by: steward's version (with
+" (debug)" for a debug build), the system with its kernel outside Windows, the hardware, the registration of the distro in Windows with its WSL version, and whether steward had
+to start it. `Store::save_scan` stores it with the scan, `Store::history` gives it back in the order it was stored.
+
+`history(&samples)` is pure and decides everything that is said: `one_a_day` keeps the last stored scan of each UTC day; `Id::read` gives the
+value or the gap; `Id::apart` says why a value is not compared with the newest; `times` and `level` judge two sides of at least five
+values. The result has for each value its days, its `Label` and its sentence, and for the environment the events between the scans: another steward, system,
+hardware or registration. Front ends only place these words. `steward_app::performance` joins the store and the rules.
+
+A part that ran into a time limit is recognized by the text `ExecError::Timeout` writes into the part's detail, since `tools` stays available when one of its programs does;
+a test ties the two together. The times of the parts are never added up: some run at the same time.
+
 ## Settings (`steward_app::settings`)
 
 One JSON file, `config.json` in the platform's configuration directory
@@ -692,8 +709,8 @@ expected findings apart, and `scan` counts only the others.
 `steward_app::export` builds one JSON document: `steward_version`,
 `schema_version`, `exported_at`, the machines (hostname and hardware
 summary), and per environment its summary, every retained scan newest first
-(OS, resources, capabilities, components, findings) and its expected
-findings, plus every evidence row, every failed attempt, the action history in the order it
+(OS, resources, capabilities, components, findings), its expected
+findings and what the history keeps of its scans, oldest first (`history`), plus every evidence row, every failed attempt, the action history in the order it
 was recorded (`actions`) and the last reading of each repository that `repositories.json` still
 allows (`repositories`), and each registered configuration file with its snapshots (`config_files`). There a line is a
 list of its parts, with `null` for what was left out. An invalid `repositories.json` or `files.json` stops the export. `steward data export` prints it or writes it to `--output`
@@ -1150,7 +1167,7 @@ At most one finding per check:
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
 `ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history`, `repository_readings`,
-`expected_repository_findings` and `config_snapshots`. Migrations are an ordered SQL list tracked with
+`expected_repository_findings`, `config_snapshots` and `scan_history`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, deleted content overwritten
 (`secure_delete`), 5 s busy timeout, parameterized SQL only.
@@ -1170,6 +1187,7 @@ is refused. WAL journal, foreign keys on, deleted content overwritten
 | 11 | Deletes the `evidence` rows of npm, crates.io, PyPI, the Go module proxy and Chocolatey, whose facts now hold up to 1,000 releases and say when older ones were left out, and all `repository_readings`, which now hold the npm scopes of the own packages and say which folders a lock file also covers. No table changes. |
 | 12 | `scans` gains `tool_search` (JSON, `ScanReport::tool_search`), NULL for older scans: which tools are on PATH and which did not answer. New table `expected_repository_findings (environment, path, finding_id, items, created_at)`, primary key `(environment, path, finding_id)`, with a foreign key to `repository_readings` that deletes the marks with the reading. A new reading therefore updates its row instead of replacing it. The readings of an earlier steward stay, without `demands`. |
 | 13 | New table `config_snapshots (id, environment, path, taken_at, format, text, filter)`, indexed by `(environment, path, id)`: the snapshots of registered configuration files, `text` without what looked like a secret, `format` as JSON (`config::Format`), `filter` the filter it went through. The oldest over the limit are deleted when one is stored. |
+| 14 | New table `scan_history (id, environment_id, scan_id, started_at, day, sample)`, indexed by `(environment_id, day, id, scan_id)`, so that thinning reads only the rows it deletes: what is kept of each scan, `sample` as JSON (`history::Sample`), `day` the UTC day. No foreign key, since deleting scans must not reach it. A row stays while its scan does; then only the last one of each day does, for the newest 1,825 days of an environment. The migration fills it from the stored scans (`fill_history`), without steward's version, hardware and registration, which they do not say, and leaves out one that is damaged. It reads them before its transaction, since SQLite writes nothing more in one that met a damaged page, and starts again when a scan was stored meanwhile. |
 
 ## Environments
 

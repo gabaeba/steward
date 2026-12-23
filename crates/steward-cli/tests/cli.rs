@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 13);
+    assert_eq!(export["schema_version"], 14);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -218,6 +218,37 @@ fn scan_twice_then_read_everything_as_json() {
     assert!(!search["on_path"].as_array().unwrap().is_empty());
     assert!(search["no_answer"].is_array());
     assert_eq!(own_export["scans"].as_array().unwrap().len(), 2);
+    // Both scans left their values, which say who made them.
+    let kept = own_export["history"].as_array().unwrap();
+    assert_eq!(kept.len(), 2);
+    for (k, s) in kept
+        .iter()
+        .zip(own_export["scans"].as_array().unwrap().iter().rev())
+    {
+        assert_eq!(
+            (&k["started_at"], &k["took_ms"]),
+            (&s["started_at"], &s["duration_ms"])
+        );
+        assert!(
+            k["steward"]
+                .as_str()
+                .unwrap()
+                .starts_with(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(k["parts"]["tools"][0].is_u64(), "{k}");
+    }
+    let over_time = json(&db, &["performance", "--json"]);
+    assert_eq!(over_time["environment"], local.as_str());
+    let scan = &over_time["values"][0];
+    assert_eq!(scan["id"], "scan");
+    assert_eq!(
+        scan["newest"], kept[1]["took_ms"],
+        "the day's last scan counts"
+    );
+    assert!(
+        ["one_measurement", "not_enough_values"].contains(&scan["label"].as_str().unwrap()),
+        "two scans are no comparison: {scan}"
+    );
     let file = dir.path().join("export.json");
     let written = json(
         &db,
@@ -666,7 +697,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 13);
+    assert_eq!(export["schema_version"], 14);
     assert_eq!(export["actions"], before);
 }
 
@@ -1525,4 +1556,164 @@ fn configuration_files_are_registered_kept_compared_and_removed_without_their_se
     );
     assert!(!has(MARKER));
     assert!(!said.contains(MARKER), "{said}");
+}
+
+/// Twelve made-up scans on twelve days, the last five much slower, and the disk filling up. The numbers and
+/// sentences themselves are tested in `steward-core`.
+#[test]
+fn past_scans_are_shown_over_time() {
+    use steward_core::{
+        Capability, CapabilityStatus, DiskInfo, Environment, Hardware, Machine, OsInfo, Resources,
+        ScanReport,
+    };
+    const DAY: i64 = 86_400_000;
+    // 2026-12-01T12:00:00Z.
+    let start = 1_796_126_400_000;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let local = steward_discovery::local_selector();
+    let mut environment = match local.strip_prefix("wsl:") {
+        Some(distro) => Environment::wsl("steward-test-machine", distro),
+        None => Environment::host("steward-test-machine"),
+    };
+    let a = &mut environment.attributes;
+    a.insert("lxss_guid".into(), "{1}".into());
+    let mut store = steward_store::Store::open(&db).unwrap();
+    store
+        .save_machine(&Machine {
+            id: "steward-test-machine".into(),
+            identity_stable: true,
+            hostname: None,
+            hardware: Hardware {
+                logical_cpus: Some(4),
+                total_memory_bytes: Some(8 << 30),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    for n in 0..12 {
+        let ms = if n < 7 { 3600 } else { 5600 };
+        let mut tools = Capability::new("tools", CapabilityStatus::Available).items(20);
+        tools.duration_ms = ms / 2;
+        // On the second day npm did not answer.
+        let status = match n {
+            1 => CapabilityStatus::Failed,
+            _ => CapabilityStatus::Available,
+        };
+        let npm = Capability::new("packages.npm", status);
+        store
+            .save_scan(&ScanReport {
+                environment: environment.clone(),
+                started_at_ms: start + n * DAY,
+                duration_ms: ms,
+                os: Some(OsInfo {
+                    family: "windows".into(),
+                    name: "Made-up OS".into(),
+                    build: Some(if n < 6 { "1" } else { "2" }.into()),
+                    ..Default::default()
+                }),
+                resources: Resources {
+                    disks: vec![DiskInfo {
+                        mount: "C:\\".into(),
+                        fs: "NTFS".into(),
+                        total_bytes: 1000 << 30,
+                        available_bytes: (700 - 10 * n as u64) << 30,
+                        removable: false,
+                        used_bytes: None,
+                    }],
+                    ..Default::default()
+                },
+                capabilities: vec![tools, npm],
+                components: Vec::new(),
+                findings: Vec::new(),
+                tool_search: None,
+            })
+            .unwrap();
+    }
+    drop(store);
+    let before = std::fs::read(&db).unwrap();
+
+    let (ok, text, stderr) = steward(&db, &["performance"]);
+    assert!(ok, "{stderr}");
+    for line in [
+        "12 days with a scan, 2026-12-01 to 2026-12-12.",
+        "Likely regression (12 values, 11 compared)",
+        "Fills up at this pace (12 values)",
+        "scan: Likely regression. Median 5.6 s in the newest 5 values (5.6 s), 3.6 s in the 6 before them (3.6 s).",
+        "2026-12-07  Another system version: Made-up OS (build 2) instead of Made-up OS (build 1).",
+        "steward names no cause",
+    ] {
+        assert!(text.contains(line), "{line:?} is not in {text}");
+    }
+    let (ok, text, _) = steward(&db, &["performance", "FREE:c:"]);
+    assert!(
+        ok && text.starts_with(&format!("{local}, free:C:\\: 590.0 GiB\n")),
+        "{text}"
+    );
+    assert_eq!(
+        text.matches(" GiB\n").count(),
+        13,
+        "a line for each day: {text}"
+    );
+
+    // The same as JSON, with every number the sentences have.
+    let all = json(&db, &["performance", "--json"]);
+    assert_eq!(
+        (&all["days"], &all["last"]),
+        (&12.into(), &"2026-12-12T12:00:00Z".into())
+    );
+    let scan = &all["values"][0];
+    assert_eq!(
+        (&scan["label"], &scan["unit"]),
+        (&"likely_regression".into(), &"ms".into())
+    );
+    assert_eq!(
+        (&scan["before"]["median"], &scan["before"]["values"]),
+        (&3600.into(), &6.into())
+    );
+    assert_eq!(
+        (&scan["after"]["median"], &scan["after"]["values"]),
+        (&5600.into(), &5.into())
+    );
+    let system = &scan["since_system_change"];
+    assert_eq!(
+        (&system["label"], &system["first_seen"]),
+        (&"likely_regression".into(), &"2026-12-07T12:00:00Z".into())
+    );
+    assert_eq!(all["values"][1]["days_left"], 59);
+    let one = json(&db, &["performance", "scan", "--json"]);
+    assert_eq!(one["value"]["text"], scan["text"]);
+    let points = one["value"]["points"].as_array().unwrap();
+    assert_eq!(points.len(), 12);
+    assert_eq!(
+        (&points[0]["day"], &points[0]["value"]),
+        (&"2026-12-01".into(), &3600.into())
+    );
+
+    assert_eq!(points[1]["not_compared"]["why"], "parts");
+    assert_eq!(all["events"][0]["what"], "system");
+    assert_eq!(all["events"][0]["to"], "Made-up OS (build 2)");
+    assert_eq!(all["limits"].as_array().unwrap().len(), 5);
+    let npm = json(&db, &["performance", "time:packages.npm", "--json"]);
+    let gap = &npm["value"]["points"][1];
+    assert_eq!(
+        (&gap["value"], &gap["gap"]),
+        (&Value::Null, &"failed".into())
+    );
+    let (_, text, _) = steward(&db, &["performance", "time:packages.npm"]);
+    assert!(text.contains("  2026-12-02  none: failed"), "{text}");
+
+    let (ok, _, stderr) = steward(&db, &["performance", "boot"]);
+    assert!(
+        !ok && stderr.contains("no value \"boot\"")
+            && stderr.contains("scan, free:C:\\, time:tools"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = steward(&db, &["performance", "--env", "wsl:steward-test-none"]);
+    assert!(!ok && stderr.contains("unknown environment"), "{stderr}");
+    assert_eq!(
+        std::fs::read(&db).unwrap(),
+        before,
+        "looking changes nothing"
+    );
 }

@@ -7,6 +7,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use steward_core::diff::{Changes, diff};
+use steward_core::history::{History, Sample, history};
 use steward_core::text::{format_utc, now_ms};
 use steward_core::{EnvKind, Environment, Finding, OsInfo, ScanReport};
 use steward_discovery::exec::{HostExec, WslExec};
@@ -233,9 +234,7 @@ pub fn open_existing(db: &Path) -> Result<Store> {
 /// The environment `selector` names and up to `n` of its scans, newest first. Errors when
 /// the environment is unknown or has never been scanned.
 pub fn latest(store: &Store, selector: &str, n: usize) -> Result<(Environment, Vec<StoredScan>)> {
-    let env = store
-        .find_environment(selector)?
-        .with_context(|| format!("unknown environment {selector:?}; see `steward environments`"))?;
+    let env = known(store, selector)?;
     let scans = store.recent_scans(&env, n)?;
     if scans.is_empty() {
         bail!(
@@ -244,6 +243,25 @@ pub fn latest(store: &Store, selector: &str, n: usize) -> Result<(Environment, V
         );
     }
     Ok((env, scans))
+}
+
+fn known(store: &Store, selector: &str) -> Result<Environment> {
+    store
+        .find_environment(selector)?
+        .with_context(|| format!("unknown environment {selector:?}; see `steward environments`"))
+}
+
+/// What the values of an environment's past scans say over time (ADR-036). Errors when there are none.
+pub fn performance(store: &Store, selector: &str) -> Result<(Environment, History)> {
+    let env = known(store, selector)?;
+    let h = history(&store.history(&env)?);
+    if h.days == 0 {
+        bail!(
+            "{selector} has no values of past scans yet; run `steward scan{}`",
+            wsl_hint(&env)
+        );
+    }
+    Ok((env, h))
 }
 
 fn wsl_hint(env: &Environment) -> String {
@@ -360,8 +378,8 @@ fn delete_registration(key: &str) -> Result<Option<String>> {
 }
 
 /// Everything the store holds as one JSON document: machines, for every environment its
-/// summary, its retained scans (newest first, with components and findings) and its
-/// expected findings, the stored answers of online sources and their failed attempts, the action
+/// summary, its retained scans (newest first, with components and findings), its
+/// expected findings and what the history keeps of its scans (oldest first), the stored answers of online sources and their failed attempts, the action
 /// history in the order it was recorded, and the last reading of each registered repository that
 /// `repos` still allows with its expected findings, and the snapshots of the configuration files
 /// `files` registers.
@@ -406,6 +424,7 @@ pub fn export(store: &Store, repos: &repos::Repositories, files: &files::Files) 
             "last_scan": s.last_scan_ms.map(format_utc),
             "scans": scans,
             "expected_findings": marks_json(store.expected(env)?),
+            "history": history_json(store, env)?,
         }));
     }
     let evidence: Vec<Value> = store
@@ -469,6 +488,15 @@ pub fn export(store: &Store, repos: &repos::Repositories, files: &files::Files) 
         "repositories": repositories,
         "config_files": config_files,
     }))
+}
+
+fn history_json(store: &Store, env: &Environment) -> Result<Vec<Value>> {
+    let one = |s: &Sample| {
+        let mut v = serde_json::to_value(s)?;
+        v["started_at"] = json!(format_utc(s.at_ms));
+        Ok(v)
+    };
+    store.history(env)?.iter().map(one).collect()
 }
 
 /// One row of the action history as JSON, for the export and `steward history --json`.
@@ -661,7 +689,7 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered, &files::Files::default()).unwrap();
-        assert_eq!(doc["schema_version"], 13);
+        assert_eq!(doc["schema_version"], 14);
         assert_eq!(
             doc["repositories"],
             json!([{
@@ -716,10 +744,54 @@ mod tests {
             "newest first"
         );
         assert_eq!(scans[0]["findings"].as_array().unwrap().len(), 2);
+        let kept = host["history"].as_array().unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0]["started_at"], "1970-01-01T00:00:00Z");
+        assert_eq!(
+            (&kept[0]["took_ms"], &kept[0]["installation"]),
+            (&json!(1), &json!("host"))
+        );
         assert_eq!(
             host["expected_findings"],
             json!([{ "finding_id": "path.missing_entries", "items": ["x"] }])
         );
+    }
+
+    /// What the history keeps longer than the scans is exported too.
+    #[test]
+    fn an_export_has_the_values_of_scans_that_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut store, env) = store_with_scans(&dir);
+        store.set_retention(1);
+        let (_, scans) = latest(&store, "host", 1).unwrap();
+        for day in 1..4 {
+            let started_at_ms = day * 86_400_000;
+            let scan = ScanReport {
+                started_at_ms,
+                ..scans[0].report.clone()
+            };
+            store.save_scan(&scan).unwrap();
+        }
+        let none = (repos::Repositories::default(), files::Files::default());
+        let doc = export(&store, &none.0, &none.1).unwrap();
+        let host = &doc["environments"][0];
+        assert_eq!(host["scans"].as_array().unwrap().len(), 1);
+        let days: Vec<&str> = host["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|k| k["started_at"].as_str()?.split('T').next())
+            .collect();
+        assert_eq!(
+            days,
+            ["1970-01-01", "1970-01-02", "1970-01-03", "1970-01-04"]
+        );
+        assert_eq!(performance(&store, "host").unwrap().1.days, 4);
+        store
+            .save_environment(&Environment::wsl(&env.machine_id, "Debian"))
+            .unwrap();
+        let e = performance(&store, "wsl:Debian").unwrap_err().to_string();
+        assert!(e.contains("run `steward scan --wsl Debian`"), "{e}");
     }
 
     /// After an action the distro is scanned only when the list read just then says it runs:

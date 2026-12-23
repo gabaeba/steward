@@ -560,8 +560,8 @@ impl Root {
                         ),
                         self.setting(
                             "Export data",
-                            "Every environment, its kept scans, its expected findings, the \
-                             action history, the readings of repositories and the snapshots of \
+                            "Every environment, its kept scans, the values of its past scans, its expected \
+                             findings, the action history, the readings of repositories and the snapshots of \
                              configuration files as JSON. It has local paths and the text of those \
                              files in it: read it before sharing.",
                             self.button("export", "Export data", "Export…", Msg::Export, cx),

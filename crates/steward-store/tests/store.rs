@@ -5,6 +5,7 @@ use std::time::Instant;
 use steward_core::config::{Filtered, Format, read};
 use steward_core::diff::{Direction, diff};
 use steward_core::evidence::{AdvisoryRef, Evidence, EvidenceKind, Facts, Subject};
+use steward_core::history::{Part, Sample};
 use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Reading, Use, UseKind};
 use steward_core::version::Scheme;
 use steward_core::{
@@ -12,8 +13,8 @@ use steward_core::{
     Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity, ToolSearch,
 };
 use steward_store::{
-    ActionEvent, ActionState, FailedAttempt, RETENTION, Store, StoreError, StoredReading,
-    is_expected,
+    ActionEvent, ActionState, FailedAttempt, HISTORY_DAYS, RETENTION, Store, StoreError,
+    StoredReading, is_expected,
 };
 
 fn machine() -> Machine {
@@ -104,7 +105,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -119,7 +120,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -136,17 +137,17 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 13,
+            supported: 14,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
     }
 }
 
-/// A v1 database (tests/fixtures/v1.sql) opens as v13 with every scan intact, each
+/// A v1 database (tests/fixtures/v1.sql) opens as v14 with every scan intact, each
 /// component gets what its v1 source implies, and no component has a candidate.
 #[test]
-fn v1_database_migrates_to_v13() {
+fn v1_database_migrates_to_v14() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     let sql = std::fs::read_to_string(
@@ -159,7 +160,7 @@ fn v1_database_migrates_to_v13() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -171,6 +172,15 @@ fn v1_database_migrates_to_v13() {
     assert!(store.all_failed_attempts().unwrap().is_empty());
     assert!(store.readings().unwrap().is_empty());
     assert!(host_scans.iter().all(|s| !s.origins_known));
+    for (env, scans) in [(&host, &host_scans), (&wsl, &wsl_scans)] {
+        let kept = store.history(env).unwrap();
+        let of = |s: &steward_store::StoredScan| Sample {
+            installation: (env.kind == steward_core::EnvKind::Host).then(|| "host".into()),
+            ..Sample::of(&s.report, None, None)
+        };
+        let expected: Vec<Sample> = scans.iter().rev().map(of).collect();
+        assert_eq!(kept, expected, "in the order they were made");
+    }
     assert_eq!(host_scans[1].report.findings.len(), 1);
     assert_eq!(
         wsl_scans[0].report.resources.wsl_vhdx_bytes,
@@ -270,7 +280,7 @@ fn v1_database_migrates_to_v13() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 13);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 14);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -295,8 +305,9 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 13);
+        assert_eq!(t.join().unwrap().unwrap(), 14);
     }
+    assert_eq!(history_rows(&path), 3, "each scan once in the history");
 }
 
 #[test]
@@ -635,7 +646,7 @@ fn answers_that_lack_newer_facts_are_asked_again() {
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 13);
+        assert_eq!(store.schema_version().unwrap(), 14);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -899,11 +910,11 @@ fn unfinished_actions_are_those_whose_newest_row_is_approved_or_started() {
     );
 }
 
-/// Takes away what v12 and v13 added, so that the file is one an older steward leaves.
+/// Takes away what v12 to v14 added, so that the file is one an older steward leaves.
 fn before_v12(conn: &rusqlite::Connection) {
     conn.execute_batch(
         "DROP TABLE expected_repository_findings; ALTER TABLE scans DROP COLUMN tool_search;
-         DROP TABLE config_snapshots",
+         DROP TABLE config_snapshots; DROP TABLE scan_history",
     )
     .unwrap();
 }
@@ -930,7 +941,7 @@ fn a_v11_database_keeps_its_scans_and_readings() {
     conn.pragma_update(None, "user_version", 11).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     let scan = &store.recent_scans(&env, 9).unwrap()[0].report;
     assert_eq!((scan.components.len(), &scan.tool_search), (2, &None));
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
@@ -1005,7 +1016,7 @@ fn a_v8_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 8).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     let scans = store.recent_scans(&env, 9).unwrap();
     assert_eq!(scans[0].report.components.len(), 3);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
@@ -1031,7 +1042,7 @@ fn a_v9_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 9).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 13);
+    assert_eq!(store.schema_version().unwrap(), 14);
     assert_eq!(store.action_history().unwrap().len(), 1);
     assert!(store.readings().unwrap().is_empty());
 }
@@ -1236,4 +1247,370 @@ fn an_older_filters_text_is_filtered_on_the_way_out_and_in_the_file() {
     assert!(!holds(&path, "hunter2"));
     assert_eq!(store.snapshots("host", "/x.conf", 9).unwrap(), seen);
     assert_eq!(store.filter_snapshots().unwrap(), 0);
+}
+
+const DAY: i64 = 86_400_000;
+
+fn history_rows(path: &std::path::Path) -> i64 {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM scan_history", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// What is kept of a scan is stored with it, and says who made it and on what.
+#[test]
+fn a_scan_leaves_its_values_in_the_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    store.save_machine(&machine()).unwrap();
+    let mut env = Environment::wsl("m1", "Ubuntu-26.04");
+    env.attributes.insert("lxss_guid".into(), "{1}".into());
+    env.attributes.insert("wsl_version".into(), "2".into());
+    let scan = report(&env, 3, "1", 42);
+    store.save_scan(&scan).unwrap();
+    let kept = store.history(&env).unwrap();
+    let steward = kept[0].steward.clone().unwrap();
+    assert!(steward.starts_with(env!("CARGO_PKG_VERSION")), "{steward}");
+    // A debug build does the same work more slowly.
+    assert_eq!(steward.ends_with(" (debug)"), cfg!(debug_assertions));
+    assert_eq!(
+        kept,
+        [Sample::of(&scan, Some(&steward), Some(&machine().hardware))]
+    );
+    assert_eq!((kept[0].at_ms, kept[0].took_ms), (42, 1234));
+    assert_eq!(kept[0].installation.as_deref(), Some("{1} 2"));
+    assert_eq!(kept[0].parts["packages.dpkg"], Part::Ran(0, Some(3)));
+    assert!(store.history(&Environment::host("m1")).unwrap().is_empty());
+}
+
+/// A scan's values stay as long as the scan. Then only the last ones of each day do, which are the ones
+/// that count, and nothing of another environment is touched.
+#[test]
+fn the_history_outlives_the_scans_and_keeps_the_last_of_each_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(&dir);
+    store.save_machine(&machine()).unwrap();
+    store.set_retention(2);
+    let env = Environment::host("m1");
+    let other = Environment::wsl("m1", "Debian");
+    for at in [1, 2] {
+        store.save_scan(&report(&other, 1, "1", at)).unwrap();
+    }
+    // Three on the first day, one on the second, a clock that was ahead, and three on the third. The one that was
+    // stored last counts, not the one with the latest time.
+    let at = [3, 2, 1, DAY, 900 * DAY, 2 * DAY + 2, 2 * DAY + 1, 2 * DAY];
+    for at in at {
+        store.save_scan(&report(&env, 1, "1", at)).unwrap();
+    }
+    let times = |store: &Store, env: &Environment| -> Vec<i64> {
+        store
+            .history(env)
+            .unwrap()
+            .iter()
+            .map(|s| s.at_ms)
+            .collect()
+    };
+    assert_eq!(
+        times(&store, &env),
+        [1, DAY, 900 * DAY, 2 * DAY + 1, 2 * DAY]
+    );
+    assert_eq!(store.recent_scans(&env, 9).unwrap().len(), 2);
+    assert_eq!(times(&store, &other), [1, 2]);
+    // Fewer scans are kept from now on: the next one thins what is there.
+    store.set_retention(1);
+    store.save_scan(&report(&env, 1, "1", 3 * DAY)).unwrap();
+    assert_eq!(times(&store, &env), [1, DAY, 900 * DAY, 2 * DAY, 3 * DAY]);
+}
+
+/// Without its values a scan is not stored either: they are one step.
+#[test]
+fn a_scan_is_stored_with_its_values_or_not_at_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::host("m1");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TRIGGER no BEFORE INSERT ON scan_history BEGIN SELECT RAISE(ABORT, 'no'); END",
+    )
+    .unwrap();
+    assert!(store.save_scan(&report(&env, 1, "1", 1)).is_err());
+    assert!(store.environments().unwrap().is_empty());
+    conn.execute_batch("DROP TRIGGER no").unwrap();
+    store.save_scan(&report(&env, 1, "1", 1)).unwrap();
+    assert_eq!(store.history(&env).unwrap().len(), 1);
+}
+
+/// A row somebody damaged hides only itself.
+#[test]
+fn a_damaged_row_of_the_history_hides_no_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    store.save_machine(&machine()).unwrap();
+    let env = Environment::host("m1");
+    for i in 0..4 {
+        store.save_scan(&report(&env, 1, "1", i * DAY)).unwrap();
+    }
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE scan_history SET sample = '{' WHERE id = 2;
+             UPDATE scan_history SET sample = x'00' WHERE id = 3",
+        )
+        .unwrap();
+    let kept: Vec<i64> = store
+        .history(&env)
+        .unwrap()
+        .iter()
+        .map(|s| s.at_ms / DAY)
+        .collect();
+    assert_eq!(kept, [0, 3]);
+}
+
+#[test]
+fn the_history_of_an_environment_ends_after_five_years_of_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let mut store = Store::open(&path).unwrap();
+    store.save_machine(&machine()).unwrap();
+    store.set_retention(1);
+    let env = Environment::host("m1");
+    // Made with a clock that was far ahead: it goes first all the same, since it was stored first.
+    store.save_scan(&report(&env, 1, "1", 9000 * DAY)).unwrap();
+    // The same row again for each of the days after it, without a scan.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO scan_history (environment_id, scan_id, started_at, day, sample)
+             SELECT environment_id, 0, i * 86400000, i, sample FROM scan_history, n",
+            [HISTORY_DAYS as i64 + 9],
+        )
+        .unwrap();
+    let last = HISTORY_DAYS as i64 + 10;
+    store.save_scan(&report(&env, 1, "1", last * DAY)).unwrap();
+    let kept = store.history(&env).unwrap();
+    assert_eq!(kept.len(), HISTORY_DAYS);
+    assert_eq!(kept.last().unwrap().at_ms, last * DAY);
+    assert_eq!(kept[0].at_ms, (last - HISTORY_DAYS as i64 + 1) * DAY);
+}
+
+#[test]
+fn two_stewards_storing_at_once_lose_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    Store::open(&path)
+        .unwrap()
+        .save_machine(&machine())
+        .unwrap();
+    let env = Environment::host("m1");
+    std::thread::scope(|scope| {
+        for start in [0, 100] {
+            let (path, env) = (&path, &env);
+            scope.spawn(move || {
+                let mut store = Store::open(path).unwrap();
+                for i in 0..10 {
+                    let scan = report(env, 5, "1", (start + i) * DAY);
+                    store.save_scan(&scan).unwrap();
+                }
+            });
+        }
+    });
+    let store = Store::open(&path).unwrap();
+    let mut kept: Vec<i64> = store
+        .history(&env)
+        .unwrap()
+        .iter()
+        .map(|s| s.at_ms / DAY)
+        .collect();
+    kept.sort_unstable();
+    let expected: Vec<i64> = (0..10).chain(100..110).collect();
+    assert_eq!(kept, expected);
+}
+
+/// The history is filled once from the scans that are stored. One that is damaged is left out, and a
+/// migration that failed half way leaves nothing behind to be counted twice.
+#[test]
+fn the_history_is_filled_once_from_the_scans_that_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        for i in 0..8 {
+            store.save_scan(&report(&env, 1, "1", i * DAY)).unwrap();
+        }
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE scan_history; PRAGMA user_version = 13;
+         UPDATE scans SET capabilities = '[{\"id\":' WHERE id = 1;
+         UPDATE scans SET resources = '' WHERE id = 2;
+         UPDATE scans SET os = 'x' WHERE id = 3;
+         UPDATE scans SET duration_ms = -5 WHERE id = 4;
+         UPDATE scans SET started_at = 'yesterday' WHERE id = 5;
+         UPDATE scans SET capabilities = x'00ff' WHERE id = 6;
+         -- In the way of the first try, after the new table was made.
+         CREATE TABLE scan_history_by_environment (x)",
+    )
+    .unwrap();
+    assert!(matches!(Store::open(&path), Err(StoreError::Sqlite(_))));
+    let version: i64 = conn
+        .pragma_query_value(None, "user_version", |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 13);
+    assert!(conn.prepare("SELECT 1 FROM scan_history").is_err());
+    conn.execute_batch("DROP TABLE scan_history_by_environment")
+        .unwrap();
+    for _ in 0..2 {
+        let store = Store::open(&path).unwrap();
+        let kept = store.history(&env).unwrap();
+        let days: Vec<i64> = kept.iter().map(|s| s.at_ms / DAY).collect();
+        assert_eq!(days, [6, 7]);
+        // Nobody knows which steward made them, or on what.
+        assert!(
+            kept.iter()
+                .all(|s| s.steward.is_none() && s.hardware.is_none())
+        );
+        assert_eq!(kept[0].took_ms, 1234);
+    }
+    // The next scan goes on from there.
+    let mut store = Store::open(&path).unwrap();
+    store.save_scan(&report(&env, 1, "1", 8 * DAY)).unwrap();
+    assert_eq!(store.history(&env).unwrap().len(), 3);
+}
+
+/// Not a wrong value but a page of the file that the disk lost: a query that meets it ends with an error.
+/// `text` marks the page.
+fn lose_page(path: &std::path::Path, text: &str) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    let size: i64 = conn
+        .pragma_query_value(None, "page_size", |r| r.get(0))
+        .unwrap();
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(conn);
+    let mut bytes = std::fs::read(path).unwrap();
+    let page = bytes
+        .chunks_mut(size as usize)
+        .find(|p| p.windows(text.len()).any(|w| w == text.as_bytes()))
+        .expect("a page with the text");
+    page.fill(0);
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// The page can be one of the table, with a whole scan on it, or one of a long text.
+#[test]
+fn a_damaged_page_of_one_scan_does_not_keep_the_database_closed() {
+    for long in [600, 6000] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("steward.db");
+        let env = Environment::host("m1");
+        {
+            let mut store = Store::open(&path).unwrap();
+            store.save_machine(&machine()).unwrap();
+            for i in 0..4 {
+                store.save_scan(&report(&env, 1, "1", i * DAY)).unwrap();
+            }
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for id in 1..5 {
+            // Each scan fills a page of the table, or many pages besides.
+            conn.execute(
+                "UPDATE scans SET resources = json_object('disks', json_array(), 'x', ?1) WHERE id = ?2",
+                rusqlite::params![format!("mark{id}").repeat(long), id],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("DROP TABLE scan_history; VACUUM; PRAGMA user_version = 13")
+            .unwrap();
+        drop(conn);
+        lose_page(&path, &"mark2".repeat(400));
+
+        let mut store = Store::open(&path).unwrap();
+        assert!(store.recent_scans(&env, 9).is_err(), "the scan is damaged");
+        let days = |store: &Store| -> Vec<i64> {
+            let kept = store.history(&env).unwrap();
+            kept.iter().map(|s| s.at_ms / DAY).collect()
+        };
+        assert_eq!(days(&store), [0, 2, 3], "{long}");
+        store.save_scan(&report(&env, 1, "1", 4 * DAY)).unwrap();
+        assert_eq!(days(&store), [0, 2, 3, 4], "{long}");
+    }
+}
+
+/// What follows a lost page of the history is not known, so nothing is said as if it were all. A scan is stored
+/// all the same.
+#[test]
+fn a_damaged_page_of_the_history_is_an_error_and_stops_no_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        for i in 0..60 {
+            store.save_scan(&report(&env, 1, "1", i * DAY)).unwrap();
+        }
+    }
+    lose_page(
+        &path,
+        &format!("\"steward\":\"{}", env!("CARGO_PKG_VERSION")),
+    );
+    let mut store = Store::open(&path).unwrap();
+    assert!(matches!(store.history(&env), Err(StoreError::Sqlite(_))));
+    store.save_scan(&report(&env, 1, "1", 60 * DAY)).unwrap();
+}
+
+/// An older steward goes on storing scans while a newer one upgrades the file: every scan that was there at the end of
+/// the upgrade has its values, once and in order. The later ones have none, since the older steward knows no history.
+#[test]
+fn scans_stored_during_the_upgrade_are_not_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        store.set_retention(1000);
+        for i in 0..100 {
+            store.save_scan(&report(&env, 1, "1", i * DAY)).unwrap();
+        }
+    }
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
+    old.execute_batch("DROP TABLE scan_history; PRAGMA user_version = 13")
+        .unwrap();
+    let store_scan = |old: &rusqlite::Connection| {
+        old.execute_batch(
+            "INSERT INTO scans (environment_id, started_at, duration_ms, os, resources, capabilities, findings)
+             SELECT environment_id, started_at + 86400000, duration_ms, os, resources, capabilities, findings
+             FROM scans ORDER BY id DESC LIMIT 1",
+        )
+        .unwrap();
+    };
+    let (started, first) = std::sync::mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        for _ in 0..60 {
+            store_scan(&old);
+            started.send(()).ok();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    });
+    first.recv().unwrap();
+    let store = Store::open(&path).unwrap();
+    writer.join().unwrap();
+    let kept: Vec<i64> = store
+        .history(&env)
+        .unwrap()
+        .iter()
+        .map(|s| s.at_ms / DAY)
+        .collect();
+    assert!(kept.len() > 100, "{} values", kept.len());
+    let expected: Vec<i64> = (0..kept.len() as i64).collect();
+    assert_eq!(kept, expected);
 }

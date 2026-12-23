@@ -389,7 +389,7 @@ Nothing elevates in Phase 3: apt, Chocolatey and the other managers stay plan-on
 
 Goal: say what the repositories you register depend on, what of it needs attention, whether this
 computer fits what they ask for, and how its configuration and performance changed. Everything
-starts from a folder or file you name; nothing is searched for. Decisions in ADR-031 to ADR-035.
+starts from a folder or file you name; nothing is searched for. Decisions in ADR-031 to ADR-036.
 
 | Question | Decision |
 |---|---|
@@ -401,6 +401,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | Files for configuration snapshots | Git, terminals and PowerShell, WSL, editors, shell startup files, macOS and Linux desktop, any other text file you register |
 | What a snapshot leaves out | In shell files every assigned value that is not known to be harmless, elsewhere what looks like a secret (ADR-035) |
 | The window | Commands first; a Repositories page after milestone 3 (ADR-034) and a Config files page with milestone 4 (ADR-035). Adding and removing stay commands |
+| Performance history | One value a day, the last scan's, kept for 1,825 days; the newest five against those before, and before against after a new system version (ADR-036) |
 
 | # | Milestone | Accepted when | Status |
 |---|---|---|---|

@@ -27,6 +27,7 @@ use steward_store::{ActionState, Store};
 
 mod files;
 mod output;
+mod performance;
 
 #[derive(Parser)]
 #[command(
@@ -101,6 +102,18 @@ enum Command {
         /// Remove the expected mark from this finding.
         #[arg(long, value_name = "FINDING_ID")]
         unexpect: Option<String>,
+    },
+    /// Show how scan times, free disk space, disk files and installed counts changed over time.
+    ///
+    /// Every scan leaves its values in a small history that lasts longer than the scan. One value a day
+    /// counts, that of the day's last scan. The newest five are compared with the ones before them, and
+    /// the times also before and after a new version of the system. Reads only the database.
+    Performance {
+        /// One value, day by day: scan, free:C:, disk-file, time:<part> or count:<part>, as the list names them.
+        value: Option<String>,
+        /// Environment (default: the one steward runs in).
+        #[arg(long, value_name = "host|wsl:NAME")]
+        env: Option<String>,
     },
     /// Ask public registries and OSV.dev about newer versions and security advisories.
     ///
@@ -283,9 +296,9 @@ enum Command {
 enum DataCommand {
     /// Print the database path.
     Path,
-    /// Write every environment, its retained scans and its expected findings, the last reading of
-    /// each registered repository and the snapshots of each registered configuration file, as one
-    /// JSON document.
+    /// Write every environment, its retained scans, its expected findings and the values kept of its
+    /// past scans, the last reading of each registered repository and the snapshots of each registered
+    /// configuration file, as one JSON document.
     Export {
         /// Write to this file instead of standard output.
         #[arg(long, value_name = "FILE")]
@@ -294,8 +307,8 @@ enum DataCommand {
         #[arg(long, requires = "output")]
         force: bool,
     },
-    /// Delete the database (scans, stored answers, the history of maintenance actions, the readings
-    /// of repositories and the snapshots of configuration files) and steward's probe directory. On
+    /// Delete the database (scans and the values kept of past ones, stored answers, the history of maintenance
+    /// actions, the readings of repositories and the snapshots of configuration files) and steward's probe directory. On
     /// Windows, deleting the default database also removes the desktop window's notification
     /// registration. The settings, policies.json, authorizations.json, repositories.json and
     /// files.json stay.
@@ -495,6 +508,9 @@ fn main() -> Result<()> {
             inventory(&db, &selector(env), kind.map(Into::into), search, cli.json)
         }
         Command::Changes { env } => changes(&db, &selector(env), cli.json),
+        Command::Performance { value, env } => {
+            performance::run(&db, &selector(env), value.as_deref(), cli.json)
+        }
         Command::Health {
             env,
             repo,

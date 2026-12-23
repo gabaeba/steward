@@ -33,6 +33,12 @@ nothing it does not have to, and keep what it learns local.
   PATH and known tool dirs, reads app metadata (`Info.plist`, uninstall
   registry values), runs version commands, and runs package managers' own
   offline listing commands (see "Language packages" in `ARCHITECTURE.md`).
+- A few numbers of each scan stay longer than the scan, for the newest 1,825 days with a scan of each environment (ADR-036). That is five years with a scan
+  a day and longer with fewer, and an environment that is scanned no more keeps them until you delete the data. They are: when it ran, how long it and its parts took, how many
+  items each part listed, size and free space of the disks with their mount points, the size of a distro's disk file, steward's version, the system's
+  name and version, the processor's name with its cores and the memory, and the registration id of a WSL distro. No package names, no paths of programs and nothing of a repository
+  or a configuration file. They show on which days you scanned. Nothing of it is ever sent; it is part of an export, and deleting the data deletes it. steward has no
+  command that deletes only this.
 - Your data is inspectable (plain SQLite), exportable (`--json`, `steward
   data export`) and deletable (`steward data delete --yes`). An export file
   holds what the database holds: install paths (which contain your user
@@ -834,6 +840,12 @@ and cannot change a classification or start an action.
   or by the next update of a reinstalled steward (seen on 2026-12-19).
 - A window started with `--db` or `--config` comes back after an update on the
   default database and settings: the new window starts without arguments.
+- What a history of scans says rests on few and rough numbers (ADR-036). steward does not see what else ran during a scan, so a busy week can
+  look like "Likely regression". Another disk of the same size behind the same drive letter looks like the same disk. Development builds between two releases carry
+  the same version and are compared. A scan made before schema 14 does not say which steward made it, so its times are never compared, and one that an older
+  steward stores after a newer one upgraded the database leaves no values. A part of the database file that the disk lost costs the values of the scans on it; when it held the history itself, `steward performance` and
+  the export say so, and storing scans can fail later, when a row on it is due to go. Deleting the data is the way out then. Inside a distro steward cannot read its
+  registration, so an export and import under the same name goes unseen there. A scan made with a wrong clock counts for the day the clock said, and takes the place of that day's scan if there was one.
 - A settings file with `steward` in `check.disabled_sources` is refused as
   invalid by steward 0.1.0 and 0.1.1, which do not know that source.
 

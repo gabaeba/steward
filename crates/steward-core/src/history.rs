@@ -118,15 +118,6 @@ impl Sample {
         }
     }
 
-    /// How many items a part listed: none when there is no such manager, unknown when it did not get to its end.
-    fn items(&self, part: &str) -> Option<u64> {
-        match self.parts.get(part) {
-            Some(Part::Ran(_, n)) => n.map(|n| n as u64),
-            None | Some(Part::Not(Missing::Unavailable | Missing::Unsupported)) => Some(0),
-            Some(Part::Not(_)) => None,
-        }
-    }
-
     /// Whether the same parts ran, and the others did not for the same reasons.
     fn same_parts(&self, other: &Self) -> bool {
         self.parts.len() == other.parts.len()
@@ -260,16 +251,14 @@ impl Id {
         let hardware = || same(&newest.hardware, &s.hardware, Hardware, HardwareUnknown);
         let (new, old) = (&newest.installation, &s.installation);
         let installation = || same(new, old, Installation, InstallationUnknown);
-        let time = || {
-            let started = (newest.started != s.started).then_some(Started);
-            steward()
+        // A scan in which another part ran, or did not get to its end, did other work.
+        let parts = || (!newest.same_parts(s)).then_some(Parts);
+        match self {
+            Id::Scan | Id::Time(_) => steward()
                 .or_else(hardware)
                 .or_else(installation)
-                .or(started)
-        };
-        match self {
-            Id::Scan => time().or_else(|| (!newest.same_parts(s)).then_some(Parts)),
-            Id::Time(_) => time(),
+                .or((newest.started != s.started).then_some(Started))
+                .or_else(parts),
             Id::Count(_) => steward().or_else(installation),
             Id::DiskFile => installation(),
             Id::Free(mount) => installation().or_else(|| {
@@ -380,7 +369,7 @@ impl Apart {
             Apart::Hardware => "other hardware",
             Apart::Installation => "another registration of the distro or another WSL version",
             Apart::Started => "only one of the two scans had to start the distro",
-            Apart::Parts => "other parts of the scan ran",
+            Apart::Parts => "other parts of the scan ran, or one did not get to its end",
             Apart::DiskSize => "a disk of another size",
             Apart::StewardUnknown | Apart::HardwareUnknown | Apart::InstallationUnknown => {
                 let what = self.unsaid().unwrap_or_default();
@@ -930,7 +919,8 @@ fn system_pair(id: &Id, days: &[&Sample], known: &[Known]) -> Option<SystemPair>
     );
     let judgement = if before.len() < SIDE || after.len() < SIDE {
         let text = format!(
-            "{intro} {} since then and {} with the version before: a comparison needs {SIDE} on each side.",
+            "{intro} {} since then and {} with the version before can be compared, and a comparison needs {SIDE} on \
+             each side.",
             values(after.len()),
             before.len()
         );
@@ -991,12 +981,8 @@ fn times(id: &Id, before: &[Known], after: &[Known], where_: (String, String)) -
     let (Some(b), Some(a)) = (side(before), side(after)) else {
         return Judgement::new(Label::NotEnough, String::new());
     };
-    if let Some((part, was, now)) = other_work(before, after) {
-        let text = format!(
-            "{part} lists {now} items {} and {was} {} (medians, without scans in which it failed), so the scans did \
-             other work and their times are not compared.",
-            where_.0, where_.1
-        );
+    if let Some(what) = other_work(before, after, &where_) {
+        let text = format!("{what}, so the scans did other work and their times are not compared.");
         return Judgement {
             sides: Some((b, a)),
             ..Judgement::new(Label::OtherWork, text)
@@ -1048,23 +1034,25 @@ fn two_sides(id: &Id, b: &Side, a: &Side, where_: (String, String)) -> String {
     )
 }
 
-/// The first part that lists clearly another number of items on the two sides: its name, and both medians. Only
-/// the scans in which it listed any count: a part that failed did not list nothing.
-fn other_work<'a>(before: &[Known<'a>], after: &[Known<'a>]) -> Option<(&'a str, u64, u64)> {
-    let all = before.iter().chain(after);
-    let parts: BTreeSet<&str> = all
-        .flat_map(|(s, _)| s.parts.keys().map(String::as_str))
-        .collect();
-    let items = |side: &[Known], part: &str| {
-        let mut n: Vec<u64> = side.iter().filter_map(|(s, _)| s.items(part)).collect();
+/// The first part that lists clearly another number of items on the two sides, in words. `where_` as in [`times`].
+fn other_work(before: &[Known], after: &[Known], where_: &(String, String)) -> Option<String> {
+    // The same parts ran in all of them.
+    let parts = after.last()?.0.parts.keys();
+    let items = |side: &[Known], part: &String| {
+        let listed = side.iter().filter_map(|(s, _)| match s.parts.get(part) {
+            Some(Part::Ran(_, items)) => items.map(|n| n as u64),
+            _ => None,
+        });
+        let mut n: Vec<u64> = listed.collect();
         n.sort_unstable();
-        (!n.is_empty()).then(|| median(&n))
+        median(&n)
     };
+    let (new, old) = where_;
     parts.into_iter().find_map(|part| {
-        let (was, now) = (items(before, part)?, items(after, part)?);
+        let (was, now) = (items(before, part), items(after, part));
         let (less, more) = (was.min(now), was.max(now));
         let other = more - less >= OTHER_ITEMS && u128::from(more) * 4 > u128::from(less) * 5;
-        other.then_some((part, was, now))
+        other.then(|| format!("{part} lists {now} items {new} and {was} {old} (medians)"))
     })
 }
 
@@ -1108,8 +1096,8 @@ fn level(id: &Id, before: &[Known], after: &[Known]) -> Judgement {
             d => format!("about {d} days"),
         };
         text.push_str(&format!(
-            " It went down at every step. At the slowest of them, the {} free now would last {lasts}. steward \
-             cannot know whether it goes on.",
+            " Among the newest {SIDE} it went down at every step. At the slowest of them, the {} free now \
+             would last {lasts}. steward cannot know whether it goes on.",
             id.amount(*now)
         ));
     }

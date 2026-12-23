@@ -4,14 +4,16 @@
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 use steward_core::config::{self, Filtered, Format, again};
 use steward_core::evidence::{Evidence, EvidenceKind, Subject};
+use steward_core::history::{Sample, day};
 use steward_core::repo::Reading;
 use steward_core::text::now_ms;
 use steward_core::version::Scheme;
 use steward_core::{
-    CandidateVersion, Component, ComponentKind, EnvKind, Environment, Finding, Machine, ScanReport,
+    CandidateVersion, Component, ComponentKind, EnvKind, Environment, Finding, Hardware, Machine,
+    ScanReport,
 };
 
 /// Default number of scans kept per environment; older ones are deleted with their
@@ -230,7 +232,34 @@ CREATE TABLE config_snapshots (
 );
 CREATE INDEX config_snapshots_by_file ON config_snapshots (environment, path, id);
 "#,
+    // v14 (Phase 4, milestone 5): what is kept of a scan longer than the scan itself (ADR-036). `sample` is a
+    // `steward_core::history::Sample` as JSON, `day` its `history::day`. No foreign key: retention deletes scans and
+    // must not reach this. [`fill_history`] then fills it from the scans that are there.
+    r#"
+CREATE TABLE scan_history (
+    id INTEGER PRIMARY KEY,
+    environment_id TEXT NOT NULL,
+    scan_id INTEGER NOT NULL,
+    started_at INTEGER NOT NULL,
+    day INTEGER NOT NULL,
+    sample TEXT NOT NULL
+);
+CREATE INDEX scan_history_by_environment ON scan_history (environment_id, day, id, scan_id);
+"#,
 ];
+
+/// The schema whose migration ends with [`fill_history`].
+const HISTORY_SCHEMA: i64 = 14;
+
+/// Days with a scan that the history of an environment keeps, about five years of one scan a day.
+pub const HISTORY_DAYS: usize = 1825;
+
+/// Which steward makes the scans that are stored. A debug build does the same work more slowly.
+const STEWARD: &str = if cfg!(debug_assertions) {
+    concat!(env!("CARGO_PKG_VERSION"), " (debug)")
+} else {
+    env!("CARGO_PKG_VERSION")
+};
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
 const MAX_WHY: usize = 500;
@@ -452,7 +481,8 @@ impl Store {
         upsert_environment(&self.conn, env)
     }
 
-    /// Stores a scan and its components in one transaction, then applies retention.
+    /// Stores a scan with its components and what the history keeps of it in one transaction, then applies
+    /// retention to both.
     pub fn save_scan(&mut self, report: &ScanReport) -> Result<i64> {
         let tx = self.conn.transaction()?;
         upsert_environment(&tx, &report.environment)?;
@@ -509,8 +539,45 @@ impl Store {
              (SELECT id FROM scans WHERE environment_id = ?1 ORDER BY id DESC LIMIT ?2)",
             params![report.environment.id, self.retention as i64],
         )?;
+        let hardware: Option<String> = tx
+            .query_row(
+                "SELECT hardware FROM machines WHERE id = ?1",
+                params![report.environment.machine_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let hardware: Option<Hardware> = hardware.and_then(|h| serde_json::from_str(&h).ok());
+        let sample = Sample::of(report, Some(STEWARD), hardware.as_ref());
+        insert_sample(&tx, &report.environment.id, scan_id, &sample)?;
+        // A scan's values stay as long as the scan, then only those of each day's last one.
+        tx.execute(
+            "DELETE FROM scan_history WHERE environment_id = ?1
+             AND scan_id NOT IN (SELECT id FROM scans WHERE environment_id = ?1)
+             AND id NOT IN (SELECT MAX(id) FROM scan_history WHERE environment_id = ?1
+                            GROUP BY day ORDER BY MAX(id) DESC LIMIT ?2)",
+            params![report.environment.id, HISTORY_DAYS as i64],
+        )?;
         tx.commit()?;
         Ok(scan_id)
+    }
+
+    /// What is kept of the scans of an environment, in the order they were stored. A row with a damaged value is
+    /// left out, so that it does not hide the others for years.
+    pub fn history(&self, environment: &Environment) -> Result<Vec<Sample>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT started_at, sample FROM scan_history WHERE environment_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![environment.id], |r| {
+            Ok((r.get::<_, i64>(0).ok(), r.get::<_, String>(1).ok()))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            // An error here is one of the file, and what follows is not known.
+            let (at_ms, sample) = row?;
+            let sample = sample.and_then(|s| serde_json::from_str(&s).ok());
+            out.extend(at_ms.zip(sample).map(|(at_ms, s)| Sample { at_ms, ..s }));
+        }
+        Ok(out)
     }
 
     /// Environments: host first, then WSL distros by name.
@@ -1315,6 +1382,108 @@ fn upsert_environment(conn: &Connection, env: &Environment) -> Result<()> {
     Ok(())
 }
 
+fn insert_sample(
+    conn: &Connection,
+    environment_id: &str,
+    scan_id: i64,
+    sample: &Sample,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO scan_history (environment_id, scan_id, started_at, day, sample) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            environment_id,
+            scan_id,
+            sample.at_ms,
+            day(sample.at_ms),
+            serde_json::to_string(sample)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// What the history keeps of the scans that were made before it, with their ids, in the order they were made;
+/// `None` for one that is damaged, which is no reason to refuse the database. None says which steward made it, on
+/// which hardware, or which registration of a distro it saw, since every scan overwrites those.
+type OlderScans = Vec<(i64, Option<(String, Sample)>)>;
+
+/// From the index, so that a damaged page of the table hides only the scans on it.
+fn scan_ids(conn: &Connection) -> rusqlite::Result<Vec<i64>> {
+    conn.prepare("SELECT id FROM scans INDEXED BY scans_by_environment ORDER BY id")?
+        .query_map([], |r| r.get(0))?
+        .collect()
+}
+
+fn older_scans(conn: &Connection) -> Result<OlderScans> {
+    let one = |id: i64| -> Result<(String, Sample)> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT s.started_at, s.duration_ms, s.os, s.resources, s.capabilities, e.id, e.machine_id, e.kind,
+                    e.name
+             FROM scans s JOIN environments e ON e.id = s.environment_id WHERE s.id = ?1",
+        )?;
+        let report = stmt.query_row(params![id], |r| Ok(older_scan(r)))??;
+        let sample = Sample::of(&report, None, None);
+        Ok((report.environment.id, sample))
+    };
+    // A new database has no scans yet, and no table of them.
+    let ids = scan_ids(conn).unwrap_or_default();
+    let read = ids.into_iter().map(|id| match one(id) {
+        Ok(kept) => Ok((id, Some(kept))),
+        // Another program was in the way: the next open tries again.
+        Err(StoreError::Sqlite(e))
+            if matches!(
+                e.sqlite_error_code(),
+                Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+            ) =>
+        {
+            Err(e.into())
+        }
+        // Damaged, or on a part of the disk that cannot be read.
+        Err(_) => Ok((id, None)),
+    });
+    read.collect()
+}
+
+/// Fills the history from `older`, which was read before the transaction. False when another steward stored a
+/// scan since then: nothing is filled, and it has to be read again.
+fn fill_history(tx: &Connection, older: &OlderScans) -> Result<bool> {
+    if scan_ids(tx)?.last() != older.last().map(|(id, _)| id) {
+        return Ok(false);
+    }
+    for (id, kept) in older {
+        if let Some((environment_id, sample)) = kept {
+            insert_sample(tx, environment_id, *id, sample)?;
+        }
+    }
+    Ok(true)
+}
+
+/// What [`older_scans`] needs of a scan.
+fn older_scan(r: &rusqlite::Row) -> Result<ScanReport> {
+    let json = |i: usize| r.get::<_, String>(i);
+    let duration: i64 = r.get(1)?;
+    Ok(ScanReport {
+        environment: Environment {
+            id: r.get(5)?,
+            machine_id: r.get(6)?,
+            kind: parse_kind(&json(7)?)?,
+            name: r.get(8)?,
+            attributes: Default::default(),
+        },
+        started_at_ms: r.get(0)?,
+        duration_ms: u64::try_from(duration)
+            .map_err(|_| StoreError::Corrupt(format!("duration {duration}")))?,
+        os: r
+            .get::<_, Option<String>>(2)?
+            .map(|os| serde_json::from_str(&os))
+            .transpose()?,
+        resources: serde_json::from_str(&json(3)?)?,
+        capabilities: serde_json::from_str(&json(4)?)?,
+        components: Vec::new(),
+        findings: Vec::new(),
+        tool_search: None,
+    })
+}
+
 /// Applies `migrations[user_version..]`, one transaction each. Takes the list as an argument
 /// so tests can run an older steward's list against a newer file.
 fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
@@ -1329,6 +1498,8 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
     if version(conn)? == supported {
         return Ok(());
     }
+    // Read before any transaction: SQLite writes nothing more in one that met a damaged page.
+    let mut older = older_scans(conn)?;
     loop {
         // Take the write lock before reading the version, so two processes opening the same
         // old file never both apply a step: the second waits, then sees the new version.
@@ -1338,6 +1509,11 @@ fn migrate(conn: &mut Connection, migrations: &[&str]) -> Result<()> {
             return Ok(());
         };
         tx.execute_batch(sql)?;
+        if found + 1 == HISTORY_SCHEMA && !fill_history(&tx, &older)? {
+            drop(tx);
+            older = older_scans(conn)?;
+            continue;
+        }
         tx.pragma_update(None, "user_version", found + 1)?;
         tx.commit()?;
     }
@@ -1373,11 +1549,54 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 13,
+                    found: 14,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 13 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 14 > {supported}, got {other:?}"),
             }
         }
+    }
+
+    /// Another steward stores a scan between the read and the transaction: nothing is filled then, and after
+    /// another read every scan is, once.
+    #[test]
+    fn a_scan_stored_during_the_migration_is_in_the_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+        store
+            .save_machine(&Machine {
+                id: "m1".into(),
+                identity_stable: true,
+                hostname: None,
+                hardware: Default::default(),
+            })
+            .unwrap();
+        let env = Environment::host("m1");
+        let save = |store: &mut Store, at: i64| {
+            let scan = ScanReport {
+                environment: env.clone(),
+                started_at_ms: at,
+                duration_ms: 1,
+                os: None,
+                resources: Default::default(),
+                capabilities: Vec::new(),
+                components: Vec::new(),
+                findings: Vec::new(),
+                tool_search: None,
+            };
+            store.save_scan(&scan).unwrap();
+        };
+        save(&mut store, 1);
+        save(&mut store, 2);
+        let older = older_scans(&store.conn).unwrap();
+        save(&mut store, 3);
+        store.conn.execute("DELETE FROM scan_history", []).unwrap();
+        assert!(!fill_history(&store.conn, &older).unwrap());
+        assert!(store.history(&env).unwrap().is_empty());
+        let older = older_scans(&store.conn).unwrap();
+        assert!(fill_history(&store.conn, &older).unwrap());
+        let kept = store.history(&env).unwrap();
+        let kept: Vec<i64> = kept.iter().map(|s| s.at_ms).collect();
+        assert_eq!(kept, [1, 2, 3]);
     }
 }

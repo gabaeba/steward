@@ -1504,8 +1504,9 @@ and says only what past scans already show.
 3. One value a day, the one of the day's last scan. Scans close together share the same conditions. The value was measured, it is no
    average. Days are UTC days, as everywhere in steward. The order is the one the scans were stored in, and the day only a label, so a scan
    with a wrong clock hides no other day than the one it names. If that day has a scan already, the later one takes its place.
-4. A version, a registration or hardware that a scan does not say is equal to nothing, not even to another one it does not say. Times are compared within one version of steward, one hardware, one registration of a distro, and only
-   among scans that all had to start the distro or all did not; the whole scan also only when the same parts ran. Counts need the same steward and registration.
+4. A version, a registration or hardware that a scan does not say is equal to nothing, not even to another one it does not say. A processor that
+   never names itself is told by its threads and the memory, which is counted in whole GiB. Times are compared within one version of steward, one hardware, one registration of a distro, and only
+   among scans that all had to start the distro or all did not, and in which the same parts ran to their end. Counts need the same steward and registration.
    Free space needs the same registration and total size, the disk file the same registration; neither depends on who measured it. Scans from before schema
    14 do not say who made them, on what, or which registration they saw: the scan that comes next overwrites all three.
 5. A part that ran into a time limit has no value, and neither has the whole scan then. `tools` is available also when one of its programs
@@ -1515,19 +1516,21 @@ and says only what past scans already show.
    one day and 5.4 s on the next with nothing wrong, and a part such as `tools` from 0.8 to 2.4 s. When the medians differ that much and the values overlap, the label
    is "Unclear".
 7. When a part lists clearly more or fewer items on one side (ten, and more than a quarter), no time is judged: the scans did other work.
-   A manager that was not there listed nothing; a part that failed is not counted. One rule for all
+   One rule for all
    times, though not every part depends on every other. It rather says nothing.
 8. Free space and the disk file are exact, so they need only a direction, all of the newest five on one side of the five before, and one percent. "Fills up at this
    pace" is the one projection: the space went down at every one of the last four steps, and at the slowest of them the disk would be full within 90 days, however small
-   the percentage. Two earlier versions of this rule took a large step for a pace.
+   the percentage. A single day without a loss silences it. Two earlier versions of this rule took a large step for a pace.
 9. Counts are told and never judged. What came and went is on the Changes page.
 10. No sentence names a cause. What the numbers cannot say stands under every list: what else ran, a computer that had just started, that
     the times are steward's own.
-11. A lasting change stops being called one when enough of the earlier values are like it; it is the usual level then. Looking for the best place to split the
+11. Among the newest values a lasting change stops being called one when enough of the earlier values are like it; it is the usual level then. What is said of a
+    new system version stays until the next one, on the page and in the command and not on the Overview. Looking for the best place to split the
     values would keep it longer, and would try so many comparisons that chance finds one.
 12. Schema 14. The values stay as long as the scan, then those of each day's last scan for 1,825 days with a scan, about five years. Because only the last
     scan of a day counts, thinning changes no judgement. About 0.8 KB for each kept scan. No foreign key: retention deletes scans and must not reach the history.
-    Filled once from the scans that are stored, in the migration's own transaction; a damaged scan is left out.
+    Filled once from the scans that are stored; a damaged one is left out. They are read before the migration's transaction, since SQLite writes nothing more in one
+    that met a damaged page, and again when another steward stored a scan meanwhile.
 13. `steward performance`, since `steward history` shows maintenance actions. Without a value it lists all, with one it shows that one day by day.
 14. The window has a page of its own, Performance, after Health. The Overview gets a row for a likely regression and for a disk that fills up, and its question
     "Has performance regressed?" back (ADR-030 item 2). Not under Health: its findings are about the newest scan and can be marked as expected.

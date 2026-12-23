@@ -42,12 +42,16 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - A Config files page in the window. It lists the registered files, compares them with their newest snapshots when you ask, takes new
   snapshots, and shows what changed between two of them or since the last one, and the text of each. Adding and removing files stays in
   `steward file`.
+- `steward performance` shows how scan times, free disk space, the size of WSL disk files and installed counts changed over time, from
+  the scans you make anyway. Each day counts once. With at least five days on each side it says when scans likely got slower or faster, also since a new
+  system version, and when a disk fills up at its pace. It says how many values it compared and why it left others out, and names no cause.
+  The values stay for up to 1,825 days with a scan, longer than the scans, and are part of `steward data export`.
 - `history.snapshots_per_file` sets how many snapshots of a file are kept, 50 by default. `steward data export` includes the
   snapshots of the files that are registered.
 
 ### Changed
 
-- The database moves to schema 13; an older steward refuses the upgraded file. It overwrites what is deleted from it instead
+- The database moves to schema 14; an older steward refuses the upgraded file. It keeps a few numbers of each scan, first of those that are stored already. It overwrites what is deleted from it instead
   of only marking the space as free. The stored answers of the package
   registries are deleted, so the next check asks them again.
 - Two Windows drives with the same size and the same free space both count for the warning about low free space, not only the first.

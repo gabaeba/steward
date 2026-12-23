@@ -20,6 +20,7 @@ data and settings.
 | `inventory` | Shows what the latest scan found | No |
 | `changes` | Compares the latest scan with the previous one | No |
 | `health` | Shows problems from the latest scan, and with `--repo` what a registered repository asks for and the scan did not find | No |
+| `performance` | Shows how scan times, free disk space and installed counts changed over time | No |
 | `capabilities` | Shows what each part of the scan could and could not do | No |
 | `check` | Asks about newer versions and security advisories | Yes |
 | `updates`, `explain` | Label the updates and give the reasons | No |
@@ -85,6 +86,43 @@ of its ecosystem. It does not compare versions those rules cannot read.
 `steward health --expect <finding-id>` marks a finding as expected. It then shows
 apart, until its items change: another missing folder, for example, brings it back.
 `--unexpect <finding-id>` removes the mark.
+
+### Changes over time
+
+```bash
+steward performance                 # every value, and what may have changed
+steward performance scan            # how long the scans took, day by day
+steward performance free:C:         # free space of a disk
+steward performance time:tools --env wsl:Ubuntu-24.04
+```
+
+Every scan leaves a few numbers behind that stay longer than the scan: how long it and each of its parts took, the free space of
+each disk, the size of a WSL distro's disk file, and how many items each part listed. steward measures nothing else and never in the
+background. The names are `scan`, `free:<disk>`, `disk-file`, `time:<part>` and `count:<part>`.
+
+Each day counts once, with the scan stored last on it (UTC). For times the newest five days are compared with all days before them, and the days before a
+new version of the system with those since. Free space and disk files are compared with the five days before. So it takes ten days with a scan until
+something is judged; counts are only told.
+
+| Label | Meaning |
+|---|---|
+| One measurement, Not enough values yet | Fewer than five days on one side. The numbers are shown, and nothing is concluded |
+| No large change | The middle values are at most half as much again apart, or less than a second; for disks less than 1 % |
+| Unclear | The middle values are further apart, but the two sides overlap |
+| Likely regression, Likely faster | All of the newest took longer, or less, than those before; from six days on, one in five may be far off |
+| Other work | A part lists clearly more or fewer items, so the scans did not do the same |
+| Fills up at this pace | All of the newest five are below the five before, the space went down at every one of the last four steps, and at the slowest of them it would last at most 90 days |
+| Less free space, More free space, Larger, Smaller | All of the newest five are below, or above, the five before, by 1 % of the disk or file |
+| Same, Changed | A count: what it was, without a judgement |
+| Not compared | The scan does not say what a comparison needs, as those from before this version of steward |
+| No value now | The newest scan has none: a part failed, ran into its time limit or is gone |
+
+Values are compared only within one environment, and times and counts only within one version of steward, since a new one may look at other
+things. Times also need the same hardware and scans in which the same parts ran, disks the same size, and everything in a distro the same registration in Windows. The list
+says how many values were compared, and `steward performance <value>` why the others were not.
+
+The times are those of steward's own scans. They do not say how fast the computer is, and steward names no cause: a scan
+can also take longer when something else runs.
 
 ## Check online
 
@@ -581,7 +619,7 @@ steward data export --output steward-export.json
 steward data delete --yes
 ```
 
-The export is one JSON document with every environment, its kept scans, the stored
+The export is one JSON document with every environment, its kept scans, the values kept of its past scans, the stored
 answers, the update history, the last reading of each registered repository that may still be read, and
 the computer's name and hardware. An invalid `repositories.json` stops it. It does not
 overwrite a file unless you pass `--force`.

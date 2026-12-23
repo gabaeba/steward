@@ -240,7 +240,7 @@ fn only_values_with_the_same_basis_are_compared() {
                 s.parts
                     .insert("packages.pnpm".into(), Part::Ran(5, Some(1)));
             }),
-            "Not compared with the newest: 7 values (other parts of the scan ran).",
+            "Not compared with the newest: 7 values (other parts of the scan ran, or one did not get to its end).",
         ),
         (
             "a part that failed",
@@ -248,7 +248,7 @@ fn only_values_with_the_same_basis_are_compared() {
                 s.parts
                     .insert("wsl.distros".into(), Part::Not(Missing::Failed));
             }),
-            "Not compared with the newest: 7 values (other parts of the scan ran).",
+            "Not compared with the newest: 7 values (other parts of the scan ran, or one did not get to its end).",
         ),
     ];
     for (name, samples, left_out) in cases {
@@ -265,16 +265,22 @@ fn only_values_with_the_same_basis_are_compared() {
     let mut tried = fast_then_slow();
     tried[3].steward = text("0.4.0-beta");
     assert_eq!(says(&tried, "scan").0, Label::LikelyRegression);
-    // A part of its own does not care which others ran.
-    let mut s = from(7, slow(), |s| {
+    // The same holds for a part: the others run beside it, or it works on what they list.
+    let one_day = |s: &mut Sample| {
         s.parts
             .insert("packages.pnpm".into(), Part::Ran(5, Some(1)));
-    });
+    };
+    let mut s = fast_then_slow();
+    one_day(&mut s[3]);
     s.iter_mut().for_each(|s| {
         s.parts
             .insert("tools".into(), Part::Ran(s.took_ms, Some(20)));
     });
-    assert_eq!(says(&s, "time:tools").0, Label::LikelyRegression);
+    let v = value(&s, "time:tools");
+    assert_eq!(
+        (v.newest.label, v.counted()),
+        (Label::LikelyRegression, (12, 11))
+    );
 }
 
 #[test]
@@ -340,8 +346,8 @@ fn a_scan_that_lists_much_more_does_other_work() {
         }
     };
     let s = from(7, fast_then_slow(), list(40));
-    let other = "packages.npm lists 40 items in the newest 5 values and 4 in the 7 before them (medians, without scans in \
-                 which it failed), so the scans did other work and their times are not compared.";
+    let other = "packages.npm lists 40 items in the newest 5 values and 4 in the 7 before them (medians), so \
+                 the scans did other work and their times are not compared.";
     assert_eq!(says(&s, "scan"), (Label::OtherWork, other.into()));
     // The parts slow each other down, and some have no count of their own.
     assert_eq!(value(&s, "time:tools").newest.label, Label::OtherWork);
@@ -393,7 +399,8 @@ fn before_and_after_a_new_system_version() {
     assert_eq!(
         value(&s, "scan").system.unwrap().judgement.text,
         "The system version changed from Windows 11 (build 1) to Windows 11 (build 2), first seen on \
-         2026-12-12. 4 values since then and 11 with the version before: a comparison needs 5 on each side."
+         2026-12-12. 4 values since then and 11 with the version before can be compared, and a comparison needs 5 on each \
+         side."
     );
 
     // A steward version in between: what was before it is on no side.
@@ -433,7 +440,7 @@ fn what_is_said_of_free_space() {
             disks(&[700, 690, 680, 670, 660, 650, 640, 630, 620, 610], 1000),
             Label::FillsUp,
             "Median 630.0 GiB in the newest 5 values (610.0 to 650.0 GiB), 680.0 GiB in the 5 before them (660.0 \
-             to 700.0 GiB). It went down at every step. At the slowest of them, the 610.0 GiB free now would last about 61 days. steward cannot know whether it goes on.",
+             to 700.0 GiB). Among the newest 5 it went down at every step. At the slowest of them, the 610.0 GiB free now would last about 61 days. steward cannot know whether it goes on.",
         ),
         (
             "it falls, and lasts longer than anybody can say",
@@ -454,7 +461,7 @@ fn what_is_said_of_free_space() {
             disks(&[20, 19, 18, 17, 16, 15, 14, 13, 12, 11], 4000),
             Label::FillsUp,
             "Median 13.0 GiB in the newest 5 values (11.0 to 15.0 GiB), 18.0 GiB in the 5 before them (16.0 to \
-             20.0 GiB). It went down at every step. At the slowest of them, the 11.0 GiB free now would last about 11 days. steward cannot know whether it goes on.",
+             20.0 GiB). Among the newest 5 it went down at every step. At the slowest of them, the 11.0 GiB free now would last about 11 days. steward cannot know whether it goes on.",
         ),
         (
             "one step stood still",
@@ -479,7 +486,7 @@ fn what_is_said_of_free_space() {
             disks(&[9, 8, 7, 6, 5, 4, 3, 2, 1, 0], 100),
             Label::FillsUp,
             "Median 2.0 GiB in the newest 5 values (0.0 to 4.0 GiB), 7.0 GiB in the 5 before them (5.0 to 9.0 \
-             GiB). It went down at every step. At the slowest of them, the 0.0 GiB free now would last less than a day. steward cannot know whether it goes on.",
+             GiB). Among the newest 5 it went down at every step. At the slowest of them, the 0.0 GiB free now would last less than a day. steward cannot know whether it goes on.",
         ),
         (
             "it falls, but was as low before",
@@ -914,22 +921,38 @@ fn a_sample_keeps_what_a_comparison_needs() {
     // One volume that is also mounted into a folder.
     r.resources.disks[1].mount = "C:\\mnt\\data".into();
     assert_eq!(Sample::of(&r, None, None).disks.len(), 1);
+    r.resources.disks.reverse();
+    assert_eq!(Sample::of(&r, None, None).disks[0].mount, "D:\\");
+    assert_eq!(Sample::of(&r, None, None).disks.len(), 1);
 }
 
-/// What the first review found: each of these said something the numbers do not prove.
+/// Whether a manager was not there, failed or ran into its limit: the scans did other work then, and it is never
+/// said to have listed nothing.
 #[test]
-fn a_failed_part_did_not_list_nothing() {
-    // npm fails on every one of the newest days. The tools were looked for all the same.
-    let list = |s: &mut Sample| {
-        s.parts
-            .insert("packages.npm".into(), Part::Ran(300, Some(40)));
+fn scans_without_a_part_are_not_compared_with_scans_that_had_it() {
+    let npm = |part: Part| {
+        move |s: &mut Sample| {
+            s.parts.insert("packages.npm".into(), part.clone());
+        }
     };
-    let s = from(7, from(0, fast_then_slow(), list), |s| {
-        s.parts
-            .insert("packages.npm".into(), Part::Not(Missing::Failed));
-        s.parts.insert("tools".into(), Part::Ran(5600, Some(20)));
-    });
-    assert_eq!(says(&s, "time:tools").0, Label::LikelyRegression);
+    for why in [Missing::Failed, Missing::Unavailable, Missing::TimedOut] {
+        for s in [
+            from(7, fast_then_slow(), npm(Part::Not(why))),
+            from(
+                7,
+                from(0, fast_then_slow(), npm(Part::Not(why))),
+                npm(Part::Ran(300, Some(4))),
+            ),
+        ] {
+            let v = value(&s, "time:tools");
+            assert_eq!(
+                (v.newest.label, v.counted()),
+                (Label::NotEnough, (12, 5)),
+                "{why:?}"
+            );
+            assert_eq!(v.points[0].apart, Some(Apart::Parts));
+        }
+    }
 }
 
 #[test]
@@ -1092,27 +1115,6 @@ fn the_overview_names_a_regression_and_a_disk_that_fills_up_and_nothing_else() {
             Larger,
             Smaller
         ]
-    );
-}
-
-/// What the second review found.
-#[test]
-fn a_manager_that_was_not_there_listed_nothing() {
-    let with = |part: Part| {
-        move |s: &mut Sample| {
-            s.parts.insert("packages.npm".into(), part.clone());
-        }
-    };
-    let not_there = with(Part::Not(Missing::Unavailable));
-    let s = from(0, fast_then_slow(), not_there);
-    let s = from(7, s, with(Part::Ran(300, Some(40))));
-    let (label, text) = says(&s, "time:tools");
-    assert_eq!(label, Label::OtherWork);
-    assert!(
-        text.starts_with(
-            "packages.npm lists 40 items in the newest 5 values and 0 in the 7 before them"
-        ),
-        "{text}"
     );
 }
 

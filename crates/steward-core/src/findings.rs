@@ -29,21 +29,25 @@ pub fn wsl_config(file: wslconf::File, checked: &wslconf::Checked) -> Option<Fin
 const IMAGE_FILESYSTEMS: [&str; 4] = ["squashfs", "iso9660", "udf", "erofs"];
 
 /// The volumes whose free space says something. Those under 1 GiB and image filesystems are left out;
-/// volumes reporting identical totals (APFS containers, bind mounts) are counted once. Drive letters are
-/// disks of their own, since two new ones can have the same numbers.
+/// volumes reporting identical totals (APFS containers, bind mounts, a folder a Windows volume is mounted into) are
+/// counted once. Drive letters are disks of their own, since two new ones can have the same numbers.
 pub fn volumes(disks: &[DiskInfo]) -> Vec<&DiskInfo> {
-    let mut out: Vec<&DiskInfo> = Vec::new();
-    for d in disks {
-        let letter = d.mount.len() == 3 && d.mount.ends_with(":\\");
-        let image = IMAGE_FILESYSTEMS.contains(&d.fs.to_ascii_lowercase().as_str());
-        let same = |o: &&DiskInfo| {
-            (o.total_bytes, o.available_bytes) == (d.total_bytes, d.available_bytes)
-        };
-        if d.total_bytes >= GIB && !image && (letter || !out.iter().any(same)) {
-            out.push(d);
-        }
-    }
-    out
+    let image = |d: &DiskInfo| IMAGE_FILESYSTEMS.contains(&d.fs.to_ascii_lowercase().as_str());
+    let letter = |d: &DiskInfo| d.mount.len() == 3 && d.mount.ends_with(":\\");
+    let all: Vec<&DiskInfo> = disks
+        .iter()
+        .filter(|d| d.total_bytes >= GIB && !image(d))
+        .collect();
+    let counted = |n: usize, d: &DiskInfo| {
+        let same =
+            |o: &DiskInfo| (o.total_bytes, o.available_bytes) == (d.total_bytes, d.available_bytes);
+        let mut others = all.iter().enumerate();
+        others.any(|(m, o)| m != n && same(o) && (m < n || letter(o)))
+    };
+    let each = all.iter().enumerate();
+    each.filter(|(n, d)| letter(d) || !counted(*n, d))
+        .map(|(_, d)| *d)
+        .collect()
 }
 
 /// Warning when one of the [`volumes`] has less than 10% AND less than 100 GiB free.
