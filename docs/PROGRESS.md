@@ -1563,7 +1563,9 @@ No real Node project was compared, and the comparison was not run on macOS or a 
 84 new rules were each broken once in a copy of the sources, and a test failed for every one; so did 91 older ones on
 the files that changed, and twelve protections of the shell scripts, on Linux.
 
-Every part was reviewed in a fresh context before its push, and the fixes were reviewed too. The review of the reader found
+Every part was reviewed in a fresh context before its push. The same reviewers looked at the fixes, up to three times; the
+last two small ones, both about which text a case with two compilers gets, have tests and were not reviewed again. That
+Volta's folder in Windows is called `Volta` was not checked on a computer that has it. The review of the reader found
 ten small defects, such as a token behind a hyphen kept as a version. The one of the stored facts found a serious one that
 `steward health` already had: a tool in a PATH folder written with a slash at its end counted as not on PATH. The one of the
 comparison found four serious ones. Three were about Rust, where the output said which of two Rusts runs. That rule was
