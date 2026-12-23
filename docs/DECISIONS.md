@@ -1515,7 +1515,8 @@ and says only what past scans already show.
    more. From six values on a side one in five may be far off. The rule is strict because real scans swing with nothing wrong: 3.6 s on one day and 5.4 s
    on the next, and with other work on the computer the same scans took 5.1 to 8.8 s instead of about 4, in a distro 9.1 to 12.3 s instead of 5.7. A first
    limit of half as much again and one second called five such scans after quiet ones a regression, taken as if each were a day. Medians more than that apart are "Unclear" when they do not reach the
-   strict limit or when the values overlap, and the sentence says which. The margin is thin: against scans of other days the busy ones took 1.9 times as long. No limit is safe against a computer that is busy at every scan for days.
+   strict limit or when the values overlap, and the sentence says which. The margin is thin: against scans of other days the busy ones took 1.9 times as long. Of all choices of five busy scans
+   after the quiet ones of the same day, 2.3 % pass the limit in the distro with the whole scan or a part, and none on Windows; single busy scans took up to 3.7 times as long. No limit is safe against a computer that is busy at every scan for days.
 7. When a part lists clearly more or fewer items on one side (ten, and more than a quarter), no time is judged: the scans did other work.
    One rule for all
    times, though not every part depends on every other. It rather says nothing.

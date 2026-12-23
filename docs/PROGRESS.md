@@ -1678,6 +1678,66 @@ one reader of strings, comments and brackets, and made simpler once more after t
 the page found what it claimed without knowing it: a comparison that still counted after another snapshot, or never again after a wrong clock, and a failure
 worded twice. One small thing stays: when a command takes a snapshot of a file while the window works, an earlier failure stands beside it until the next comparison.
 
+## Phase 4, milestone 5: performance history (2026-12-23)
+
+ADR-036: steward keeps a few numbers of each scan for longer than the scan and says what changed over the days; `steward performance`, schema 14, the
+window's page Performance.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 579 passed, 4 ignored | pass: 580 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+The longer series are made up. This computer has real scans of a few days only. The series of 42 and of 1,825 days that the commands and the page
+were tried on were written by a script, and so were the disk that fills up, the scans that got slower and the new system version.
+
+What was tried with real scans of this computer and of Ubuntu 26.04 in it:
+
+- Copies of six real databases of the schemas 1, 7, 8, 9, 12 and 13, with 34 scans. Every scan had its values after the upgrade, equal to what the scan says, also
+  after the file was opened a second time. In one of them a part had run into its time limit; that scan has no value for it.
+- Four scans in a row with little else running, and six while other programs kept the processor busy: 3.8 to 4.1 s against 5.1 to 8.8 s for Windows, 5.6 to 6.5 s
+  against 9.1 to 12.3 s for the distro. That is why the limit is twice the time and two seconds; the first one, half as much again and one second, was too low.
+- 38 real scans, 19 of each, taken as if each were a day of its own and one steward on one computer had made them all: steward called no time slower or faster in their order, in 40,000 random orders
+  of all of them, or in 40,000 of the newest 20. The eight scans of the schema 1 database were left out, since they looked at far less.
+- Twelve more of each later that day beside other programs' work, from three builds in turns, of which none was slower in both. With them the 18 busy scans took 1.7 and 1.8 times as long as the four quiet ones, and single
+  ones 14.7 s for Windows and 17.8 s for the distro. Of all choices of five busy scans after the quiet ones (four stand for the five older values steward needs), none passes the limit for Windows. For the
+  distro the time of the whole scan passes it in 1.2 % of them, and that time or the one of a part in 2.3 %: a week of scans on a busy computer can look like a regression.
+
+The page and the command say the same: a program built from the window's own model was compared with `steward performance --json` on three made-up databases, 419 comparisons
+each, and none differed. Looking left the database file as it was.
+
+| What | Result |
+|---|---|
+| `ui-automation.ps1` with 42 made-up days | all 285 checks passed |
+| The same without data | all 71 checks passed |
+| The page's read of the history, release build, median of 5: a few scans; 42 days; 1,825 days of two environments | 1.3 ms; 4.5 ms; 74 ms |
+| Storing a scan of 5,000 components, release build, best of 5, three runs | 8.3 to 8.9 ms (7.6 to 7.9 ms before); budget 25 ms |
+| `steward scan --wsl Ubuntu-26.04`, median of 5 | 13.2 s; budget 18 s |
+| The database after 50 scans of each, worked out from 5 | 8.6 MB; budget 12 MB |
+| `steward updates` for both, median of 21, without online answers | 32 ms; budget 100 ms |
+
+The three times among the last four were measured at the lowest priority and beside other programs' work, so a quiet computer should be faster.
+
+Looked at in screenshots, the final version at 1200 by 800: the Overview with its row and its answer, the list, the parts of a scan and an opened time in
+a light theme, and an opened disk with 1,825 days in a dark one. An earlier version also at 820 by 780, and with a few scans only.
+
+Not done: the page was not seen with large text or in high contrast. The budgets of the window (start, idle, memory) were not measured again. No screen
+reader. The window was not opened on Linux or macOS. No real disk filled up, the system version was the same in every real scan, and no real scan became
+slower for good.
+
+106 new rules were each broken once in a copy of the sources, and a test failed for every one. They were not all broken again after the last change of the limit, only the
+rules of the page and of the limit.
+
+The code was reviewed in a fresh context, most of it before its push. The last corrections of the judging were pushed before they were looked at again; the look came
+after, six smaller points were corrected in the next commit, and one was kept and written into ADR-036. The reviews found, among others, that a damaged page of an old database kept it from being opened, that a large step was
+taken for a pace at which a disk fills up, in two versions of the rule, and that the Overview answered whether performance regressed from free disk space. A small thing stays: when a new scan
+closes an opened value, the list is not scrolled back to its top.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
