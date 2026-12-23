@@ -287,6 +287,7 @@ impl Root {
                 );
             }
         }
+        list.extend(self.performance_attention(cx));
         list.extend(self.repositories_attention(cx));
         list.push(self.check_row(picked, cx));
         section(
@@ -616,6 +617,7 @@ impl Root {
             return out;
         }
         let mut answers = model::overview(picked, self.updates());
+        answers.extend(self.performance_answer());
         if let Some(d) = &self.data {
             let notes =
                 model::action_notes(&d.history, &d.unfinished, self.acting.is_some(), picked);

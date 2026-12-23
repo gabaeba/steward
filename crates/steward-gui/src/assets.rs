@@ -27,6 +27,7 @@ icons! {
     Overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     Inventory: "M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5",
     Health: "M2 12h5l3-8 4 16 3-8h5",
+    Performance: "M3 3v18h18M7 15l4-5 4 3 5-7",
     Updates: "M3 10a9 9 0 0116-4l2 3m0-6v6h-6M21 14a9 9 0 01-16 4l-2-3m0 6v-6h6",
     Changes: "M5 3v13a4 4 0 004 4h10m-4-4 4 4-4 3M19 12V8a4 4 0 00-4-4h-4m3-3-3 3 3 3",
     Actions: "M7 4H4v17h16V4h-3M8 2h8v5H8zM8 13l3 3 5-5",

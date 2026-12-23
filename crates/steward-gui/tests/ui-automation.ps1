@@ -9,7 +9,7 @@ the release `steward` CLI (offline and read-only, host only; WSL distros are lis
 started), starts the release `steward-gui` on the second display without taking focus,
 lists every control that has an Invoke, Toggle, SelectionItem, ExpandCollapse or Value pattern,
 selects each section and environment and checks the view followed, opens a finding, marks it as
-expected, takes that back with Undo, with -Repositories opens every registered repository with all its
+expected, takes that back with Undo, opens values of past scans on Performance, with -Repositories opens every registered repository with all its
 parts, looks at the list of a check of one, and marks a finding there, with -Files opens every registered configuration file with its
 parts and selects, expands every update group and checks its evidence, opens the
 list of what an online check sends from Overview and from Updates and cancels it (nothing is sent:
@@ -277,7 +277,7 @@ try {
 
     Add-Controls
     $sections = [ordered]@{
-        'Overview' = 'Overview'; 'Inventory' = 'Software inventory'; 'Changes' = 'Changes'; 'Health' = 'System health'
+        'Overview' = 'Overview'; 'Inventory' = 'Software inventory'; 'Changes' = 'Changes'; 'Health' = 'System health'; 'Performance' = 'Performance history'
         'Repositories' = 'Repositories'; 'Config files' = 'Configuration files'
         'Updates' = 'Updates'; 'Actions' = 'Maintenance actions'; 'Policies' = 'Maintenance policies'; 'Settings' = 'Settings'
     }
@@ -327,6 +327,39 @@ try {
             break
         }
         if (-not $marked) { Write-Output 'note: no finding to mark in this scan' }
+
+        # Values of past scans: every kind is listed, and one of each and everything that changed opens with its days.
+        $hashBefore = (Get-FileHash -LiteralPath $db).Hash
+        function Open-Performance {
+            if (Find-Named 'Back to performance') { Invoke-Named 'Back to performance' | Out-Null } else { Invoke-Named 'Section Performance' | Out-Null }
+            Start-Sleep -Milliseconds 600
+        }
+        function Test-Value([string]$n) {
+            if (-not (Invoke-Named $n)) { return }
+            Start-Sleep -Milliseconds 400
+            # A row of what changed has the label behind the name.
+            $heading = ($n -replace ' \([^()]*\)$', '') -replace ': [A-Z][A-Za-z ]+$', ''
+            if ((Test-Heading $heading) -and (Find-Named 'Every day with a scan, the newest first')) { Write-Pass "'$n' opens its days" } else { Write-Fail "'$n' did not open its days" }
+            $texts = @($win.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name })
+            if (@($texts | Where-Object { $_ -like 'Bars for *the newest*' }).Count -eq 1) { Write-Pass "the chart of '$n' says what it shows" } else { Write-Fail "the chart of '$n' says nothing" }
+            Add-Controls
+        }
+        foreach ($kind in 'Scan and disks', 'Parts of the scan', 'Installed counts') {
+            Open-Performance
+            if (-not (Invoke-Named "Show $kind") -or -not (Test-Selected "Show $kind")) { Write-Fail "Show $kind is not selected" }
+            Add-Controls
+            $isButton = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+            $rows = @($win.FindAll($Scope::Descendants, $isButton) | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match '^(Whole scan|Free space on|Disk file of|Time of|Items of) ?.*\(\S+\)$' })
+            $changed = @($rows | Where-Object { $_ -match ': [A-Z]' })
+            $plain = @($rows | Where-Object { $_ -notmatch ': [A-Z][a-z]' })
+            $begin = @{ 'Scan and disks' = '^(Whole scan|Free space on|Disk file of)'; 'Parts of the scan' = '^Time of'; 'Installed counts' = '^Items of' }[$kind]
+            if ($plain.Count -gt 0 -and @($plain | Where-Object { $_ -notmatch $begin }).Count -eq 0) { Write-Pass "$kind lists $($plain.Count) values" } else { Write-Fail "$kind lists $($plain.Count) values, or others: $($plain -join ', ')" }
+            if ($kind -eq 'Scan and disks') { Write-Output "Changed, or may have: $($changed.Count)" }
+            foreach ($row in @($plain | Select-Object -First 2) + $(if ($kind -eq 'Scan and disks') { $changed })) { Open-Performance; Invoke-Named "Show $kind" | Out-Null; Test-Value $row }
+        }
+        Open-Performance
+        Invoke-Named 'Show Scan and disks' | Out-Null
+        if ((Get-FileHash -LiteralPath $db).Hash -eq $hashBefore) { Write-Pass 'the database is unchanged after looking at past scans' } else { Write-Fail 'the database changed while looking at past scans' }
     } else {
         if (Find-Named 'Start the first scan') { Write-Pass 'empty state offers a first scan' } else { Write-Fail 'empty state without Start the first scan' }
     }

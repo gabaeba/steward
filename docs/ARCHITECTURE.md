@@ -848,11 +848,17 @@ Threads and data flow:
   ("Start <distro> to scan it?"). Declined distros are left out of the scan;
   `allow_start` is set only when the user answered yes.
 
+- Performance: after each `model::load`, and on entering the page, `model::performance::load` reads the history of every scanned environment on the
+  background executor (`Store::history`, `core::history::history`), for the page and for the Overview. One that cannot be read is named and hides no other. Every label and
+  judgement comes from the core; the model places them and words the rest: the rows by kind, the lines of an opened value (its days with what changed between them), the bars of a
+  chart, and the Overview's one row and its answer, which go by the newest values; only times answer whether performance regressed. Nothing on the page starts anything.
+
 Views: Overview (what asks for something, the environments, the recent changes and, folded, the
 brief's questions with their answers), Inventory (a virtualized `uniform_list`, so
 only the visible rows are built), Changes, Health, Repositories (the registered ones, and one of them opened with its findings,
 the labelled updates of its packages, and its projects and packages in a `uniform_list` too; in a low window the page
-scrolls and that list keeps a fixed height), Updates (the labelled update groups, the open
+scrolls and that list keeps a fixed height), Performance (what changed enough to be named, the values of past scans by kind with small bars, and one of them opened with its chart, its sentences and a `uniform_list` of its days),
+Updates (the labelled update groups, the open
 one with its evidence from `updates::explanation`), Actions (the plan grouped as `steward
 plan` lists it, each row with its policy decision and the authorization that covers it,
 the running or last action, the doubtful actions and the action history as runs with a state
@@ -883,6 +889,9 @@ place) follow the window's width in rems. GPUI has no letter spacing, so `ui::Sp
 headings glyph by glyph. The lookout (`art/lookout.svg`) is drawn as an image in the theme's
 colors, because GPUI darkens faint alpha in one-color drawings.
 
+The chart on Performance is a row of boxes from zero, at most the newest 60 days: filled ones are compared with the newest, outlined ones are not, and × is a day without a value.
+Its accessible name says the same, and the list under it has every day.
+
 Accessibility: each control is focusable, in Tab order, with an AccessKit
 role and a unique accessible name ("Section Inventory", "Environment
 wsl:Ubuntu-26.04", "Theme Dark", "Use theme Nord", "Mark tools.multiple_installations as
@@ -891,6 +900,7 @@ expected (host)", "Repository shop", "Mark project.node as expected (shop)", "Up
 Sections are tabs, short choices are radio buttons, longer ones are combo boxes with a list,
 toggles are switches, what opens in place can be expanded and collapsed, and the text fields
 expose their value. The inventory is one stop of the Tab key with the arrow keys inside it.
+Text without a role does not reach a screen reader; on Performance the sentences have one (`texts`).
 GPUI 0.3.0 has no way to mark a dialog as modal or a control as disabled: an unavailable control
 says why in its description.
 `crates/steward-gui/tests/ui-automation.ps1` drives them on Windows

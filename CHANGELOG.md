@@ -46,6 +46,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   the scans you make anyway. Each day counts once. With at least five days on each side it says when scans likely got slower or faster, also since a new
   system version, and when a disk fills up at its pace. It says how many values it compared and why it left others out, and names no cause.
   The values stay for up to 1,825 days with a scan, longer than the scans, and are part of `steward data export`.
+- A Performance page in the window. It shows what `steward performance` says for each environment, draws the days of a value as bars and lists every one of them.
+  The Overview names a likely regression and a disk that fills up, and answers "Has performance regressed?" again.
 - `history.snapshots_per_file` sets how many snapshots of a file are kept, 50 by default. `steward data export` includes the
   snapshots of the files that are registered.
 

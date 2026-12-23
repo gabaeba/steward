@@ -35,6 +35,8 @@ can:
 - **Decide on updates.** Each one gets a label, such as *Safe to update* or
   *Security update recommended*, with the reasons and their sources.
 - **Install updates from npm, pipx and uv** after you approve the exact command.
+- **See what changed over time.** steward keeps a few numbers of each scan and says when its scans likely take longer
+  or a disk fills up, from how many days, and [what it cannot know](docs/COMMAND_LINE.md#changes-over-time).
 - **Follow your configuration files.** `steward file` keeps snapshots of the ones you
   [register](docs/COMMAND_LINE.md#configuration-files) and shows what changed, without passwords and tokens.
 - **See which packages your projects use**, from the lock files of the

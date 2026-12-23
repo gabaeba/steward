@@ -125,6 +125,8 @@ says how many values were compared, and `steward performance <value>` why the ot
 The times are those of steward's own scans. They do not say how fast the computer is, and steward names no cause: a scan
 can also take longer when something else runs.
 
+The window shows the same on its Performance page, and names a likely regression or a disk that fills up on the Overview.
+
 ## Check online
 
 ```bash

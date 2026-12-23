@@ -28,6 +28,7 @@ use steward_app::settings::{
 use steward_app::update::{self, Kind, Report};
 use steward_app::updates::{self, Judged, Updates};
 use steward_app::{ScanOptions, ScanResult, authorize, policy, repos};
+use steward_core::history::Id;
 use steward_core::repo::Show;
 use steward_core::text::now_ms;
 use steward_core::{ComponentKind, EnvKind, Finding};
@@ -45,6 +46,7 @@ mod dialogs;
 mod editor;
 mod files;
 mod pages;
+mod performance;
 mod prefs;
 mod repositories;
 mod ui;
@@ -114,6 +116,10 @@ enum Msg {
     FileText(i64),
     /// Compares these registered files with their newest snapshots, or takes new ones.
     WorkOnFiles(Vec<String>, files::Work),
+    /// Opens a value of past scans, by the environment's id, or with `None` goes back to all of them.
+    Value(Option<(String, Id)>),
+    /// Which kind of values the Performance page lists.
+    Values(model::performance::Kind),
     /// Opens the disclosure of an action or reinstall, by id.
     Review(String),
     /// Approve and run, by id: the yes to what the panel shows.
@@ -348,6 +354,7 @@ pub struct Root {
     unfolded: HashSet<&'static str>,
     repos: repositories::Repos,
     files: files::Files,
+    performance: performance::Performance,
     editor: editor::Editor,
     /// A settings change made while dragging, saved shortly after the last one.
     unsaved: bool,
@@ -577,6 +584,7 @@ impl Root {
             unfolded: HashSet::new(),
             repos: repositories::Repos::new(packages, cx),
             files: files::Files::new(cx),
+            performance: performance::Performance::new(cx),
             editor: editor::Editor::new(theme_name, hex),
             unsaved: false,
             save_seq: 0,
@@ -642,6 +650,7 @@ impl Root {
         if page != self.page {
             self.close_repository();
             self.close_file();
+            self.open_value(None);
             self.page = page;
             self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
@@ -952,6 +961,7 @@ impl Root {
         self.refresh(cx);
         // After the rest, so the window does not wait for it.
         self.reload_repositories(window, cx);
+        self.reload_performance(window, cx);
         if self.page == Page::Files {
             self.reload_files(window, cx);
         }
@@ -980,6 +990,9 @@ impl Root {
         if !self.files.open_shows(&self.selection) {
             self.close_file();
         }
+        if !self.performance.open_shows(&self.selection) {
+            self.open_value(None);
+        }
         self.save_settings();
         self.refresh(cx);
     }
@@ -992,12 +1005,14 @@ impl Root {
                 match p {
                     Page::Repositories => self.close_repository(),
                     Page::Files => self.close_file(),
+                    Page::Performance => self.open_value(None),
                     _ => {}
                 }
                 if model::reload_on_entry(p, &self.busy()) {
                     match p {
                         Page::Repositories => self.reload_repositories(window, cx),
                         Page::Files => self.enter_files(window, cx),
+                        Page::Performance => self.reload_performance(window, cx),
                         _ => self.reload(window, cx),
                     }
                 }
@@ -1097,6 +1112,12 @@ impl Root {
             Msg::FileSide(newer, side) => self.choose_side(newer, side),
             Msg::FileText(id) => self.choose_snapshot(id),
             Msg::WorkOnFiles(names, work) => self.work_on_files(names, work, window, cx),
+            Msg::Value(value) => {
+                // Also from the Overview.
+                self.show(Page::Performance);
+                self.open_value(value);
+            }
+            Msg::Values(kind) => self.show_values(kind),
             Msg::CheckForUpdates => self.check_for_updates(window, cx),
             Msg::InstallUpdate => self.install_update(window, cx),
             Msg::Review(id) => {
@@ -2125,6 +2146,7 @@ impl Root {
             Page::Inventory => Icon::Inventory,
             Page::Changes => Icon::Changes,
             Page::Health => Icon::Health,
+            Page::Performance => Icon::Performance,
             Page::Repositories => Icon::Git,
             Page::Files => Icon::File,
             Page::Updates => Icon::Updates,
@@ -2245,6 +2267,7 @@ impl Root {
             Page::Updates => self.updates_page(cx),
             Page::Actions => self.actions_page(cx),
             Page::Policies => self.policies_page(cx),
+            Page::Performance => self.performance_page(cx),
             Page::Health | Page::Repositories | Page::Files | Page::Settings | Page::Section(_) => {
                 self.health(cx)
             }

@@ -5,6 +5,7 @@
 //! controls. Unit-tested.
 
 pub mod files;
+pub mod performance;
 pub mod repositories;
 
 use std::collections::{HashMap, VecDeque};
@@ -246,6 +247,7 @@ pub enum Page {
     Inventory,
     Changes,
     Health,
+    Performance,
     Repositories,
     Files,
     Updates,
@@ -267,6 +269,7 @@ impl Page {
                 Page::Inventory,
                 Page::Changes,
                 Page::Health,
+                Page::Performance,
                 Page::Repositories,
                 Page::Files,
             ],
@@ -284,6 +287,7 @@ impl Page {
             Page::Inventory => "Inventory",
             Page::Changes => "Changes",
             Page::Health => "Health",
+            Page::Performance => "Performance",
             Page::Repositories => "Repositories",
             Page::Files => "Config files",
             Page::Updates => "Updates",
@@ -300,6 +304,7 @@ impl Page {
             Page::Inventory => "Software inventory",
             Page::Changes => "Changes",
             Page::Health => "System health",
+            Page::Performance => "Performance history",
             Page::Repositories => "Repositories",
             Page::Files => "Configuration files",
             Page::Updates => "Updates",
@@ -315,7 +320,7 @@ impl Page {
     pub fn reloads(self) -> bool {
         matches!(
             self,
-            Page::Actions | Page::Policies | Page::Repositories | Page::Files
+            Page::Actions | Page::Policies | Page::Performance | Page::Repositories | Page::Files
         )
     }
 }
@@ -4251,6 +4256,7 @@ mod tests {
         assert_eq!(
             reloading,
             [
+                Page::Performance,
                 Page::Repositories,
                 Page::Files,
                 Page::Actions,
