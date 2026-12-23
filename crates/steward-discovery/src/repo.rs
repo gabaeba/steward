@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use steward_core::repo::{LeftOut, Manager, Origin, Package, Project, Reading, Use};
+use steward_core::repo::{Demand, LeftOut, Manager, Origin, Package, Project, Reading, Use};
 use steward_core::text::clean;
 use steward_core::version::{Scheme, compare};
 
@@ -14,22 +14,29 @@ use crate::exec::{CommandOutput, Exec, OUTPUT_LIMIT, sh};
 use crate::windows::strip_verbatim;
 
 mod cargo;
+mod demands;
 mod npm;
 mod pnpm;
 mod yaml;
 
 /// The only files steward opens in a repository, with the most it reads of each. The scripts
 /// below name them too.
-const FILES: [(&str, u64); 5] = [
+const FILES: [(&str, u64); 10] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
     ("package-lock.json", LOCK),
     ("pnpm-lock.yaml", LOCK),
+    (demands::FILES[0], VERSION_FILE),
+    (demands::FILES[1], VERSION_FILE),
+    (demands::FILES[2], VERSION_FILE),
+    (demands::FILES[3], VERSION_FILE),
+    (demands::FILES[4], VERSION_FILE),
 ];
 const MIB: u64 = 1024 * 1024;
 const MANIFEST: u64 = MIB;
 const LOCK: u64 = 8 * MIB;
+const VERSION_FILE: u64 = 64 * 1024;
 /// Folders that hold copies, build output and test data. Hidden folders are skipped too.
 const SKIPPED: [&str; 7] = [
     "node_modules",
@@ -44,6 +51,10 @@ const MAX_LEVELS: usize = 8;
 const MAX_FOLDERS: usize = 20_000;
 const MAX_FILES: usize = 400;
 const MAX_TOTAL: u64 = 24 * MIB;
+/// The files that name versions of tools have limits of their own, so that they never take the place of
+/// a file with packages.
+const MAX_VERSION_FILES: usize = 400;
+const MAX_VERSION_TOTAL: u64 = MIB;
 /// The paths of one call of [`READ_SCRIPT`], in characters: Windows allows 32,767 for the whole
 /// command line.
 const MAX_PATHS: usize = 16_000;
@@ -79,8 +90,17 @@ fn limit(name: &str) -> Option<u64> {
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
+/// Whether a file with this name says nothing but versions of tools. What is wrong with one is told in its
+/// [`Demand`] and never as left out: a file that was left out can have named an npm scope.
+fn is_version_file(name: &str) -> bool {
+    demands::FILES.contains(&name)
+}
+
 fn larger_than(bytes: u64) -> String {
-    format!("larger than {} MiB", bytes / MIB)
+    match bytes / MIB {
+        0 => format!("larger than {} KiB", bytes / 1024),
+        n => format!("larger than {n} MiB"),
+    }
 }
 
 fn skipped(folder: &str) -> bool {
@@ -280,26 +300,30 @@ pub fn read_host(path: &str, withheld: &[String]) -> Result<Reading, String> {
         .iter()
         .map(|(f, _)| (f.clone(), read_file(&root, f)))
         .collect();
-    Ok(reading(withheld, listing.notes, selected.left_out, read))
+    Ok(reading(withheld, listing.notes, selected, read))
 }
 
 /// Puts a reading together from what was left out on the way and what each selected file gave.
 fn reading(
     withheld: &[String],
     notes: Vec<LeftOut>,
-    not_selected: Vec<LeftOut>,
+    selected: Selection,
     read: Vec<(String, Result<Vec<u8>, String>)>,
 ) -> Reading {
     let mut left_out: Vec<LeftOut> = withheld
         .iter()
         .map(|f| LeftOut::new(f, PROFESSIONAL))
         .chain(notes)
-        .chain(not_selected)
+        .chain(selected.left_out)
         .collect();
+    let mut unread = selected.unread;
     let mut files = Vec::new();
     for (path, content) in read {
         match content {
             Ok(bytes) => files.push((path, bytes)),
+            Err(why) if is_version_file(file_name(&path)) => {
+                unread.push(demands::unread(&path, &why));
+            }
             Err(why) => left_out.push(LeftOut::new(path, why)),
         }
     }
@@ -308,7 +332,12 @@ fn reading(
         left_out: more,
         own_scopes,
         mut scopes_unknown,
+        mut demands,
     } = parse(&files);
+    if let Some(all) = &mut demands {
+        all.extend(unread);
+        demands::settle(all);
+    }
     scopes_unknown |= !withheld.is_empty() || left_out.iter().any(hides_scopes);
     left_out.extend(more);
     // A lock file can cover such a folder too, with its own package and all it needs. Only what the
@@ -347,6 +376,7 @@ fn reading(
         left_out,
         own_scopes,
         scopes_unknown,
+        demands,
     }
 }
 
@@ -418,7 +448,8 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
                     kind: Kind::Git,
                     size: 0,
                 });
-            } else if limit(&name).is_some() {
+            // A folder can be called `rust-toolchain`, and is one like any other.
+            } else if limit(&name).is_some() && !(kind.is_dir() && is_version_file(&name)) {
                 let meta = e.metadata().ok().filter(on_this_disk);
                 out.entries.push(Entry {
                     path,
@@ -482,6 +513,8 @@ pub struct Selection {
     /// The files to open with their listed sizes, by path.
     pub files: Vec<(String, u64)>,
     pub left_out: Vec<LeftOut>,
+    /// The files with versions of tools that are not opened, and why.
+    pub unread: Vec<Demand>,
 }
 
 /// Decides which listed files are opened; nothing else in steward does. The listing is not
@@ -490,10 +523,12 @@ pub struct Selection {
 pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     let mut out = Selection::default();
     let withheld = Withheld::new(withheld);
-    let mut good = Vec::new();
+    let (mut good, mut odd) = (Vec::new(), Vec::new());
     for e in entries {
         if relative(&e.path) {
             good.push(e);
+        } else if e.kind != Kind::Git && is_version_file(file_name(&e.path)) {
+            odd.push(&e.path);
         } else if e.kind != Kind::Git && limit(file_name(&e.path)).is_some() {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
@@ -516,8 +551,10 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             ));
         }
     }
+    let odd = odd.into_iter().filter(|p| !hidden(p));
+    out.unread = odd.map(|p| demands::unread(&shown(p), ODD_PATH)).collect();
     let levels = |path: &str| path.matches('/').count();
-    let mut files = Vec::new();
+    let (mut files, mut versions) = (Vec::new(), Vec::new());
     for e in good {
         let Some(limit) = limit(file_name(&e.path)) else {
             continue;
@@ -525,6 +562,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         if e.kind == Kind::Git || hidden(&e.path) {
             continue;
         }
+        let is_version = is_version_file(file_name(&e.path));
         let why = if levels(&e.path) > MAX_LEVELS {
             "more than 8 folders down".to_string()
         } else if e.kind == Kind::Link {
@@ -534,14 +572,25 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         } else if e.size > limit {
             larger_than(limit)
         } else {
-            files.push((e.path.clone(), e.size));
+            let list = if is_version {
+                &mut versions
+            } else {
+                &mut files
+            };
+            list.push((e.path.clone(), e.size));
             continue;
         };
-        out.left_out.push(LeftOut::new(&e.path, why));
+        if is_version {
+            out.unread.push(demands::unread(&e.path, &why));
+        } else {
+            out.left_out.push(LeftOut::new(&e.path, why));
+        }
     }
     // The limits keep what is nearest the top, where a workspace has its lock file.
-    files.sort_by_cached_key(|(path, _)| (levels(path), path.clone()));
-    files.dedup_by(|a, b| a.0 == b.0);
+    for list in [&mut files, &mut versions] {
+        list.sort_by_cached_key(|(path, _)| (levels(path), path.clone()));
+        list.dedup_by(|a, b| a.0 == b.0);
+    }
     if files.len() > MAX_FILES {
         let more = files.len() - MAX_FILES;
         out.left_out.push(LeftOut::new(
@@ -555,6 +604,27 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         if total + size > MAX_TOTAL {
             let why = format!("all files together are {}", larger_than(MAX_TOTAL));
             out.left_out.push(LeftOut::new(path, why));
+        } else {
+            total += size;
+            out.files.push((path, size));
+        }
+    }
+    // All or none: the nearest file counts, so one that is missing makes another one look like it.
+    let count = versions.len() + out.unread.len();
+    if count > MAX_VERSION_FILES {
+        let why = format!(
+            "{count} files name versions of tools; steward reads at most {MAX_VERSION_FILES}"
+        );
+        (versions, out.unread) = (Vec::new(), vec![demands::unread(".", &why)]);
+    }
+    let mut total = 0;
+    for (path, size) in versions {
+        if total + size > MAX_VERSION_TOTAL {
+            let why = format!(
+                "all of its kind together are {}",
+                larger_than(MAX_VERSION_TOTAL)
+            );
+            out.unread.push(demands::unread(&path, &why));
         } else {
             total += size;
             out.files.push((path, size));
@@ -620,7 +690,9 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata \) -prune \) -o \
   \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
-     -o -name package-lock.json -o -name pnpm-lock.yaml \) -printf '%y %s %P\0' \)
+     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name rust-toolchain.toml \
+     -o -name rust-toolchain -o -name .nvmrc -o -name .node-version -o -name .tool-versions \) \
+     -printf '%y %s %P\0' \)
 "#
 );
 
@@ -748,11 +820,11 @@ pub async fn read_wsl<E: Exec>(
         let contents = parse_frames(&out.stdout, &files)?;
         read.extend(files.iter().map(|f| f.to_string()).zip(contents));
     }
-    Ok(reading(withheld, listing.notes, selected.left_out, read))
+    Ok(reading(withheld, listing.notes, selected, read))
 }
 
 /// The files of each call of [`READ_SCRIPT`]. [`select`] already keeps all of them together under
-/// 24 MiB, below what one command may print.
+/// 25 MiB, below what one command may print.
 fn chunks(files: &[(String, u64)]) -> Vec<Vec<&str>> {
     let mut out: Vec<Vec<&str>> = Vec::new();
     let mut chars = MAX_PATHS;
@@ -794,7 +866,7 @@ fn parse_listing(bytes: &[u8]) -> Result<Listing, String> {
         let size = size.parse().map_err(|_| bad)?;
         let kind = match kind {
             _ if is_git(file_name(path)) => Kind::Git,
-            "d" if limit(file_name(path)).is_none() => {
+            "d" if limit(file_name(path)).is_none() || is_version_file(file_name(path)) => {
                 deep |= path.matches('/').count() >= MAX_LEVELS;
                 continue;
             }
@@ -876,6 +948,8 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
     npm::locks(files, &mut covered, &mut out);
     pnpm::locks(files, &mut covered, &mut out);
     npm::manifests(files, &covered, &mut out);
+    out.demands.extend(demands::version_files(files));
+    demands::settle(&mut out.demands);
     out.complete();
     out.projects
         .sort_by(|a, b| (&a.dir, a.manager.as_str()).cmp(&(&b.dir, b.manager.as_str())));
@@ -887,6 +961,7 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
         left_out: out.left_out,
         own_scopes,
         scopes_unknown: out.scopes_unknown,
+        demands: Some(out.demands),
     }
 }
 
@@ -901,6 +976,7 @@ struct Parsed {
     scopes_unknown: bool,
     /// The folders whose `package.json` was read.
     manifests: HashSet<String>,
+    demands: Vec<Demand>,
 }
 
 /// How many declared dependencies the repository's files have so far. A file that is left out for
@@ -1016,15 +1092,18 @@ fn each<'a, T>(
 ) -> Vec<(&'a str, T)> {
     let mut parsed = Vec::new();
     for (path, bytes) in files.iter().filter(|(p, _)| file_name(p) == name) {
-        let text = std::str::from_utf8(bytes)
-            .map_err(|_| "not UTF-8 text".to_string())
-            .map(|t| t.strip_prefix('\u{feff}').unwrap_or(t));
-        match text.and_then(&parse) {
+        match text(bytes).and_then(&parse) {
             Ok(t) => parsed.push((path.as_str(), t)),
             Err(why) => out.left_out.push(LeftOut::new(path, why)),
         }
     }
     parsed
+}
+
+/// A file's content without a byte order mark.
+fn text(bytes: &[u8]) -> Result<&str, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "not UTF-8 text".to_string())?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text))
 }
 
 fn too_many_packages(n: usize) -> Result<(), String> {

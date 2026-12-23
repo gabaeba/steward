@@ -221,9 +221,11 @@ What is read:
   are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
   real path; a registered path that leads through a link is refused at every reading.
 - In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` and
-  `pnpm-lock.yaml` are opened. Hidden folders, `node_modules`, `target`, `vendor`, `dist` and folders of
-  test data are skipped, other repositories inside it are skipped and named, links are never followed,
-  and a file or folder that would first be downloaded from a cloud folder is left alone.
+  `pnpm-lock.yaml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
+  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`,
+  `target`, `vendor`, `dist` and folders of test data are skipped, other repositories inside it are skipped
+  and named, links are never followed, and a file or folder that would first be downloaded from a cloud
+  folder is left alone.
 - In a WSL distro steward runs only `/bin/sh` with its own fixed scripts, which use `find`, `readlink`,
   `stat` and `head`, and only while `wsl.exe --list` says the distro is running. Paths travel as
   positional arguments. Docker Desktop's distros are refused.
@@ -236,6 +238,12 @@ the project folders, the package names, versions and requirements, a word for wh
 came from, the npm scopes of the repository's own packages and whether there can be more, whether a lock file
 covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
 leads out of the repository. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
+
+Of what the repository asks for (`rust-version`, `engines`, `packageManager` and the files with versions of
+tools) steward keeps the file, the tool and a version, a range or a name from a fixed list such as `stable` or
+`lts/*`, for tools a scan looks for. Those files can hold anything: a folder (`path:`), the hash of a download,
+any text in `.nvmrc`. What is not a version is not kept and not shown, only that it is none. These files say
+nothing about packages, so nothing about them changes what a check may send, and none of it is sent.
 
 An export leaves out a reading that `repositories.json` does not allow any more, and stops when that file
 is invalid.

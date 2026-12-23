@@ -1,0 +1,11 @@
+# Tools of this project
+nodejs 22.12.0 # the same as in .nvmrc
+golang     1.27.0
+python 3.13.15 3.12.11
+ruby 3.4.7
+pnpm path:/home/build/marker-hunter2/pnpm
+yarn ref:39cb398vb39
+deno latest
+java temurin-21.0.5+11.0.LTS
+rust nightly-2026-12-01
+uv 0.11.2 system

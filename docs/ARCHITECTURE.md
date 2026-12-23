@@ -522,10 +522,14 @@ A reading (`repos::scan`, `steward repo scan`):
    as the output `exec` takes is refused, since its end may be missing.
 4. The choice. `select` is pure and alone decides what is opened. It checks every path again
    before it does anything else with it (at most 512 bytes and 32 parts, relative, no empty, `.` or `..`
-   part, no control character, backslash or colon), takes only the five names, leaves out skipped and
+   part, no control character, backslash or colon), takes only the ten names, leaves out skipped and
    withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
    8 folder levels, 400 files, 8 MiB per lock file, 1 MiB per
-   manifest, 24 MiB together. Files nearest the top are kept first.
+   manifest, 24 MiB together. Files nearest the top are kept first. The five names that only give versions of
+   tools have limits of their own (400 files, 64 KiB each, 1 MiB together), so they never take a manifest's
+   place. What is wrong with one goes into its `Demand` and never into `left_out`, which is part of the printed
+   list of an online check and decides `scopes_unknown`. With more than 400 of them none is read, because the
+   nearest one counts. A folder named `rust-toolchain` is searched like any other.
 5. The reading. On the host `read_file` requires that the file's real path is its listed one, then
    reads at most the limit and one byte. In a distro `READ_SCRIPT` gets the paths as positional
    arguments, at most 16,000 characters of them per call, checks each the same way and prints
@@ -538,6 +542,12 @@ A reading (`repos::scan`, `steward repo scan`):
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
    100,000 declared dependencies in all files of a repository that are kept; a file over one of these is left out. At
    most 200 lines say what was left out.
+7. What it asks for (`repo::demands`). One `Demand` per file and tool: the kind (`toolchain`, `minimum`,
+   `engines`, `package_manager`, `version_file`), the tool by its name in a scan, and a version or why there is
+   none. An inherited `rust-version` stands under the workspace's manifest. Where a folder has `rust-toolchain`
+   and `rust-toolchain.toml` the old one counts, as for rustup. Several versions on one line of
+   `.tool-versions` are alternatives (`a || b`). A version is numbers, `x` and the usual names of pre-releases:
+   any other text behind a hyphen can be a hash or a platform. More than 2,000 demands count as too many files do. `Reading::demands` is `None` in readings of an earlier steward.
 
 What may be sent (`steward_app::dependencies`):
 

@@ -975,6 +975,7 @@ fn only_the_last_reading_of_a_repository_is_kept() {
         left_out: vec![LeftOut::new("a/package.json", "a link")],
         own_scopes: vec!["@me".into()],
         scopes_unknown: true,
+        demands: None,
     };
     store
         .save_reading(&stored("host", 1, Reading::default()))

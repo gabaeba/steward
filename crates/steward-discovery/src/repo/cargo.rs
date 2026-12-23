@@ -7,7 +7,7 @@ use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind};
 use toml::{Table, Value};
 
 use super::{
-    Found, Parsed, Uses, dir_of, each, requirement, too_many_declared, too_many_packages,
+    Found, Parsed, Uses, demands, dir_of, each, requirement, too_many_declared, too_many_packages,
     unknown_version,
 };
 
@@ -46,7 +46,7 @@ struct Declared {
     kind: UseKind,
 }
 
-fn from_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+pub fn from_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     toml::from_str(text).map_err(|e| {
         let line = e
             .span()
@@ -102,18 +102,16 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
     }
     for (path, manifest) in &manifests {
         let dir = dir_of(path);
+        let workspace = demands::workspace_of(path, &manifests);
+        out.demands
+            .extend(demands::cargo_toml(path, manifest, workspace));
         // A workspace's own manifest without a package declares nothing by itself.
         if covered.contains(dir) || !manifest.contains_key("package") {
             continue;
         }
-        let workspace = manifests
-            .iter()
-            .filter(|(m, t)| inside(dir_of(m), dir) && t.contains_key("workspace"))
-            .max_by_key(|(m, _)| m.len())
-            .map(|(_, t)| t);
         out.attempt(path, |uses| {
             let mut found = Vec::new();
-            for (name, declared) in declared(manifest, workspace) {
+            for (name, declared) in declared(manifest, workspace.map(|(_, w)| w)) {
                 uses.count(declared.len())?;
                 found.extend(declared.into_iter().map(|d| Package {
                     name: name.clone(),
@@ -235,7 +233,7 @@ fn project(
 }
 
 /// Whether the folder `dir` is `top` or below it.
-fn inside(top: &str, dir: &str) -> bool {
+pub fn inside(top: &str, dir: &str) -> bool {
     top == "."
         || dir
             .strip_prefix(top)

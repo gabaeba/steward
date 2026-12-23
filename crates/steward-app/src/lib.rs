@@ -647,7 +647,7 @@ mod tests {
                 "environment": "host",
                 "path": "/code/x",
                 "read_at": "1970-01-01T00:00:00Z",
-                "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false },
+                "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false, "demands": null },
             }])
         );
         let actions = doc["actions"].as_array().unwrap();

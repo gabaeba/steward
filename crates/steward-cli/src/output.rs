@@ -24,7 +24,7 @@ use steward_app::updates::{
 use steward_app::{EnvironmentRow, ScanOutcome, ScanResult, maintain};
 use steward_core::diff::{Changes, Direction};
 use steward_core::evidence::{Advisory, Evidence, Facts};
-use steward_core::repo::{Origin, Package, Project, scope};
+use steward_core::repo::{Demand, Origin, Package, Project, alike, places, scope};
 use steward_core::text::{ago, format_day as day, format_utc};
 use steward_core::{
     CandidateVersion, CapabilityStatus, Component, ComponentKind, Environment, Finding, OsInfo,
@@ -2106,6 +2106,18 @@ fn direct(p: &Project) -> usize {
     p.packages.iter().filter(|p| !p.used_by.is_empty()).count()
 }
 
+/// `rust 1.100.1`, or why it is not known.
+fn demand_text(d: &Demand) -> String {
+    let tool = if d.tool.is_empty() { "tools" } else { &d.tool };
+    match (d.asks(), &d.why) {
+        (Some(asks), _) => format!("{tool} {asks}"),
+        (None, why) => format!(
+            "{tool}, not known: {}",
+            why.as_deref().unwrap_or("not read")
+        ),
+    }
+}
+
 /// A reading in words, with the packages `listed` picks.
 fn reading_text(r: &Repository, s: &StoredReading, listed: impl Fn(&Package) -> bool) -> String {
     let mut out = format!(
@@ -2162,6 +2174,20 @@ fn reading_text(r: &Repository, s: &StoredReading, listed: impl Fn(&Package) -> 
                 about.join("; ")
             ));
         }
+    }
+    match &s.reading.demands {
+        Some(demands) if demands.is_empty() => {}
+        Some(demands) => {
+            out.push_str("  asks for:\n");
+            for alike in alike(demands) {
+                let (what, places) = (demand_text(alike[0]), places(&alike));
+                out.push_str(&format!("    {what} ({places})\n"));
+            }
+        }
+        None => out.push_str(&format!(
+            "  which versions of tools it asks for is not known yet: `steward repo scan {}` reads it\n",
+            r.name
+        )),
     }
     if !s.reading.left_out.is_empty() {
         out.push_str("  left out:\n");

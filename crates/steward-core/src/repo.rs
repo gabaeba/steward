@@ -1,5 +1,6 @@
 //! What reading a registered repository finds (ADR-031): its projects, their packages and where
-//! each came from. Holds no address, token, integrity hash or path from a lock file.
+//! each came from, and the versions of tools it asks for (ADR-033). Holds no address, token, integrity
+//! hash or path from a file.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +14,64 @@ pub struct Reading {
     pub own_scopes: Vec<String>,
     /// Those may not be all: a file that could name one was not read.
     pub scopes_unknown: bool,
+    /// What its files ask for. `None`: read by a steward that did not look, so it is not known.
+    pub demands: Option<Vec<Demand>>,
+}
+
+/// The version of one tool that one file asks for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Demand {
+    /// Relative to the repository. `.`: files steward left out together.
+    pub file: String,
+    pub kind: DemandKind,
+    /// `rust`, or the tool's name in a scan. Empty when the file was not read and can name any.
+    pub tool: String,
+    /// A version, a range or a name whose version changes (`stable`, `lts/*`), and nothing else.
+    pub version: Option<String>,
+    /// Why there is no version. Never quotes the file.
+    pub why: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DemandKind {
+    /// `rust-toolchain.toml` and the old `rust-toolchain`: a toolchain by rustup's name.
+    Toolchain,
+    /// `rust-version` in `Cargo.toml`: this version or a newer one.
+    Minimum,
+    /// `engines` in `package.json`: an npm range.
+    Engines,
+    /// `packageManager` in `package.json`.
+    PackageManager,
+    /// `.nvmrc`, `.node-version` and `.tool-versions`: a version, or the start of one.
+    VersionFile,
+}
+
+impl Demand {
+    /// The folder of its file, `.` at the top.
+    pub fn dir(&self) -> &str {
+        self.file.rsplit_once('/').map_or(".", |(dir, _)| dir)
+    }
+
+    /// Where it stands: `.nvmrc`, `engines in a/package.json`.
+    pub fn place(&self) -> String {
+        let field = match self.kind {
+            DemandKind::Toolchain | DemandKind::VersionFile => return self.file.clone(),
+            DemandKind::Minimum => "rust-version",
+            DemandKind::Engines => "engines",
+            DemandKind::PackageManager => "packageManager",
+        };
+        format!("{field} in {}", self.file)
+    }
+
+    /// What it asks for, `at least 1.100`.
+    pub fn asks(&self) -> Option<String> {
+        let version = self.version.as_ref()?;
+        Some(match self.kind {
+            DemandKind::Minimum => format!("at least {version}"),
+            _ => version.clone(),
+        })
+    }
 }
 
 /// A file or folder steward did not read, or read only in part, and why.
@@ -144,5 +203,63 @@ impl Origin {
             Self::Url => "a download address",
             Self::Path => "a local folder",
         }
+    }
+}
+
+/// The demands that ask for the same, together, in the order of the first of each.
+pub fn alike<'a>(demands: impl IntoIterator<Item = &'a Demand>) -> Vec<Vec<&'a Demand>> {
+    let what = |d: &'a Demand| (d.kind, &d.tool, &d.version, &d.why);
+    let mut out: Vec<Vec<&Demand>> = Vec::new();
+    for d in demands {
+        match out.iter_mut().find(|g| what(g[0]) == what(d)) {
+            Some(g) => g.push(d),
+            None => out.push(vec![d]),
+        }
+    }
+    out
+}
+
+/// Where demands of one kind stand: `engines in a/package.json, b/package.json and 3 more`.
+pub fn places(alike: &[&Demand]) -> String {
+    const NAMED: usize = 3;
+    let mut out = alike.first().map(|d| d.place()).unwrap_or_default();
+    for d in alike.iter().take(NAMED).skip(1) {
+        out.push_str(&format!(", {}", d.file));
+    }
+    if alike.len() > NAMED {
+        out.push_str(&format!(" and {} more", alike.len() - NAMED));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demands_that_ask_for_the_same_are_told_once() {
+        let engines = |file: &str, version: &str| Demand {
+            file: file.into(),
+            kind: DemandKind::Engines,
+            tool: "node".into(),
+            version: Some(version.into()),
+            why: None,
+        };
+        let files = [
+            "package.json",
+            "a/package.json",
+            "b/package.json",
+            "c/package.json",
+        ];
+        let mut all: Vec<Demand> = files.iter().map(|f| engines(f, ">=20")).collect();
+        all.insert(1, engines("d/package.json", ">=22"));
+        let told: Vec<String> = alike(&all).iter().map(|g| places(g)).collect();
+        assert_eq!(
+            told,
+            [
+                "engines in package.json, a/package.json, b/package.json and 1 more",
+                "engines in d/package.json"
+            ]
+        );
     }
 }

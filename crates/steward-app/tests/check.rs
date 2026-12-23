@@ -2333,6 +2333,7 @@ impl Registered {
             left_out: vec![LeftOut::new("a/package.json", "a link")],
             own_scopes: own.map(String::from).into_iter().collect(),
             scopes_unknown: name == "damaged",
+            demands: None,
         };
         store
             .save_reading(&StoredReading {

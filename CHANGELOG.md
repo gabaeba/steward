@@ -14,6 +14,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   manifests of Cargo, npm and pnpm, with versions, requirements and where each package came from.
   It is offline, runs nothing from a repository and writes nothing into it. You say for each one
   whether it is personal or professional, and a professional one is not read unless you allow it.
+- `steward repo show` also lists the versions of tools a repository asks for: `rust-toolchain.toml`, `rust-version`,
+  `engines`, `packageManager`, `.nvmrc`, `.node-version` and `.tool-versions`. Read a repository again to see them.
 - `steward data export` includes the last reading of each registered repository that may still be read.
 - `steward check --repo <name>` asks about the packages of a registered personal repository, after printing
   every name it would send and what stays and why. Packages its projects ask for themselves go to their

@@ -6,8 +6,8 @@ use serde_json::{Map, Value};
 use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind, scope};
 
 use super::{
-    Found, Parsed, Uses, dir_of, each, file_name, join, relative, requirement, too_many_declared,
-    too_many_packages, unknown_version,
+    Found, Parsed, Uses, demands, dir_of, each, file_name, join, relative, requirement,
+    too_many_declared, too_many_packages, unknown_version,
 };
 
 type Object = Map<String, Value>;
@@ -287,6 +287,7 @@ pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &m
     for (path, manifest) in each(files, "package.json", out, manifest) {
         let dir = dir_of(path);
         out.manifests.insert(dir.to_string());
+        out.demands.extend(demands::package_json(path, &manifest));
         let name = manifest.get("name").and_then(Value::as_str);
         out.scopes
             .extend(name.and_then(scope).map(str::to_lowercase));

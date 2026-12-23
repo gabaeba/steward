@@ -882,6 +882,8 @@ fn repositories_are_registered_read_shown_and_removed() {
         std::fs::write(repo.join(".git").join("config"), "marker-hunter2").unwrap();
         std::fs::write(repo.join(".env"), "TOKEN=marker-hunter2").unwrap();
         std::fs::write(repo.join("package.json"), "{ not json").unwrap();
+        std::fs::write(repo.join(".nvmrc"), "marker-hunter2").unwrap();
+        std::fs::write(repo.join("rust-toolchain"), "1.100.1\n").unwrap();
         std::fs::write(
             repo.join("Cargo.toml"),
             "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n[dependencies]\nserde = \"1\"\n",
@@ -996,6 +998,10 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
             && text.contains("    2 packages, 1 direct; members: .\n")
             && text.contains("      serde 1.0.230  normal 1\n")
             && text.contains("    package.json: not valid JSON (line 1)\n")
+            && text.contains(
+                "  asks for:\n    node, not known: not a version, a range or a name steward knows \
+                 (.nvmrc)\n    rust 1.100.1 (rust-toolchain)\n"
+            )
             && !text.contains("serde_core"),
         "{text}"
     );
@@ -1029,6 +1035,7 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
             && list.contains("    serde 1.0.230\n")
             && list.contains("Not sent from mine:\n  1 from another registry\n    serde_core\n")
             && list.contains("  1 not read: not valid JSON (line 1)\n    package.json\n")
+            && !list.contains(".nvmrc")
             && list.contains("Repository work")
             && list.contains("professional repositories are never part of an online check")
             && !list.contains("demo"),

@@ -63,6 +63,10 @@ generated in the documented format, because no such system was available.
 | `repo/npm-private.json` | synthesized: the same format with a private registry, a token in two addresses, no `resolved`, `inBundle`, an alias, addresses that name another package and a similar host, a folder outside, a bad name and a bad version |
 | `repo/pnpm-v9.yaml` | recorded: `pnpm-lock.yaml` of pnpm 12.30.1 (`pnpm install --lockfile-only`) for the same projects, with a catalog and peers |
 | `repo/pnpm-two-documents.yaml` | synthesized: the same format with pnpm's own document first, a private tarball with a token, a tarball on the public registry, a registry-qualified version, a runtime and an address as a version |
+| `repo/package-engines.json` | recorded: `npm init -y`, then `npm pkg set` for `engines.node`, `engines.npm` and `packageManager`, npm 11.17.0, in a throwaway folder |
+| `repo/nvmrc-windows.txt` | recorded: `node -v > .nvmrc`, Node 24.19.0, Windows 11 (CRLF line end) |
+| `repo/rust-toolchain.toml.txt` | recorded: this repository's own `rust-toolchain.toml` |
+| `repo/tool-versions.txt` | synthesized: a `.tool-versions` with every form in asdf's and mise's documentation: comments, alternatives, `path:`, `ref:`, `system`, `latest`, a vendor's build, a tool steward does not look for |
 | `repo/cargo-v4.lock.txt` | synthesized: `Cargo.lock` version 4 of a workspace: crates.io by both its sources, a private registry and a git source with a token, a source that only starts like crates.io, a path outside, one crate in two versions |
 | `repo/cargo-v3.lock.txt` | synthesized: version 3 with one crate at the same version from git and from crates.io |
 | `repo/cargo-v1.lock.txt` | synthesized: version 1 with `[root]`, `[[patch.unused]]` and `[metadata]` |

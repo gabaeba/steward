@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use steward_core::repo::{Manager, Project, Reading};
+use steward_core::repo::{Demand, Manager, Project, Reading};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::repo::{
     CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, host_folder,
@@ -52,6 +52,23 @@ fn left_out(r: &Reading) -> Vec<String> {
         .iter()
         .map(|l| format!("{}: {}", l.file, l.why))
         .collect()
+}
+
+/// `file: tool asks` of each demand, or why it is not known in brackets.
+fn asks(demands: &[Demand]) -> Vec<String> {
+    demands
+        .iter()
+        .map(|d| {
+            let asks = d
+                .asks()
+                .unwrap_or_else(|| format!("({})", d.why.as_deref().unwrap()));
+            format!("{}: {} {asks}", d.place(), d.tool)
+        })
+        .collect()
+}
+
+fn asked(files: &[(&str, &str)]) -> Vec<String> {
+    asks(&parsed(files).demands.unwrap())
 }
 
 /// Nothing of the reading may hold an address, a token, a host or a hash.
@@ -745,6 +762,11 @@ fn damaged_files_never_panic() {
         ("package-lock.json", "npm-private.json"),
         ("pnpm-lock.yaml", "pnpm-v9.yaml"),
         ("pnpm-lock.yaml", "pnpm-two-documents.yaml"),
+        ("package.json", "package-engines.json"),
+        (".nvmrc", "nvmrc-windows.txt"),
+        ("rust-toolchain.toml", "rust-toolchain.toml.txt"),
+        ("rust-toolchain", "rust-toolchain.toml.txt"),
+        (".tool-versions", "tool-versions.txt"),
     ] {
         let whole = fixture(name).into_bytes();
         let step = whole.len() / 120 + 1;
@@ -942,6 +964,320 @@ async fn what_was_left_out_is_told_in_few_and_short_lines() {
     );
 }
 
+const NOT_A_VERSION: &str = "(not a version, a range or a name steward knows)";
+
+#[test]
+fn the_versions_of_tools_a_repository_asks_for() {
+    let r = parsed(&[
+        ("rust-toolchain.toml", &fixture("rust-toolchain.toml.txt")),
+        (".nvmrc", &fixture("nvmrc-windows.txt")),
+        ("package.json", &fixture("package-engines.json")),
+        ("a/.tool-versions", &fixture("tool-versions.txt")),
+        ("a/.node-version", "v22.12.0\n"),
+        // A virtual workspace, a member that inherits and one with its own.
+        (
+            "Cargo.toml",
+            "[workspace]\n[workspace.package]\nrust-version = \"1.100\"\n",
+        ),
+        (
+            "x/Cargo.toml",
+            "[package]\nname = \"x\"\nrust-version.workspace = true\n",
+        ),
+        (
+            "y/Cargo.toml",
+            "[package]\nname = \"y\"\nrust-version = { workspace = true }\n",
+        ),
+        (
+            "z/Cargo.toml",
+            "[package]\nname = \"z\"\nrust-version = \"1.90.1\"\n",
+        ),
+        ("w/Cargo.toml", "[package]\nname = \"w\"\n"),
+    ]);
+    assert_eq!(
+        asks(r.demands.as_ref().unwrap()),
+        [
+            ".nvmrc: node 24.19.0",
+            "rust-version in Cargo.toml: rust at least 1.100",
+            "a/.node-version: node 22.12.0",
+            "a/.tool-versions: deno latest",
+            "a/.tool-versions: go 1.27.0",
+            &format!("a/.tool-versions: java {NOT_A_VERSION}"),
+            "a/.tool-versions: node 22.12.0",
+            &format!("a/.tool-versions: pnpm {NOT_A_VERSION}"),
+            "a/.tool-versions: python 3.13.15 || 3.12.11",
+            "a/.tool-versions: rust nightly-2026-12-01",
+            &format!("a/.tool-versions: uv {NOT_A_VERSION}"),
+            &format!("a/.tool-versions: yarn {NOT_A_VERSION}"),
+            "engines in package.json: node >=22.12 <25",
+            "engines in package.json: npm >=11",
+            "packageManager in package.json: npm 11.17.0",
+            "rust-toolchain.toml: rust 1.100.1",
+            "rust-version in z/Cargo.toml: rust at least 1.90.1",
+        ]
+    );
+    let json = serde_json::to_string(&r).unwrap();
+    for bad in ["hunter2", "/home", "39cb398", "temurin", "ruby"] {
+        assert!(!json.contains(bad), "{bad} in {json}");
+    }
+}
+
+/// Each form one of the files can have, and what is no version: never shown, never stored.
+#[test]
+fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
+    const NO: &str = "(not a version, a range or a name steward knows)";
+    const NO_TOOLCHAIN: &str = "(a toolchain's name with a platform, or one steward does not know)";
+    let long = "9".repeat(101);
+    let deep = format!("a = {}", "[".repeat(5000));
+    for (file, text, want) in [
+        (".nvmrc", "22", "22"),
+        (".nvmrc", "V22.11\n", "22.11"),
+        (
+            ".nvmrc",
+            "# why\n\nlts/* # the newest\nkey=value\n",
+            "lts/*",
+        ),
+        (".nvmrc", "lts/Jod", "lts/jod"),
+        (".nvmrc", "node", "node"),
+        (".nvmrc", "\u{feff}22.11.0\r\n", "22.11.0"),
+        (".nvmrc", "", "(no version in it)"),
+        (".nvmrc", "22\n20\n", "(more than one line)"),
+        (".nvmrc", "lts/hunter2", NO),
+        (".nvmrc", "hunter2", NO),
+        (".nvmrc", "22.1.0+hunter2", NO),
+        (".nvmrc", "22.1.0-hunter2", NO),
+        (".nvmrc", "1234567890", NO),
+        (".nvmrc", "24.0.0-rc.1", "24.0.0-rc.1"),
+        (".nvmrc", "22.x", "22.x"),
+        (".tool-versions", "rust 1.100.1-aarch64-apple-darwin", NO),
+        (".tool-versions", "github-cli 2.60.0", "2.60.0"),
+        (
+            ".tool-versions",
+            "dotnet-core 10.0.100-rc.2.25502.107",
+            "10.0.100-rc.2.25502.107",
+        ),
+        (".nvmrc", "22 hunter2", NO),
+        (".nvmrc", "https://hunter2@acme.example/node", NO),
+        (".nvmrc", "22\u{1b}[31m", NO),
+        (".nvmrc", &long, NO),
+        (".node-version", "18.20.1", "18.20.1"),
+        (".tool-versions", "nodejs", "(no version in it)"),
+        (".tool-versions", "nodejs lts", "lts"),
+        (".tool-versions", "node prefix:20\nnode 22", NO),
+        (".tool-versions", "rust stable", "stable"),
+        (".tool-versions", "rust 1.100.1", "1.100.1"),
+        ("rust-toolchain", "nightly\n", "nightly"),
+        ("rust-toolchain", "stable-2026-11-05", "stable-2026-11-05"),
+        ("rust-toolchain", "/opt/hunter2", NO_TOOLCHAIN),
+        ("rust-toolchain", "", NO_TOOLCHAIN),
+        (
+            "rust-toolchain",
+            "[toolchain]\nchannel = \"1.99\"\n",
+            "1.99",
+        ),
+        ("rust-toolchain.toml", "1.99", "(not valid TOML (line 1))"),
+        ("rust-toolchain.toml", &deep, "(not valid TOML (line 1))"),
+        (
+            "rust-toolchain.toml",
+            "toolchain.path = '/opt/hunter2'",
+            "(a toolchain in a folder of its own)",
+        ),
+        (
+            "rust-toolchain.toml",
+            "toolchain.profile = 'minimal'",
+            "(no channel)",
+        ),
+        (
+            "rust-toolchain.toml",
+            "toolchain.channel = 1.99",
+            "(no channel)",
+        ),
+        (
+            "rust-toolchain.toml",
+            "toolchain.channel = 'stable-x86_64-pc-windows-gnu'",
+            NO_TOOLCHAIN,
+        ),
+        (
+            "rust-toolchain.toml",
+            "toolchain.channel = 'hunter2'",
+            NO_TOOLCHAIN,
+        ),
+        (
+            "rust-toolchain.toml",
+            "toolchain.channel = '1'",
+            NO_TOOLCHAIN,
+        ),
+    ] {
+        let demands = parsed(&[(file, text)]).demands.unwrap();
+        let tools: Vec<&str> = demands.iter().map(|d| d.tool.as_str()).collect();
+        assert_eq!(tools.len(), 1, "{file} {text:?}");
+        let got = asks(&demands).remove(0);
+        assert_eq!(got, format!("{file}: {} {want}", tools[0]), "{text:?}");
+        assert!(!serde_json::to_string(&demands).unwrap().contains("hunter2"));
+    }
+    for (field, want) in [
+        (
+            r#""engines": {"node": ">=18 || ^16.3", "vscode": "^1"}"#,
+            ">=18 || ^16.3",
+        ),
+        (
+            r#""engines": {"node": "18.0.0 - 20.x || >=21.0.0-0"}"#,
+            "18.0.0 - 20.x || >=21.0.0-0",
+        ),
+        (r#""engines": {"node": ">=22.1.0-hunter2"}"#, NO),
+        (r#""engines": {"node": "latest hunter2"}"#, NO),
+        (r#""engines": {"node": ["hunter2"]}"#, NO),
+        (r#""packageManager": "yarn@4.5.0+sha512.hunter2""#, "4.5.0"),
+        (
+            r#""packageManager": "pnpm@https://hunter2@acme.example/pnpm.tgz""#,
+            NO,
+        ),
+    ] {
+        let demands = parsed(&[("package.json", &format!("{{{field}}}"))])
+            .demands
+            .unwrap();
+        assert_eq!(demands.len(), 1, "{field}");
+        assert_eq!(
+            demands[0]
+                .asks()
+                .or(demands[0].why.as_ref().map(|w| format!("({w})"))),
+            Some(want.into())
+        );
+        assert!(!serde_json::to_string(&demands).unwrap().contains("hunter2"));
+    }
+    for (version, want) in [
+        ("\"1\"", "at least 1"),
+        ("\">=1.80\"", NO),
+        ("1.80", NO),
+        ("\"1.80-beta\"", NO),
+    ] {
+        let text = format!("[package]\nname = \"x\"\nrust-version = {version}\n");
+        assert_eq!(
+            asked(&[("Cargo.toml", &text)]),
+            [format!("rust-version in Cargo.toml: rust {want}")]
+        );
+    }
+    let lost = "[package]\nname = \"x\"\nrust-version.workspace = true\n";
+    let elsewhere = lost.replace("[package]", "[package]\nworkspace = '../b'");
+    let top = ("Cargo.toml", "[workspace.package]\nrust-version = '1.70'\n");
+    for files in [
+        &[("a/Cargo.toml", lost)][..],
+        &[("a/Cargo.toml", &elsewhere), top],
+    ] {
+        assert_eq!(
+            asked(files),
+            ["rust-version in a/Cargo.toml: rust (from a workspace steward did not read)"]
+        );
+    }
+    // More than 2,000 in 400 files: none is kept.
+    let many: Vec<String> = (0..90).map(|i| format!("{i}/.tool-versions")).collect();
+    let tools = "nodejs git gh docker podman cmake gcc clang uv pipx pip bun deno yarn pnpm npm go java psql \
+                 rustup cargo rustc python";
+    let text: String = tools.split(' ').map(|t| format!("{t} 1\n")).collect();
+    let files: Vec<(&str, &str)> = many.iter().map(|f| (f.as_str(), text.as_str())).collect();
+    assert_eq!(asked(&files[..80]).len(), 80 * 23);
+    assert_eq!(
+        asked(&files),
+        [".:  (more than 2000 versions of tools are asked for)"]
+    );
+    // Neither a damaged manifest nor one that asks for nothing is a demand.
+    assert_eq!(
+        asked(&[("Cargo.toml", "damaged"), ("package.json", "{}")]),
+        [""; 0]
+    );
+    let r = parse(&[(".tool-versions".into(), vec![0xff, 0xfe, b'2'])]);
+    assert_eq!(
+        asks(&r.demands.unwrap()),
+        [".tool-versions:  (not UTF-8 text)"]
+    );
+}
+
+/// rustup reads the old file where a folder has both.
+#[test]
+fn the_old_toolchain_file_counts_where_there_are_both() {
+    let new = "toolchain.channel = 'stable'";
+    let files = [
+        ("rust-toolchain", "1.95.0"),
+        ("rust-toolchain.toml", new),
+        ("a/rust-toolchain.toml", new),
+    ];
+    assert_eq!(
+        asked(&files),
+        [
+            "a/rust-toolchain.toml: rust stable",
+            "rust-toolchain: rust 1.95.0"
+        ]
+    );
+}
+
+/// What is wrong with a file that names versions is told apart: as left out it would be in the printed
+/// list of an online check, and hold back every scoped npm package.
+#[tokio::test]
+async fn files_with_versions_change_nothing_else_of_a_reading() {
+    let read = async |list: Vec<u8>, frames: &'static [u8]| {
+        let d = Distro::new(move |script, _| {
+            exit(0, if script == LIST_SCRIPT { &list } else { frames })
+        });
+        let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+        let demands = asks(r.demands.as_ref().unwrap());
+        (Reading { demands: None, ..r }, demands)
+    };
+    // 400 manifests fill the limit of the others.
+    let packages: Vec<u8> = (0..400)
+        .flat_map(|i| format!("f 2 p/{i:03}/package.json\0").into_bytes())
+        .collect();
+    let frames: &[u8] = Box::leak(b"2\0{}".repeat(400).into_boxed_slice());
+    let packages = [&packages[..], b"f 1 n/.git\0"].concat();
+    let (plain, none) = read(packages.clone(), frames).await;
+    assert!(none.is_empty() && plain.left_out.len() == 1 && !plain.scopes_unknown);
+
+    let odd =
+        b"f 3 a\nb/.nvmrc\0l 3 .nvmrc\0f 70000 x/.tool-versions\0f 1048576 y/rust-toolchain\0";
+    // Also one that cannot be read, a folder with a listed name, and one in another repository.
+    let deep = b"f 3 1/2/3/4/5/6/7/8/9/.node-version\0p 0 z/.nvmrc\0f 3 zz/.nvmrc\0\
+        d 0 rust-toolchain\0f 3 n/a:b/.nvmrc\0";
+    let one_fails: &[u8] = Box::leak([frames, b"-\0"].concat().into_boxed_slice());
+    let (with, told) = read([&packages, &odd[..], deep].concat(), one_fails).await;
+    assert_eq!(with, plain);
+    assert_eq!(
+        told,
+        [
+            ".nvmrc: node (a link)",
+            "1/2/3/4/5/6/7/8/9/.node-version: node (more than 8 folders down)",
+            "ab/.nvmrc: node (a path steward does not accept)",
+            "x/.tool-versions:  (larger than 64 KiB)",
+            "y/rust-toolchain: rust (larger than 64 KiB)",
+            "z/.nvmrc: node (not a regular file on this disk)",
+            "zz/.nvmrc: node (it could not be read, or changed while it was read)",
+        ]
+    );
+    // One too many, readable or not, and none is read: a nearer one could be missing.
+    let many = |n: usize| (0..n).flat_map(|i| format!("f 1 v/{i}/.nvmrc\0").into_bytes());
+    let list: Vec<u8> = packages
+        .iter()
+        .copied()
+        .chain(many(395))
+        .chain(odd.iter().copied())
+        .collect();
+    let more = [&list[..], b"l 1 w/.nvmrc\0f 1 w/.node-version\0"].concat();
+    let (with, told) = read(more, frames).await;
+    assert_eq!(with, plain);
+    assert_eq!(
+        told,
+        [".:  (401 files name versions of tools; steward reads at most 400)"]
+    );
+    // 1 MiB of them together.
+    let mut files: Vec<Entry> = (1..17)
+        .map(|i| entry(&format!("a/{i:02}/.nvmrc"), Kind::File, 65536))
+        .collect();
+    files.push(entry("rust-toolchain", Kind::File, 65536));
+    let s = selection(&files);
+    assert_eq!((s.files.len(), s.left_out.len()), (16, 0));
+    assert_eq!(
+        asks(&s.unread),
+        ["a/16/.nvmrc: node (all of its kind together are larger than 1 MiB)"]
+    );
+}
+
 fn entry(path: &str, kind: Kind, size: u64) -> Entry {
     Entry {
         path: path.into(),
@@ -982,6 +1318,9 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "credentials.json",
         "cargo.lock",
         "Cargo.lock.bak",
+        ".nvmrc.bak",
+        ".cache/.nvmrc",
+        "node_modules/x/.tool-versions",
         "node_modules/x/package.json",
         "a/target/package/x/Cargo.toml",
         "vendor/x/Cargo.toml",
@@ -1002,6 +1341,11 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "a/b/package-lock.json",
         "a/package.json",
         "w x/pnpm-lock.yaml",
+        "x/.node-version",
+        "x/.nvmrc",
+        "x/.tool-versions",
+        "x/rust-toolchain",
+        "x/rust-toolchain.toml",
     ];
     let entries: Vec<Entry> = good.iter().rev().map(|p| entry(p, Kind::File, 1)).collect();
     assert_eq!(selected(&entries), good, "sorted by path");
@@ -1188,9 +1532,13 @@ fn only_the_listed_files_of_the_repository_itself_are_read() {
         "credentials.json",
         ".git/config",
         "README.md",
+        "devEngines.json",
     ] {
         t.write(&format!("repo/{file}"), MARKER);
     }
+    // A folder can have the name of a file with versions. What is in it counts.
+    t.write("repo/rust-toolchain/package.json", "{\"name\": \"@own/x\"}");
+    t.write("repo/rust-toolchain/.nvmrc", "22");
     for folder in [
         ".git",
         "node_modules/x",
@@ -1205,12 +1553,18 @@ fn only_the_listed_files_of_the_repository_itself_are_read() {
         "nested/below",
     ] {
         t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
+        t.write(&format!("repo/{folder}/.nvmrc"), "18");
     }
     t.write("repo/nested/.git", "gitdir: elsewhere");
     t.write("repo/other/.Git/config", MARKER);
     t.write("repo/other/package.json", &manifest(MARKER));
     let r = read_host(&t.path(), &[]).unwrap();
     assert_eq!(names(&r), ["shown", "also-shown"]);
+    assert_eq!(r.own_scopes, ["@own"]);
+    assert_eq!(
+        asks(r.demands.as_ref().unwrap()),
+        ["rust-toolchain/.nvmrc: node 22"]
+    );
     assert_eq!(
         left_out(&r),
         [
@@ -1227,7 +1581,9 @@ fn nothing_is_read_through_a_link() {
     t.write("repo/package.json", &manifest("shown"));
     t.write("outside/package.json", &manifest(MARKER));
     t.write("repo/inside/Cargo.toml", "[package]\nname = \"x\"\n");
+    t.write("outside/.nvmrc", "18");
     link_folder(&t.0.join("outside"), &t.root().join("linked"));
+    link_folder(&t.0.join("outside"), &t.root().join("rust-toolchain"));
     // A link that has a listed name itself.
     std::fs::create_dir(t.root().join("odd")).unwrap();
     link_folder(
@@ -1248,6 +1604,7 @@ fn nothing_is_read_through_a_link() {
         want.insert(0, "inside/package.json: a link");
     }
     assert_eq!(left_out(&r), want);
+    assert_eq!(asks(&r.demands.unwrap()), ["rust-toolchain: rust (a link)"]);
 
     // The reading step refuses by itself, whatever was selected.
     let read = |file: &str| read_file(&t.root(), file);
@@ -1861,6 +2218,14 @@ async fn the_scripts_read_only_what_they_should() {
     }
     t.write("repo/nested/.git/config", MARKER);
     t.write("repo/.env", MARKER);
+    t.write("repo/.npmrc", MARKER);
+    t.write("repo/.nvmrc", "22");
+    t.write("repo/.node-version", "22.1.0");
+    t.write("repo/.tool-versions", "nodejs 22.1.0");
+    t.write("repo/rust-toolchain.toml", "toolchain.channel = 'stable'");
+    t.write("repo/rust-toolchain/.nvmrc", "20");
+    t.write("repo/nested/.nvmrc", "18");
+    t.write("outside/rust-toolchain", "1.0.0");
     link_folder(&t.0.join("outside"), &t.root().join("linked"));
     std::fs::create_dir(t.root().join("inside")).unwrap();
     std::os::unix::fs::symlink(
@@ -1884,6 +2249,16 @@ async fn the_scripts_read_only_what_they_should() {
         r,
         read_host(&path, &[]).unwrap(),
         "the host's own walk agrees"
+    );
+    assert_eq!(
+        asks(r.demands.as_ref().unwrap()),
+        [
+            ".node-version: node 22.1.0",
+            ".nvmrc: node 22",
+            ".tool-versions: node 22.1.0",
+            "rust-toolchain.toml: rust stable",
+            "rust-toolchain/.nvmrc: node 20",
+        ]
     );
 
     // The listing script by itself, whatever is filtered later. Its patterns ignore case and take
@@ -1916,6 +2291,9 @@ async fn the_scripts_read_only_what_they_should() {
             "-n $(x) 'q'",
             "-n $(x) 'q'/package.json",
             ".git",
+            ".node-version",
+            ".nvmrc",
+            ".tool-versions",
             "Sub",
             "Sub/.Git",
             "a",
@@ -1925,10 +2303,14 @@ async fn the_scripts_read_only_what_they_should() {
             "inside/package.json",
             "nested",
             "nested/.git",
+            "nested/.nvmrc",
             "nested/package.json",
             "new\nline",
             "new\nline/package.json",
             "package.json",
+            "rust-toolchain",
+            "rust-toolchain.toml",
+            "rust-toolchain/.nvmrc",
         ]
     );
     let r = read_wsl(&e, &path, &withheld).await.unwrap();

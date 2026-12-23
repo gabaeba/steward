@@ -1344,3 +1344,25 @@ Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2
     lock file's own counts. Following the lock file's own graph would be exact, and can come when a project
     needs it. What a dependency from git or another registry needs is sent, since most of those are public
     projects; it is in "Known limitations".
+
+## ADR-033: Environment diagnostics for registered repositories (Phase 4, milestone 3)
+
+Decided and built on 2026-12-22. It adds to items 5 and 7 of ADR-031 what is opened and stored, and changes
+nothing in ADR-032: nothing of this is ever sent.
+
+1. steward also opens files that name the versions of tools: `rust-toolchain.toml`, `rust-toolchain`, `.nvmrc`,
+   `.node-version` and `.tool-versions`. From files it opened already it now reads `rust-version` in `Cargo.toml`
+   (inherited, it stands under the workspace's manifest), and `engines` and `packageManager` in `package.json`.
+2. The old `rust-toolchain` without an ending is read, in its one-line form and as TOML. rustup still reads it, and where a
+   folder has both files it takes the old one, so a steward that knew only the new one would compare with a file that
+   does not count.
+3. Of these files only a version, a version range or a name from a fixed list is kept (`stable`, `nightly-2026-12-01`,
+   `lts/*`, `lts/jod`, `node`), and only for tools a scan looks for. They can hold a local folder, the hash of a download
+   or any text. The rest is "not known" with a reason in steward's words. So is a toolchain whose name has a platform,
+   since telling a platform from any other text would need rustup's lists.
+4. These files never change what an online check sends or lists. `select` still decides alone what is opened, with a
+   second set of limits for them, so they cannot push out a manifest. What is wrong with one is kept with its demand and
+   never in `left_out`: lines there are part of the printed list and hold back every scoped npm package. With more than 400
+   of them none is read. The nearest one counts, and one that is missing would make another look like it.
+5. Not read: `devEngines` and `volta` in `package.json`, `.mise.toml`, `global.json`, the `go` line of `go.mod`, a yarn
+   release in the repository, and files in folders above the repository, which rustup, nvm and mise also look at.

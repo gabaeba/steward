@@ -293,10 +293,16 @@ be in a lock file of the personal one, so steward then keeps only the packages t
 for themselves.
 
 In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `package.json`,
-`package-lock.json` and `pnpm-lock.yaml`. It skips hidden folders, `node_modules`, `target`, `vendor`,
-`dist`, folders of test data, links and other repositories inside. It reads `Cargo.lock` versions 1
-to 4, `package-lock.json` versions 2 and 3 and `pnpm-lock.yaml` version 9. What it left out is listed
-with the reason. A project without a lock file shows what its manifest declares, without versions.
+`package-lock.json` and `pnpm-lock.yaml`, and those that name the versions of tools:
+`rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
+hidden folders, `node_modules`, `target`, `vendor`, `dist`, folders of test data, links and other
+repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3 and
+`pnpm-lock.yaml` version 9. What it left out is listed with the reason. A project without a lock file
+shows what its manifest declares, without versions.
+
+`show` also lists the versions of tools the repository asks for, with the file that says so. They come from the
+files with versions of tools, `rust-version` in `Cargo.toml`, and `engines` and `packageManager` in
+`package.json`. Tools a scan does not look for are left out.
 
 `scan` keeps the last reading of each repository in the database. It ends with an error when a
 repository could not be read, after reading the others. From Windows it reads a repository in a WSL

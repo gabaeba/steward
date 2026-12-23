@@ -1201,7 +1201,11 @@ mod tests {
             assert_eq!(d.name, "Work");
             Empty
         });
-        assert_eq!(r.await, Ok(Reading::default()));
+        let empty = Reading {
+            demands: Some(Vec::new()),
+            ..Reading::default()
+        };
+        assert_eq!(r.await, Ok(empty));
     }
 
     /// Outside Windows no distro can be reached, and `host` is not where a steward inside WSL is.

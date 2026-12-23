@@ -403,7 +403,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 
 | # | Milestone | Accepted when | Status |
 |---|---|---|---|
-| 1 | Registered repositories and their dependencies, offline (Cargo, npm, pnpm; schema 10) | only registered folders and five file names are read, never through a link or in a nested repository; nothing of a repository runs; no address or token is stored; damaged files are named; each rule was broken once and a test failed | done on `development` 2026-12-22; read for real on two Cargo repositories, npm and pnpm with fixtures only |
+| 1 | Registered repositories and their dependencies, offline (Cargo, npm, pnpm; schema 10) | only registered folders and the listed file names are read, never through a link or in a nested repository; nothing of a repository runs; no address or token is stored; damaged files are named; each rule was broken once and a test failed | done on `development` 2026-12-22; read for real on two Cargo repositories, npm and pnpm with fixtures only |
 | 2 | Repositories in the online check: `check`, `updates` and `explain` with `--repo` | a professional repository never adds a name; only proven public names are sent; every request is in the printed list | done on `development` 2026-12-22 (ADR-032, schema 11); checked for real on two Cargo repositories, npm and pnpm with fixtures only |
 | 3 | Environment diagnostics: what a project asks for against what the scan of its environment found | a finding names the file, the demand and what is there; no scan means "not known" | planned |
 | 3b | The window's Repositories page | shows what the commands show | planned |
