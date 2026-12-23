@@ -1592,7 +1592,7 @@ fn past_scans_are_shown_over_time() {
         })
         .unwrap();
     for n in 0..12 {
-        let ms = if n < 7 { 3600 } else { 5600 };
+        let ms = if n < 7 { 3600 } else { 8600 };
         let mut tools = Capability::new("tools", CapabilityStatus::Available).items(20);
         tools.duration_ms = ms / 2;
         // On the second day npm did not answer.
@@ -1639,7 +1639,7 @@ fn past_scans_are_shown_over_time() {
         "12 days with a scan, 2026-12-01 to 2026-12-12.",
         "Likely regression (12 values, 11 compared)",
         "Fills up at this pace (12 values)",
-        "scan: Likely regression. Median 5.6 s in the newest 5 values (5.6 s), 3.6 s in the 6 before them (3.6 s).",
+        "scan: Likely regression. Median 8.6 s in the newest 5 values (8.6 s), 3.6 s in the 6 before them (3.6 s).",
         "2026-12-07  Another system version: Made-up OS (build 2) instead of Made-up OS (build 1).",
         "steward names no cause",
     ] {
@@ -1673,7 +1673,7 @@ fn past_scans_are_shown_over_time() {
     );
     assert_eq!(
         (&scan["after"]["median"], &scan["after"]["values"]),
-        (&5600.into(), &5.into())
+        (&8600.into(), &5.into())
     );
     let system = &scan["since_system_change"];
     assert_eq!(
@@ -1693,7 +1693,7 @@ fn past_scans_are_shown_over_time() {
     assert_eq!(points[1]["not_compared"]["why"], "parts");
     assert_eq!(all["events"][0]["what"], "system");
     assert_eq!(all["events"][0]["to"], "Made-up OS (build 2)");
-    assert_eq!(all["limits"].as_array().unwrap().len(), 5);
+    assert_eq!(all["limits"].as_array().unwrap().len(), 6);
     let npm = json(&db, &["performance", "time:packages.npm", "--json"]);
     let gap = &npm["value"]["points"][1];
     assert_eq!(

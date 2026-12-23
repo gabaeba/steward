@@ -841,7 +841,8 @@ and cannot change a classification or start an action.
 - A window started with `--db` or `--config` comes back after an update on the
   default database and settings: the new window starts without arguments.
 - What a history of scans says rests on few and rough numbers (ADR-036). steward does not see what else ran during a scan, so a busy week can
-  look like "Likely regression". Another disk of the same size behind the same drive letter looks like the same disk. Development builds between two releases carry
+  look like "Likely regression". Another disk of the same size behind the same drive letter looks like the same disk, and of two disks with the same size and the same free
+  space only one counts when they are mounted into folders. A part that fails slowly makes the whole scan slower, and what is kept does not say how long it took to fail. Development builds between two releases carry
   the same version and are compared. A scan made before schema 14 does not say which steward made it, so its times are never compared, and one that an older
   steward stores after a newer one upgraded the database leaves no values. A part of the database file that the disk lost costs the values of the scans on it; when it held the history itself, `steward performance` and
   the export say so, and storing scans can fail later, when a row on it is due to go. Deleting the data is the way out then. Inside a distro steward cannot read its

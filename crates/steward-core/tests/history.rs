@@ -67,7 +67,7 @@ fn says(samples: &[Sample], id: &str) -> (Label, String) {
 }
 
 const FAST: [u64; 7] = [3600, 3400, 4100, 3700, 3500, 3600, 3900];
-const SLOW: [u64; 5] = [5600, 5300, 6100, 5500, 5900];
+const SLOW: [u64; 5] = [8600, 8300, 9100, 8500, 8900];
 
 fn fast_then_slow() -> Vec<Sample> {
     days(&[&FAST[..], &SLOW[..]].concat())
@@ -102,9 +102,9 @@ fn what_is_said_of_a_time() {
         ),
         (
             "five slow ones after four",
-            days(&[3600, 3400, 3700, 3500, 5600, 5300, 6100, 5500, 5900]),
+            days(&[3600, 3400, 3700, 3500, 8600, 8300, 9100, 8500, 8900]),
             Label::NotEnough,
-            "9 values, 3.4 to 6.1 s, the newest 5.9 s. A comparison needs 5 on each side.",
+            "9 values, 3.4 to 9.1 s, the newest 8.9 s. A comparison needs 5 on each side.",
         ),
         (
             "they only swing",
@@ -122,31 +122,31 @@ fn what_is_said_of_a_time() {
             "every one of the newest is slower",
             fast_then_slow(),
             Label::LikelyRegression,
-            "Median 5.6 s in the newest 5 values (5.3 to 6.1 s), 3.6 s in the 7 before them (3.4 to 4.1 s).",
+            "Median 8.6 s in the newest 5 values (8.3 to 9.1 s), 3.6 s in the 7 before them (3.4 to 4.1 s).",
         ),
         (
             "with one far off before, of seven",
             with(2, 16_000),
             Label::LikelyRegression,
-            "Median 5.6 s in the newest 5 values (5.3 to 6.1 s), 3.6 s in the 7 before them (3.4 to 16.0 s). \
+            "Median 8.6 s in the newest 5 values (8.3 to 9.1 s), 3.6 s in the 7 before them (3.4 to 16.0 s). \
              They overlap by at most one in five values of a side.",
         ),
         (
             "with one far off before, of five",
             with(2, 16_000).split_off(2),
             Label::Unclear,
-            "Median 5.6 s in the newest 5 values (5.3 to 6.1 s), 3.7 s in the 5 before them (3.5 to 16.0 s). \
+            "Median 8.6 s in the newest 5 values (8.3 to 9.1 s), 3.7 s in the 5 before them (3.5 to 16.0 s). \
              The two overlap, so steward does not call it a change.",
         ),
         (
             "one of the newest is as fast as before",
             with(9, 3500),
             Label::Unclear,
-            "Median 5.5 s in the newest 5 values (3.5 to 5.9 s), 3.6 s in the 7 before them (3.4 to 4.1 s). \
+            "Median 8.5 s in the newest 5 values (3.5 to 8.9 s), 3.6 s in the 7 before them (3.4 to 4.1 s). \
              The two overlap, so steward does not call it a change.",
         ),
         (
-            "not more than half as much again: seen here from one day to the next",
+            "not more than half as much again",
             days(&[3600, 3600, 3600, 3600, 3600, 5400, 5400, 5400, 5400, 5400]),
             Label::NoLargeChange,
             "Median 5.4 s in the newest 5 values (5.4 s), 3.6 s in the 5 before them (3.6 s).",
@@ -155,14 +155,21 @@ fn what_is_said_of_a_time() {
             "less than a second",
             days(&[800, 800, 800, 800, 800, 1799, 1799, 1799, 1799, 1799]),
             Label::NoLargeChange,
-            "Median 1.8 s in the newest 5 values (1.8 s), 800 ms in the 5 before them (800 ms). The difference is under a \
-             second, which steward does not name.",
+            "Median 1.8 s in the newest 5 values (1.8 s), 800 ms in the 5 before them (800 ms). The difference is \
+             under a second, which steward does not name.",
+        ),
+        (
+            "real scans of a quiet and of a busy computer, as if each were a day",
+            days(&[4083, 4054, 3836, 3925, 4861, 8784, 6681, 6522, 5851, 5126]),
+            Label::Unclear,
+            "Median 6.5 s in the newest 5 values (5.1 to 8.8 s), 4.1 s in the 5 before them (3.8 to 4.9 s). \
+             steward calls it a change only when one side is more than twice the other and two seconds more.",
         ),
         (
             "every one of the newest is faster",
             days(&[&SLOW[..], &FAST[..5]].concat()),
             Label::LikelyFaster,
-            "Median 3.6 s in the newest 5 values (3.4 to 4.1 s), 5.6 s in the 5 before them (5.3 to 6.1 s).",
+            "Median 3.6 s in the newest 5 values (3.4 to 4.1 s), 8.6 s in the 5 before them (8.3 to 9.1 s).",
         ),
     ];
     for (name, samples, label, sentence) in cases {
@@ -171,18 +178,25 @@ fn what_is_said_of_a_time() {
 }
 
 #[test]
-fn half_as_much_again_and_a_second_more_is_enough() {
-    let s = days(&[3600, 3600, 3600, 3600, 3600, 5401, 5401, 5401, 5401, 5401]);
-    assert_eq!(says(&s, "scan").0, Label::LikelyRegression);
-    let s = days(&[800, 800, 800, 800, 800, 1800, 1800, 1800, 1800, 1800]);
-    assert_eq!(says(&s, "scan").0, Label::LikelyRegression);
+fn more_than_twice_and_two_seconds_more_is_enough_and_nothing_less() {
+    let five_each = |a: u64, b: u64| says(&days(&[[a; 5], [b; 5]].concat()), "scan").0;
+    assert_eq!(five_each(3600, 7201), Label::LikelyRegression);
+    assert_eq!(five_each(3600, 7200), Label::Unclear);
+    assert_eq!(five_each(1500, 3500), Label::LikelyRegression);
+    assert_eq!(five_each(1500, 3499), Label::Unclear);
+    assert_eq!(five_each(7201, 3600), Label::LikelyFaster);
+    // Noticed from more than half as much again and a second more on.
+    assert_eq!(five_each(3600, 5401), Label::Unclear);
+    assert_eq!(five_each(3600, 5400), Label::NoLargeChange);
+    assert_eq!(five_each(1000, 2000), Label::Unclear);
+    assert_eq!(five_each(1000, 1999), Label::NoLargeChange);
 }
 
 /// Twenty fast days, then twenty slow ones. What was new becomes the usual level, and in between the
 /// sentence says why it is not called a change any more.
 #[test]
 fn a_lasting_step_day_by_day() {
-    let all = days(&[[3600; 20], [5600; 20]].concat());
+    let all = days(&[[3600; 20], [8600; 20]].concat());
     let label = |n: usize| says(&all[..n], "scan").0;
     let labels: Vec<Label> = (21..=40).map(label).collect();
     let slow = |n: usize| labels[n - 1];
@@ -199,10 +213,10 @@ fn a_lasting_step_day_by_day() {
     assert!((10..=20).all(|n| slow(n) == Label::Unclear), "{labels:?}");
     assert_eq!(
         says(&all[..30], "scan").1,
-        "Median 5.6 s in the newest 5 values (5.6 s), 3.6 s in the 25 before them (3.6 to 5.6 s). The two \
+        "Median 8.6 s in the newest 5 values (8.6 s), 3.6 s in the 25 before them (3.6 to 8.6 s). The two \
          overlap, so steward does not call it a change."
     );
-    let longer = days(&[&[3600; 20][..], &[5600; 30][..]].concat());
+    let longer = days(&[&[3600; 20][..], &[8600; 30][..]].concat());
     assert_eq!(says(&longer, "scan").0, Label::NoLargeChange);
 }
 
@@ -258,7 +272,7 @@ fn only_values_with_the_same_basis_are_compared() {
         assert_eq!(v.counted(), (12, 5), "{name}");
         assert_eq!(
             v.newest.text,
-            "5 values, 5.3 to 6.1 s, the newest 5.9 s. A comparison needs 5 on each side."
+            "5 of 12 values can be compared, 8.3 to 9.1 s, the newest 8.9 s. A comparison needs 5 on each side."
         );
     }
     // It does not have to be one stretch: a build tried in between hides nothing.
@@ -290,7 +304,7 @@ fn nothing_is_compared_when_the_newest_scan_does_not_say_who_made_it() {
     assert_eq!(v.newest.label, Label::NotCompared);
     assert_eq!(
         v.newest.text,
-        "12 values, 3.4 to 6.1 s. Nothing is compared: the newest scan does not say which steward \
+        "12 values, 3.4 to 9.1 s. Nothing is compared: the newest scan does not say which steward \
          made it."
     );
     assert_eq!(v.counted(), (12, 0));
@@ -308,7 +322,7 @@ fn a_part_stopped_by_a_time_limit_is_a_gap_and_no_slow_part() {
     let whole = value(&s, "scan");
     assert_eq!(whole.counted(), (10, 10));
     assert_eq!(whole.points[4].value, Err(Gap::Not(Missing::TimedOut)));
-    assert_eq!(whole.newest.sides.unwrap().1.high, 5900);
+    assert_eq!(whole.newest.sides.unwrap().1.high, 8900);
     let part = value(&s, "time:wsl.distros");
     assert_eq!(part.points.len(), 12, "a gap is a day of its own");
     assert_eq!(part.counted().0, 10);
@@ -319,7 +333,7 @@ fn a_part_stopped_by_a_time_limit_is_a_gap_and_no_slow_part() {
         says(&s, "scan"),
         (
             Label::NoValue,
-            "The newest scan has none: stopped by a time limit. The last one was 5.9 s on 2026-12-12.".into()
+            "The newest scan has none: stopped by a time limit. The last one was 8.9 s on 2026-12-12.".into()
         )
     );
     let mut gone = fast_then_slow();
@@ -368,7 +382,7 @@ fn before_and_after_a_new_system_version() {
     assert_eq!(value(&fast_then_slow(), "scan").system, None);
 
     // Six slow ones since, after nine: the newest five alone would not say when.
-    let ms = [&FAST[..], &[3700, 3500], &SLOW[..], &[5700]].concat();
+    let ms = [&FAST[..], &[3700, 3500], &SLOW[..], &[8700]].concat();
     let s = from(9, days(&ms), system("Windows 11 (build 2)"));
     let v = value(&s, "scan");
     let pair = v.system.unwrap();
@@ -377,7 +391,7 @@ fn before_and_after_a_new_system_version() {
     assert_eq!(
         pair.judgement.text,
         "The system version changed from Windows 11 (build 1) to Windows 11 (build 2), first seen on \
-         2026-12-10. Median 5.7 s in the 6 values since then (5.3 to 6.1 s), 3.6 s in the 9 with the version \
+         2026-12-10. Median 8.7 s in the 6 values since then (8.3 to 9.1 s), 3.6 s in the 9 with the version \
          before (3.4 to 4.1 s)."
     );
     // Two changes: only the newest is judged, and its other side is the version directly before.
@@ -434,6 +448,12 @@ fn what_is_said_of_free_space() {
             disks(&[900, 700], 1000),
             Label::NotEnough,
             "2 values, 700.0 to 900.0 GiB, the newest 700.0 GiB. A comparison needs 5 on each side.",
+        ),
+        (
+            "few, and all the same",
+            disks(&[888, 888, 888], 1000),
+            Label::NotEnough,
+            "3 values, all 888.0 GiB. A comparison needs 5 on each side.",
         ),
         (
             "it falls and is full in 60 days",
@@ -999,7 +1019,7 @@ fn what_is_unknown_is_equal_to_nothing_and_called_by_its_name() {
 
 #[test]
 fn the_day_a_system_version_was_first_seen_is_not_the_first_day_that_can_be_compared() {
-    let ms = [&FAST[..], &SLOW[..], &[5700]].concat();
+    let ms = [&FAST[..], &SLOW[..], &[8700]].concat();
     let system = |s: &mut Sample| s.system = Some("Windows 11 (build 2)".into());
     let mut s = from(7, days(&ms), system);
     s[7].parts
@@ -1018,7 +1038,7 @@ fn the_day_a_system_version_was_first_seen_is_not_the_first_day_that_can_be_comp
 fn sides_that_overlap_by_values_far_off_are_said_to() {
     let system = |s: &mut Sample| s.system = Some("Windows 11 (build 2)".into());
     let ms = [
-        3500, 3500, 3500, 3600, 3700, 5000, 4000, 5400, 5500, 5600, 5700, 5800,
+        3500, 3500, 3500, 3600, 3700, 5000, 4000, 8400, 8500, 8600, 8700, 8800,
     ];
     let pair = value(&from(6, days(&ms), system), "scan").system.unwrap();
     assert_eq!(pair.judgement.label, Label::LikelyRegression);
@@ -1125,7 +1145,7 @@ fn older_scans_are_not_blamed_for_what_the_newest_does_not_say() {
     let v = value(&s, "scan");
     assert_eq!(
         v.newest.text,
-        "12 values, 3.4 to 6.1 s. Nothing is compared: the newest scan does not say which registration of the \
+        "12 values, 3.4 to 9.1 s. Nothing is compared: the newest scan does not say which registration of the \
          distro it saw."
     );
     assert_eq!(
@@ -1158,12 +1178,34 @@ fn a_scan_with_the_date_of_an_earlier_day_takes_its_place() {
     let mut s = fast_then_slow();
     s.push(Sample {
         at_ms: START + 2 * DAY,
-        ..scan(0, 5700)
+        ..scan(0, 8700)
     });
     let v = value(&s, "scan");
     assert_eq!(v.counted(), (12, 12));
     assert_eq!(
         (v.latest(), judged(&s).last_ms),
-        (Some(5700), START + 2 * DAY)
+        (Some(8700), START + 2 * DAY)
+    );
+}
+
+/// One bad day leaves the values of the others out. They were measured all the same, and that is said.
+#[test]
+fn a_day_that_compares_with_no_other_does_not_hide_that_there_are_others() {
+    // The first day of a new steward. Counts are told and have no sides.
+    let s = from(11, fast_then_slow(), |s| s.steward = Some("0.4.0".into()));
+    assert_eq!(
+        says(&s, "count:tools").1,
+        "20 on 2026-12-12, the only one of 12 values that can be compared."
+    );
+    let mut s = fast_then_slow();
+    s.push(scan_with(12, "packages.npm", Part::Not(Missing::Failed)));
+    assert_eq!(
+        says(&s, "scan"),
+        (
+            Label::NotEnough,
+            "4.0 s on 2026-12-13, the only one of 13 values that can be compared. A comparison needs 5 on each \
+             side."
+                .into()
+        )
     );
 }

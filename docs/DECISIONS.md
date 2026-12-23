@@ -1511,10 +1511,11 @@ and says only what past scans already show.
    14 do not say who made them, on what, or which registration they saw: the scan that comes next overwrites all three.
 5. A part that ran into a time limit has no value, and neither has the whole scan then. `tools` is available also when one of its programs
    did; only its detail says so. A gap is shown as one and never counted as zero.
-6. "Likely regression" needs five values on each side, all of the newer ones above all of the older ones, more than half as much again in the
-   median, and a second more. From six values on a side one in five may be far off. The rule is strict because real scans swing: 3.6 s on
-   one day and 5.4 s on the next with nothing wrong, and a part such as `tools` from 0.8 to 2.4 s. When the medians differ that much and the values overlap, the label
-   is "Unclear".
+6. "Likely regression" needs five values on each side, all of the newer ones above all of the older ones, more than twice the median, and two seconds
+   more. From six values on a side one in five may be far off. The rule is strict because real scans swing with nothing wrong: 3.6 s on one day and 5.4 s
+   on the next, and with other work on the computer the same scans took 5.1 to 8.8 s instead of about 4, in a distro 9.1 to 12.3 s instead of 5.7. A first
+   limit of half as much again and one second called five such scans after quiet ones a regression, taken as if each were a day. Medians more than that apart are "Unclear" when they do not reach the
+   strict limit or when the values overlap, and the sentence says which. The margin is thin: against scans of other days the busy ones took 1.9 times as long. No limit is safe against a computer that is busy at every scan for days.
 7. When a part lists clearly more or fewer items on one side (ten, and more than a quarter), no time is judged: the scans did other work.
    One rule for all
    times, though not every part depends on every other. It rather says nothing.
@@ -1532,6 +1533,6 @@ and says only what past scans already show.
     Filled once from the scans that are stored; a damaged one is left out. They are read before the migration's transaction, since SQLite writes nothing more in one
     that met a damaged page, and again when another steward stored a scan meanwhile.
 13. `steward performance`, since `steward history` shows maintenance actions. Without a value it lists all, with one it shows that one day by day.
-14. The window has a page of its own, Performance, after Health. The Overview gets a row for a likely regression and for a disk that fills up, and its question
-    "Has performance regressed?" back (ADR-030 item 2). Not under Health: its findings are about the newest scan and can be marked as expected.
+14. The window has a page of its own, Performance, after Health. The Overview gets one row while there is a likely regression or a disk that fills up, by the newest values, and its question
+    "Has performance regressed?" back (ADR-030 item 2), which only times answer. Not under Health: its findings are about the newest scan and can be marked as expected.
 15. Nothing of it is ever sent. It is part of the export, and deleting the data deletes it.

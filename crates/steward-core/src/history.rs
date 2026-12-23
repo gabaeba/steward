@@ -1,6 +1,6 @@
 //! What is kept of a scan beyond the scan itself, and what those values say over time (ADR-036). Pure.
 //!
-//! The numbers are few and rough: one scan a day, and scans swing by half with nothing wrong. So the rules
+//! The numbers are few and rough: one scan a day, and scans swing a lot with nothing wrong. So the rules
 //! rather say nothing than something the numbers do not prove, and no sentence names a cause.
 
 use std::cmp::Reverse;
@@ -14,9 +14,13 @@ use crate::{Capability, CapabilityStatus, EnvKind, Environment, Hardware, ScanRe
 
 /// Values a comparison needs on each side.
 pub const SIDE: usize = 5;
-/// How much larger a median must be to be named: half as much again, and this many milliseconds. Parts that
-/// take about a second swing by half a second from day to day.
-const LEAST_MS: u64 = 1000;
+/// How much larger a median must be to be noticed: tenths of the smaller one, and milliseconds. Parts that take about
+/// a second swing by half a second from day to day.
+const NOTICED: (u128, u64) = (15, 1000);
+/// And to be called slower or faster. With other work on the computer the median of real scans was up to 1.8 times
+/// as long, and that of a part up to 2.2 times, or 1.5 s more, with nothing wrong (development PC, 2026-12-23).
+/// Against scans of other days it was 1.9 times: the margin is thin, and no limit is safe.
+const CLEAR: (u128, u64) = (20, 2000);
 /// A disk that would be full within this many days "fills up".
 const SOON_DAYS: i64 = 90;
 /// Two scans did other work when a part lists this many items more, and more than a quarter more.
@@ -159,7 +163,7 @@ fn hardware_text(h: &Hardware) -> Option<String> {
 
 /// Which installation of the environment it is. A distro that was removed and installed again under its
 /// old name keeps the environment's id and gets another registration in Windows. Seen from inside there is
-/// none to read, but the environment's id is made from the distro's own machine id then.
+/// none to read: an export and import goes unseen there, since the distro keeps its machine id too.
 fn installation(env: &Environment) -> Option<String> {
     let a = |key: &str| env.attributes.get(key).map(String::as_str);
     match env.kind {
@@ -403,7 +407,7 @@ pub enum Label {
     OtherWork,
     /// The medians differ by less than is named.
     NoLargeChange,
-    /// The medians differ enough, and the values overlap.
+    /// The medians differ, and the values overlap or the limit is not reached.
     Unclear,
     LikelyRegression,
     LikelyFaster,
@@ -714,6 +718,8 @@ pub fn limits(distro: bool) -> Vec<&'static str> {
         "A scan can also take longer when something else runs or the computer has just started. The history \
          does not keep that, and steward names no cause.",
         "Some parts of a scan run at the same time. Their times do not add up to the scan's.",
+        "A part that fails has no time of its own. The whole scan has the time it took to fail, unless a time \
+         limit stopped it.",
     ];
     out.push(if distro {
         "Free space inside the distro, its disk file and the Windows disk that holds the file are three \
@@ -849,13 +855,26 @@ fn judge(id: &Id, points: &[Point], newest: &Sample, known: &[Known]) -> Judgeme
         );
         return Judgement::new(Label::NotCompared, text);
     };
-    if known.len() == 1 {
+    let every = points.iter().filter(|p| p.value.is_ok()).count();
+    if every == 1 {
         let text = format!(
             "{} on {}. One value says nothing about a change.",
             id.amount(last),
             on(newest)
         );
         return Judgement::new(Label::OneMeasurement, text);
+    }
+    if known.len() == 1 {
+        let mut text = format!(
+            "{} on {}, the only one of {} that can be compared.",
+            id.amount(last),
+            on(newest),
+            values(every)
+        );
+        if !matches!(id, Id::Count(_)) {
+            text.push_str(&format!(" A comparison needs {SIDE} on each side."));
+        }
+        return Judgement::new(Label::NotEnough, text);
     }
     if let Id::Count(_) = id {
         let (label, was) = if all.low == all.high {
@@ -873,12 +892,16 @@ fn judge(id: &Id, points: &[Point], newest: &Sample, known: &[Known]) -> Judgeme
         return Judgement::new(label, text);
     }
     if known.len() < 2 * SIDE {
-        let text = format!(
-            "{}, {}, the newest {}. A comparison needs {SIDE} on each side.",
-            values(all.values),
-            id.range(all.low, all.high),
-            id.amount(last)
-        );
+        let of = match known.len() == every {
+            true => values(every),
+            false => format!("{} of {} can be compared", known.len(), values(every)),
+        };
+        let (range, newest) = (id.range(all.low, all.high), id.amount(last));
+        let numbers = match range == newest {
+            true => format!("all {newest}"),
+            false => format!("{range}, the newest {newest}"),
+        };
+        let text = format!("{of}, {numbers}. A comparison needs {SIDE} on each side.");
         return Judgement::new(Label::NotEnough, text);
     }
     let (before, after) = known.split_at(known.len() - SIDE);
@@ -988,32 +1011,44 @@ fn times(id: &Id, before: &[Known], after: &[Known], where_: (String, String)) -
             ..Judgement::new(Label::OtherWork, text)
         };
     }
-    let half_more = |more: u64, less: u64| u128::from(more) * 2 > u128::from(less) * 3;
-    let enough = |more: u64, less: u64| more - less >= LEAST_MS && half_more(more, less);
     // Every value of one side above every value of the other, but for the ones that may be far off.
     let above = |high: &[Known], low: &[Known]| {
         let (high, low) = (sorted(high), sorted(low));
         high[off(high.len())] > low[low.len() - 1 - off(low.len())]
     };
-    let (label, apart) = if a.median > b.median && enough(a.median, b.median) {
-        (Label::LikelyRegression, above(after, before))
-    } else if b.median > a.median && enough(b.median, a.median) {
-        (Label::LikelyFaster, above(before, after))
-    } else {
-        (Label::NoLargeChange, true)
+    let slower = a.median > b.median;
+    let (more, less) = (a.median.max(b.median), a.median.min(b.median));
+    let ratio = |tenths: u128| u128::from(more) * 10 > u128::from(less) * tenths;
+    let by = |(tenths, ms): (u128, u64)| ratio(tenths) && more - less >= ms;
+    let apart = match slower {
+        true => above(after, before),
+        false => above(before, after),
     };
     let mut text = two_sides(id, &b, &a, where_);
-    let (more, less) = (a.median.max(b.median), a.median.min(b.median));
-    if label == Label::NoLargeChange && more - less < LEAST_MS && half_more(more, less) {
-        text.push_str(" The difference is under a second, which steward does not name.");
-    }
-    if !apart {
+    let label = if !by(NOTICED) {
+        if ratio(NOTICED.0) {
+            text.push_str(" The difference is under a second, which steward does not name.");
+        }
+        Label::NoLargeChange
+    } else if !apart {
         text.push_str(OVERLAP);
-    } else if label != Label::NoLargeChange && a.low <= b.high && b.low <= a.high {
-        text.push_str(" They overlap by at most one in five values of a side.");
-    }
+        Label::Unclear
+    } else if !by(CLEAR) {
+        text.push_str(
+            " steward calls it a change only when one side is more than twice the other and two seconds more.",
+        );
+        Label::Unclear
+    } else {
+        if a.low <= b.high && b.low <= a.high {
+            text.push_str(" They overlap by at most one in five values of a side.");
+        }
+        match slower {
+            true => Label::LikelyRegression,
+            false => Label::LikelyFaster,
+        }
+    };
     Judgement {
-        label: if apart { label } else { Label::Unclear },
+        label,
         sides: Some((b, a)),
         days_left: None,
         text,
