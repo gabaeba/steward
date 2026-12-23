@@ -106,7 +106,8 @@ fn norm_dir(dir: &str) -> String {
 /// Index of the existing PATH entry that contains `location`, if any.
 fn path_index(location: &str, path_entries: &[PathEntry]) -> Option<usize> {
     let loc = norm_dir(location);
-    let (parent, _) = loc.rsplit_once('/')?;
+    // A PATH entry that ends with `/` gives `/usr/bin//git`.
+    let parent = loc.rsplit_once('/')?.0.trim_end_matches('/');
     path_entries
         .iter()
         .position(|e| e.exists && norm_dir(&e.dir) == parent)
@@ -299,7 +300,7 @@ mod tests {
                 "/home/u/.nvm/versions/node/v22.11.0/bin/node",
                 "22.11.0",
             ),
-            tool("git", "/usr/bin/git", "2.47.1"),
+            tool("git", "/usr/bin//git", "2.47.1"),
             tool(
                 "node",
                 "/home/u/.nvm/versions/node/v20.18.1/bin/node",
@@ -328,7 +329,7 @@ mod tests {
         assert!(multiple_installations(&comps[..2], &path).is_none());
         assert_eq!(
             on_path(&comps, &path),
-            ["tool:git:/usr/bin/git", "tool:node:/usr/bin/node"]
+            ["tool:git:/usr/bin//git", "tool:node:/usr/bin/node"]
         );
     }
 

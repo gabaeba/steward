@@ -2,7 +2,11 @@
 //! each came from, and the versions of tools it asks for (ADR-033). Holds no address, token, integrity
 //! hash or path from a file.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::{Deserialize, Serialize};
+
+use crate::version::{Scheme, compare};
 
 /// The last reading of one repository, stored as JSON.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +132,27 @@ pub struct Project {
     pub unread: Vec<String>,
 }
 
+impl Project {
+    /// The packages its lock file has in more than one version, by name, each with its versions from the
+    /// oldest on. Often necessary, so it says nothing about the project.
+    pub fn several_versions(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut all: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for p in &self.packages {
+            all.entry(&p.name).or_default().extend(p.version.as_deref());
+        }
+        let several = all.into_iter().filter(|(_, versions)| versions.len() > 1);
+        several
+            .map(|(name, versions)| {
+                let mut versions: Vec<&str> = versions.into_iter().collect();
+                versions.sort_by(|a, b| {
+                    compare(Scheme::Semver, a, b).unwrap_or(std::cmp::Ordering::Equal)
+                });
+                (name, versions)
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     /// Relative to the repository.
@@ -235,6 +260,37 @@ pub fn places(alike: &[&Demand]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packages_in_several_versions_from_the_oldest() {
+        let package = |name: &str, version: Option<&str>, origin| Package {
+            name: name.into(),
+            version: version.map(String::from),
+            origin,
+            used_by: Vec::new(),
+        };
+        let project = Project {
+            manager: Manager::Cargo,
+            dir: ".".into(),
+            lock: None,
+            members: Vec::new(),
+            packages: vec![
+                package("syn", Some("2.0.100"), Origin::Public),
+                package("syn", Some("10.0.0"), Origin::Public),
+                package("syn", Some("1.0.109"), Origin::Public),
+                package("once", Some("1.0.0"), Origin::Public),
+                package("twice", Some("1.0.0"), Origin::Public),
+                package("twice", Some("1.0.0"), Origin::Git),
+                package("declared", None, Origin::Unnamed),
+            ],
+            covers_others: false,
+            unread: Vec::new(),
+        };
+        assert_eq!(
+            project.several_versions(),
+            [("syn", vec!["1.0.109", "2.0.100", "10.0.0"])]
+        );
+    }
 
     #[test]
     fn demands_that_ask_for_the_same_are_told_once() {

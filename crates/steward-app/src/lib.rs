@@ -20,6 +20,7 @@ pub mod apply;
 pub mod authorize;
 pub mod check;
 pub mod dependencies;
+pub mod health;
 pub mod maintain;
 pub mod policy;
 mod products;

@@ -25,7 +25,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 
 | Crate | Owns | Must not |
 |---|---|---|
-| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds) | do IO or depend on an OS |
+| `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan) | do IO or depend on an OS |
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers) | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
@@ -579,6 +579,30 @@ git, a download address, a local folder and "registry not known" are told apart,
 from a lock file is kept. Names must be ones the ecosystem accepts, versions SemVer, requirements
 plain ranges.
 
+## Environment diagnostics (`steward_app::health`, `core::project`)
+
+`steward health --repo NAME` (`health::of_repository`):
+
+1. The entry must be readable, and its last reading one that `Repositories::allows`. The scan is the latest of the environment
+   the entry names (`Store::find_environment`). Without one every demand is "not known".
+2. `project::compared(demands, scan)` is pure. Without `ScanReport::tool_search`, or with a tools capability that is not
+   available, it answers "not known" for all. Else each demand gets one answer: fits, a problem (notice or info) or not known.
+   The rules are in ADR-033 items 10 to 12.
+3. `Env::install` is the comparison for every tool: the installs of that name in the order of the search, which of them is
+   first on PATH, and whether one did not answer. A version with a pre-release is not compared with a range.
+4. `Env::rust` asks rustup when there is one: `toolchain` compares names in `packages.rustup`, with an optional platform after
+   them, and `Env::least` takes the nearest demand for Rust at or above the manifest's folder, else the default toolchain. A
+   file that was not read counts there and makes the answer "not known". A `rustc` that is neither beside a `rustup` nor a
+   link to one is another Rust. When it comes first on PATH both have to fit; one that fits gives an info, and otherwise it
+   is rustup's answer.
+5. `Env::together` looks at each folder that asks for a tool: its own `engines` and `packageManager`, and the version files of the
+   nearest folder that has one for the tool. When each fits something and nothing fits all, that is a line of its own.
+6. Lines of `left_out` that can have hidden a demand (`repo::hides_demands`: a manifest, a folder in the cloud, a limit) are
+   listed as not known.
+
+The items of a finding hold no time and no scan number, so a mark stays valid until a version, a path or a demand changes.
+`Project::several_versions` and `project::pins` give the two kinds of information.
+
 ## Settings (`steward_app::settings`)
 
 One JSON file, `config.json` in the platform's configuration directory
@@ -611,6 +635,9 @@ for that environment (`expected_findings`). A finding counts as expected only
 while its current sorted items equal the stored ones
 (`steward_store::is_expected`); any change shows it again. `health` lists
 expected findings apart, and `scan` counts only the others.
+
+`steward health --repo NAME --expect <id>` does the same for a repository's finding, in
+`expected_repository_findings`. The database deletes those marks with the repository's reading.
 
 ## Export
 

@@ -653,9 +653,19 @@ async fn control_characters_in_tool_output_are_stripped() {
             ok(r#"{"dependencies": {"ev\u001b[2Jil": {"version": "1.0\u009b31m\u202e"}}}"#)
         }
         (CARGO, ["install", ..]) => ok("cr\u{1b}]0;x\u{7}ate v1.0.0\u{202e}:\n    bin\n"),
+        ("/bin/sh", ["-c", script, ..]) if script.starts_with("# steward-locate") => {
+            let found = String::from_utf8(fixture("sim/locate-ubuntu-nvm.txt")).unwrap();
+            let dir = "/opt/ev\u{1b}il";
+            ok(format!("P\t1\t{dir}\nC\tuv\t{dir}/uv\t{dir}/uv\n{found}"))
+        }
+        ("/opt/ev\u{1b}il/uv", ["--version"]) => ok("uv 0.11.2\n"),
         _ => ubuntu(program, args),
     });
     let r = scan(&exec).await;
+    // The key of the tool and the one that says it is on PATH are cleaned alike.
+    let uv = "tool:uv:/opt/evil/uv".to_string();
+    assert_eq!(by_key(&r, &uv).version.as_deref(), Some("0.11.2"));
+    assert!(r.tool_search.as_ref().unwrap().on_path.contains(&uv));
     let npm = by_key(&r, &format!("npm:{NPM22}:ev[2Jil"));
     assert_eq!(
         (npm.name.as_str(), npm.version.as_deref()),

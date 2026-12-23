@@ -245,7 +245,12 @@ tools) steward keeps the file, the tool and a version, a range or a name from a 
 any text in `.nvmrc`. What is not a version is not kept and not shown, only that it is none. These files say
 nothing about packages, so nothing about them changes what a check may send, and none of it is sent.
 
-An export leaves out a reading that `repositories.json` does not allow any more, and stops when that file
+`steward health --repo` compares this with the last scan. It starts no program and looks at no repository: no tool is
+asked for its version inside a project, where the project could decide which program answers.
+The findings a user marked as expected are stored with the repository's reading and deleted with it. They hold what the
+finding said: files of the repository, versions, and where a tool was found.
+
+An export leaves out a reading that `repositories.json` does not allow any more, with its marks, and stops when that file
 is invalid.
 
 A package counts as public only when its lock file names the public registry for it, or, in a pnpm project,
@@ -683,6 +688,11 @@ and cannot change a classification or start an action.
   when it is public, also when that dependency is a private project. Its own name stays.
 - The answers about a repository's packages stay in the database when the repository is removed or becomes
   professional, up to 90 days after they expired. They name public packages, not the repository.
+- `steward health --repo` does not see what decides inside the project's folder: a `rustup override`, `RUSTUP_TOOLCHAIN`,
+  files in folders above the repository, a shell's setup, or a version manager that switches there. It compares with what
+  the last scan found and says so. In Windows a scan looks only on PATH, so a version that nvm, fnm or Volta keeps elsewhere
+  is not found. That rustup installs a missing toolchain by itself is its default; steward does not read whether it is off.
+- Programs of Windows on a distro's PATH do not count as found in that distro.
 - Any program running as the user can write `authorizations.json`, as it can `policies.json`
   and the settings: a valid entry it adds is honoured by the next `steward maintain`, which
   still lists each action with its authorization and asks before it runs anything.

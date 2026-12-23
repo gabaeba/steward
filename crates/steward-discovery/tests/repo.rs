@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use steward_core::repo::{Demand, Manager, Project, Reading};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::repo::{
-    CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, host_folder,
-    made_without, parse, read_file, read_host, read_wsl, select, wsl_folder,
+    CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, hides_demands,
+    host_folder, made_without, parse, read_file, read_host, read_wsl, select, wsl_folder,
 };
 
 fn fixture(name: &str) -> String {
@@ -1046,6 +1046,7 @@ async fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
         (".nvmrc", "22.1.0+hunter2", NO),
         (".nvmrc", "22.1.0-hunter2", NO),
         (".nvmrc", "1234567890", NO),
+        (".nvmrc", "22.1.2.3", NO),
         (".nvmrc", "24.0.0-rc.1", "24.0.0-rc.1"),
         (".nvmrc", "22.x", "22.x"),
         (".tool-versions", "rust 1.100.1-aarch64-apple-darwin", NO),
@@ -1223,6 +1224,33 @@ async fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
     );
 }
 
+/// Which lines about what was left out make a statement about versions of tools incomplete.
+#[tokio::test]
+async fn what_was_left_out_can_have_asked_for_a_tool() {
+    let hides = |r: &Reading| -> Vec<String> {
+        let left = r.left_out.iter().filter(|l| hides_demands(l));
+        left.map(|l| l.file.clone()).collect()
+    };
+    let lock = "version = 4\n[[package]]\nname = \"a b\"\nversion = \"1.0.0\"\n";
+    let r = parsed(&[
+        ("Cargo.toml", "damaged"),
+        ("a/package.json", "damaged"),
+        ("b/package.json", "{\"dependencies\": {\"a b\": \"1\"}}"),
+        ("Cargo.lock", lock),
+        ("pnpm-lock.yaml", "damaged"),
+    ]);
+    assert_eq!(r.left_out.len(), 5);
+    assert_eq!(hides(&r), ["Cargo.toml", "a/package.json"]);
+    // Another repository is not a part of this one, and most have folders far down.
+    let d = Distro::with(
+        b"f 1 n/.git\0f 2 a:b/package.json\0d 0 1/2/3/4/5/6/7/8/9\0",
+        b"",
+    );
+    let r = read_wsl(&d, HOME_X, &["client".into()]).await.unwrap();
+    assert_eq!(r.left_out.len(), 4);
+    assert_eq!(hides(&r), ["a:b/package.json"]);
+}
+
 /// rustup reads the old file where a folder has both.
 #[test]
 fn the_old_toolchain_file_counts_where_there_are_both() {
@@ -1273,7 +1301,7 @@ async fn files_with_versions_change_nothing_else_of_a_reading() {
     assert_eq!(
         told,
         [
-            ".: tools (files that name them are at paths steward does not accept: 2)",
+            ".: tools (files that name versions of tools are at paths steward does not accept: 1)",
             ".nvmrc: node (a link)",
             "1/2/3/4/5/6/7/8/9/.node-version: node (more than 8 folders down)",
             "x/.tool-versions:  (larger than 64 KiB)",
@@ -1297,7 +1325,7 @@ async fn files_with_versions_change_nothing_else_of_a_reading() {
         told,
         [
             ".:  (401 files name versions of tools; steward reads at most 400)",
-            ".: tools (files that name them are at paths steward does not accept: 1)",
+            ".: tools (files that name versions of tools are at paths steward does not accept: 1)",
         ]
     );
     // 1 MiB of them together.

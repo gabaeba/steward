@@ -16,6 +16,10 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   whether it is personal or professional, and a professional one is not read unless you allow it.
 - `steward repo show` also lists the versions of tools a repository asks for: `rust-toolchain.toml`, `rust-version`,
   `engines`, `packageManager`, `.nvmrc`, `.node-version` and `.tool-versions`. Read a repository again to see them.
+- `steward health --repo <name>` compares those versions with what the latest scan of the repository's own environment
+  found. A finding names the file, what it asks for and what is there, and can be marked as expected. Without a scan the
+  answer is "not known". It also says which other registered repositories pin other versions of a tool.
+- `steward repo show --duplicates` lists the packages a lock file has in several versions.
 - `steward data export` includes the last reading of each registered repository that may still be read.
 - `steward check --repo <name>` asks about the packages of a registered personal repository, after printing
   every name it would send and what stays and why. Packages its projects ask for themselves go to their
@@ -31,6 +35,7 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema 12; an older steward refuses the upgraded file. The stored answers of the package
   registries are deleted, so the next check asks them again.
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
+- `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
 - `steward data delete` keeps `repositories.json` and says so.
 
 ## [0.2.0] - 2026-12-22

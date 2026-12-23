@@ -19,7 +19,7 @@ data and settings.
 | `environments` | Lists the host and the WSL distros | No |
 | `inventory` | Shows what the latest scan found | No |
 | `changes` | Compares the latest scan with the previous one | No |
-| `health` | Shows problems from the latest scan | No |
+| `health` | Shows problems from the latest scan, and with `--repo` what a registered repository asks for and the scan did not find | No |
 | `capabilities` | Shows what each part of the scan could and could not do | No |
 | `check` | Asks about newer versions and security advisories | Yes |
 | `updates`, `explain` | Label the updates and give the reasons | No |
@@ -280,6 +280,7 @@ steward repo list
 steward repo scan                   # reads all of them, or the ones you name
 steward repo show my-app            # the packages its projects ask for themselves
 steward repo show my-app --all --search react
+steward repo show my-app --duplicates   # packages in several versions in one lock file
 steward repo remove my-app          # forgets it; the folder is not touched
 ```
 
@@ -341,8 +342,45 @@ the `repo` commands, `--repo` and the export with an error that names the entry.
 | `public_npm_registry` | `true` confirms that its pnpm projects use npm's public registry. Only on a personal one |
 | `public_scopes` | npm scopes whose packages are public, such as `["@me"]` for its own. Only on a personal one |
 
-When you remove an entry, change its path or take `read_offline` away, its last reading is deleted by
+When you remove an entry, change its path or take `read_offline` away, its last reading and its marks are deleted by
 the next `repo` command.
+
+### Compare a repository with its environment
+
+```bash
+steward scan                                # what is there; for a distro: steward scan --wsl Ubuntu-26.04
+steward repo scan my-app                    # what the project asks for
+steward health --repo my-app
+steward health --repo my-app --expect project.node
+steward repo show my-app --duplicates
+```
+
+`health --repo` compares the versions of tools a repository asks for with what the latest scan of its own environment
+found, and shows when both were made. A repository in a WSL distro is compared with that distro, never with Windows. It
+runs nothing and contacts nothing. `--repo` can be repeated.
+
+When everything fits it says so in one line below the times. Otherwise there is one finding for each tool, with every file
+that asks for it:
+
+```text
+my-app: read 2026-12-22T20:10:04Z (3 minutes ago), host scanned 2026-12-22T20:05:51Z (7 minutes ago)
+  notice: node: nothing the scan found fits [project.node]
+    - 20 (.nvmrc): nothing found fits
+    - >=18 (engines in package.json): 24.19.0 at C:\Program Files\nodejs\node.exe
+    - found: 24.19.0 at C:\Program Files\nodejs\node.exe (first on PATH)
+    - in Windows a scan looks only on PATH, not in the folders of version managers
+```
+
+| It says | It means |
+|---|---|
+| notice | Nothing the scan found fits, the tool was not found, `rust-version` is newer than what the toolchain file gives, or two files of one folder each fit something and nothing fits both |
+| info | It works by itself or depends on something a scan does not see: rustup installs a missing toolchain at the next build, another install comes first on PATH, or Corepack, pnpm, yarn or a version manager can pick the version inside the project |
+| not known | There is no scan, a part of it failed, a tool did not answer, a file could not be read, or the file has a name such as `lts/*`, whose version is not known offline |
+
+`--expect` marks a finding as expected until one of its lines changes, and `--unexpect` takes that back. Removing the
+repository deletes its marks. Two more things are shown as information: tools that other registered repositories of the same
+environment pin to other versions, and how many packages a lock file has in several versions, which `repo show --duplicates`
+lists.
 
 ### Check a repository online
 

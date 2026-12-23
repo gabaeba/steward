@@ -64,7 +64,8 @@ pub fn unread(file: &str, why: &str) -> Demand {
 /// Files of [`FILES`] at paths steward does not accept: how many there are, and no name, since a name that was
 /// cleaned can be the one of another file.
 pub fn at_odd_paths(count: usize) -> Demand {
-    let why = format!("files that name them are at paths steward does not accept: {count}");
+    let why =
+        format!("files that name versions of tools are at paths steward does not accept: {count}");
     demand(".", DemandKind::VersionFile, "tools", Err(why))
 }
 

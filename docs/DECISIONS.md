@@ -1377,3 +1377,32 @@ nothing in ADR-032: nothing of this is ever sent.
 8. A repository's finding can be marked as expected. The marks are kept with the repository's reading and not with an
    environment, since an environment that was never scanned has no row. The database deletes them with the reading: when the
    repository is removed or moved, or may not be read any more. A new reading keeps them.
+9. `steward health --repo <name>` compares the last reading with the latest stored scan of the environment the
+   repository's entry names, and shows when both were made. A repository in a distro is compared with that distro, never
+   with Windows. It starts nothing, looks at no repository and contacts nothing. `steward health` alone is unchanged.
+10. It says "found", never "installed" or "missing". A scan looks on PATH and in the usual folders of version managers, in
+    Windows only on PATH. No finding is a warning: what an override, a shell's setup or a version manager does in the
+    project's folder is not seen, so steward is never certain that something is broken.
+    - Notice: nothing that was found fits, nothing was found, `rust-version` is newer than what the toolchain file gives, or
+      each demand of one folder fits something and nothing fits all of them.
+    - Info: one that fits was found and another comes first on PATH; none is on PATH, not all fit, and no version file says
+      which one a version manager picks (for npm, pnpm and yarn the one for Node counts, since they come with it); rustup
+      does not have the toolchain, which it installs by itself at the next build unless that is turned off; rustup has one
+      that fits and it is not the default; rustup and another Rust that comes first on PATH were found and only one of them
+      fits; the version is one that Corepack, pnpm, yarn, Volta, asdf, mise or pyenv can pick inside the project, while a
+      scan runs outside of it.
+    - Not known, and not a finding: no scan, a part of it that failed, a tool that did not answer, a version that cannot be
+      compared, and names whose version is not known offline (`lts/*`, `node`, and `stable` without rustup).
+11. There is at most one finding for each tool, with a line for each demand, the ones that fit too, and then what was found.
+    So `engines` and `.nvmrc` stand together. Everything that fits prints nothing.
+12. When rustup was found, demands for Rust are compared with rustup: a toolchain by its name, and `rust-version` with the
+    toolchain file nearest to its folder, without one with the default toolchain. `stable` that is 1.100.1 is not the
+    toolchain `1.100.1`, and rustup would install that one. `rust-version` is a least version, not a requirement of Cargo's
+    (`^1.85` would refuse 2.0). When another Rust comes first on PATH, both are asked: when both fit nothing is printed,
+    when one does that is one info, and when none does it is what rustup says. Which one runs is not claimed: only rustup
+    reads a toolchain file, and a shell's setup usually puts it first, which a scan does not see. Two earlier versions of
+    this rule tried to say it and were wrong in one case or another. Without rustup the compilers are compared.
+13. Packages in several versions, and tools that other registered repositories of the environment pin to other versions, are
+    information and not findings: one line each, and `steward repo show NAME --duplicates` for the packages. They cannot be
+    marked as expected, since a mark would keep the name of another repository after that one was removed or withdrawn. Only
+    toolchain files, version files and `packageManager` count as pinned: one version can fit two ranges.

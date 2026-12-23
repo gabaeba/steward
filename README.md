@@ -39,6 +39,8 @@ can:
   repositories you register, and which of them have updates or security
   advisories, with `steward repo` and `steward check --repo` on the
   [command line](docs/COMMAND_LINE.md#registered-repositories).
+  `steward health --repo` says whether the versions of Rust, Node or a package
+  manager a project asks for are there.
 
 steward has a window and a command line for Windows, macOS and Linux. It keeps
 its data on your computer. There is no account and no telemetry, and it goes

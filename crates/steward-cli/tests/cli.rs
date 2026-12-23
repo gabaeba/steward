@@ -213,6 +213,10 @@ fn scan_twice_then_read_everything_as_json() {
         .iter()
         .find(|e| e["selector"] == local.as_str())
         .unwrap();
+    // What `health --repo` needs of every platform's scan.
+    let search = &own_export["scans"][0]["tool_search"];
+    assert!(!search["on_path"].as_array().unwrap().is_empty());
+    assert!(search["no_answer"].is_array());
     assert_eq!(own_export["scans"].as_array().unwrap().len(), 2);
     let file = dir.path().join("export.json");
     let written = json(
@@ -869,6 +873,192 @@ fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
     }
     out.sort();
     out
+}
+
+/// `steward health --repo` with the real binary: a made-up repository against a made-up scan of the
+/// environment steward runs in.
+#[test]
+fn a_repository_is_compared_with_the_scan_of_its_environment() {
+    use steward_core::{
+        Capability, CapabilityStatus, Component, ComponentKind, Environment, Machine, ScanReport,
+        ToolSearch,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let repo = dir.path().join("app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::write(repo.join(".nvmrc"), "20\n").unwrap();
+    let manifest =
+        r#"{"engines": {"node": ">=18"}, "packageManager": "pnpm@9.1.0+sha512.hunter2"}"#;
+    std::fs::write(repo.join("package.json"), manifest).unwrap();
+    let crates = ["1.0.9", "2.0.1"].map(|v| {
+        format!(
+            "[[package]]\nname = \"syn\"\nversion = \"{v}\"\n\
+             source = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
+        )
+    });
+    std::fs::write(
+        repo.join("Cargo.lock"),
+        format!("version = 4\n{}", crates.concat()),
+    )
+    .unwrap();
+    let before = tree(&repo);
+    assert!(steward(&db, &["repo", "add", repo.to_str().unwrap(), "--personal"]).0);
+    let health = ["health", "--repo", "app"];
+    let (ok, _, stderr) = steward(&db, &health);
+    assert!(
+        !ok && stderr.contains("run `steward repo scan app`"),
+        "{stderr}"
+    );
+    assert!(steward(&db, &["repo", "scan"]).0);
+
+    // Never scanned: not known, and no failure.
+    let (ok, text, stderr) = steward(&db, &health);
+    assert!(
+        ok && text.contains(" never scanned\n")
+            && text.contains("  not known: ")
+            && text.contains(" has not been scanned; run `steward scan")
+            && text.contains("    - node 20 (.nvmrc)\n    - node >=18 (engines in package.json)\n")
+            && text.contains("    - pnpm 9.1.0 (packageManager in package.json)\n")
+            && text.contains(
+                "  in several versions: 1 package in Cargo.lock (steward repo show app --duplicates)\n"
+            )
+            && !text.contains("not found"),
+        "{text}{stderr}"
+    );
+    let (ok, _, stderr) = steward(
+        &db,
+        &["health", "--repo", "app", "--expect", "project.node"],
+    );
+    assert!(
+        !ok && stderr.contains("no finding \"project.node\" for app"),
+        "{stderr}"
+    );
+    let (ok, _, stderr) = steward(&db, &["health", "--repo", "app", "--env", "host"]);
+    assert!(!ok && stderr.contains("cannot be used with"), "{stderr}");
+
+    let mut store = steward_store::Store::open(&db).unwrap();
+    let machine = Machine {
+        id: "steward-test-machine".into(),
+        identity_stable: true,
+        hostname: None,
+        hardware: Default::default(),
+    };
+    store.save_machine(&machine).unwrap();
+    let local = steward_discovery::local_selector();
+    let environment = match local.strip_prefix("wsl:") {
+        Some(distro) => Environment::wsl("steward-test-machine", distro),
+        None => Environment::host("steward-test-machine"),
+    };
+    let node = Component {
+        key: "tool:node:/n/node".into(),
+        kind: ComponentKind::Tool,
+        name: "node".into(),
+        version: Some("18.19.1".into()),
+        source: "tools".into(),
+        install_hint: None,
+        location: Some("/n/node".into()),
+        canonical: None,
+        publisher: None,
+        ecosystem: None,
+        package_id: None,
+        package_version: None,
+        scheme: None,
+        candidate: None,
+    };
+    let scan = ScanReport {
+        environment,
+        started_at_ms: steward_core::text::now_ms(),
+        duration_ms: 1,
+        os: None,
+        resources: Default::default(),
+        capabilities: vec![Capability::new("tools", CapabilityStatus::Available)],
+        components: vec![node],
+        findings: Vec::new(),
+        tool_search: Some(ToolSearch {
+            on_path: vec!["tool:node:/n/node".into()],
+            no_answer: vec!["pnpm".into()],
+        }),
+    };
+    store.save_scan(&scan).unwrap();
+    drop(store);
+
+    let (ok, text, stderr) = steward(&db, &health);
+    assert!(
+        ok && text.contains(
+            "  notice: node: nothing the scan found fits [project.node]\n    - 20 (.nvmrc): nothing found \
+             fits\n    - >=18 (engines in package.json): 18.19.1 at /n/node\n    - found: 18.19.1 at /n/node \
+             (first on PATH)\n"
+        ) && text.contains("  not known: the scan found a pnpm that did not say its version\n")
+            && !text.contains("hunter2"),
+        "{text}{stderr}"
+    );
+    let found = json(&db, &["health", "--repo", "app", "--json"])["repositories"][0].clone();
+    assert_eq!(
+        (&found["name"], &found["environment"]),
+        (&"app".into(), &local.into())
+    );
+    assert!(found["read_at"].is_string() && found["scanned_at"].is_string());
+    assert_eq!(found["findings"][0]["id"], "project.node");
+    assert_eq!(found["not_known"][0]["tool"], "pnpm");
+    assert_eq!(
+        found["several_versions"][0]["packages"][0]["versions"][1],
+        "2.0.1"
+    );
+    assert_eq!(found["other_repositories"], Value::Array(Vec::new()));
+
+    // Marked, it is expected, also after the next reading; and removed again.
+    let marked = json(
+        &db,
+        &[
+            "health",
+            "--repo",
+            "app",
+            "--json",
+            "--expect",
+            "project.node",
+        ],
+    );
+    assert_eq!(
+        marked["repositories"][0]["findings"],
+        Value::Array(Vec::new())
+    );
+    assert!(steward(&db, &["repo", "scan"]).0);
+    let (ok, text, _) = steward(&db, &health);
+    assert!(
+        ok && text
+            .contains("  expected (marked): node: nothing the scan found fits [project.node]\n")
+            && !text.contains("notice:"),
+        "{text}"
+    );
+    let stored = json(&db, &["data", "export"]);
+    assert_eq!(
+        stored["repositories"][0]["expected_findings"][0]["finding_id"],
+        "project.node"
+    );
+    let (ok, text, _) = steward(
+        &db,
+        &["health", "--repo", "app", "--unexpect", "project.node"],
+    );
+    assert!(
+        ok && text.contains("Removed the expected mark") && text.contains("notice:"),
+        "{text}"
+    );
+    let (ok, _, stderr) = steward(
+        &db,
+        &["health", "--repo", "app", "--unexpect", "project.node"],
+    );
+    assert!(
+        !ok && stderr.contains("not marked as expected for app"),
+        "{stderr}"
+    );
+
+    let (ok, text, _) = steward(&db, &["repo", "show", "app", "--duplicates"]);
+    assert!(
+        ok && text.contains("      syn 1.0.9  indirect\n      syn 2.0.1  indirect\n"),
+        "{text}"
+    );
+    assert_eq!(tree(&repo), before, "the repository is unchanged");
 }
 
 /// `steward repo` from registering to removing, on made-up repositories in a temporary folder.

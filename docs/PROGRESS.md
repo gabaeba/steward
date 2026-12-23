@@ -1534,6 +1534,41 @@ replaced by a simpler and stricter one, and the fourth review looked at that rul
 that its second look added are fixed or in the known limitations of `SECURITY.md`. The last two fixes have tests and
 were not reviewed again.
 
+## Phase 4, milestone 3: environment diagnostics (2026-12-22)
+
+ADR-033: `steward health --repo`, `steward repo show --duplicates`, the readers for what a repository asks for, what a
+scan keeps about PATH and silent tools, schema 12.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | not run |
+| `cargo clippy --all-targets --locked -- -D warnings` | pass, whole workspace | pass, core, discovery, store, app and cli |
+| `cargo test --locked` | pass, whole workspace: 460 passed, 4 ignored | pass, the same five crates: 354 passed, 2 ignored |
+| `cargo build --workspace --locked`, `cargo deny check` | pass | not run |
+
+Compared for real, with a temporary database and settings file and a fresh scan of this PC and of Ubuntu-26.04 in it: this
+repository and another Cargo workspace from Windows, and this one again as `/mnt/d/...` in the distro.
+
+| What | Result |
+|---|---|
+| Rust 1.100.1 in `rust-toolchain.toml` and 1.100 as `rust-version`, in both repositories and both environments | found, so three lines are printed for each: the times, that everything was found, and the packages in several versions |
+| Packages in several versions in the three `Cargo.lock` files | 48, 46 and 59, each name and version equal to an independent reading of the file |
+| A made-up project with `.nvmrc`, `engines`, `packageManager`, `lts/*` and Rust 1.99.0, in both environments | one finding for each tool with the versions that are there: Node and rustup in Windows, two Nodes of nvm, their npm, Corepack's pnpm and rustup in the distro |
+| Time of `steward health --repo` for two repositories, debug build, three runs | 61 ms each |
+| Database with one scan of each environment and the three readings | 524 KiB |
+| Git status, and time and size of every tracked file, before and after | unchanged |
+
+No real Node project was compared, and the comparison was not run on macOS or a native Linux.
+
+84 new rules were each broken once in a copy of the sources, and a test failed for every one; so did 91 older ones on
+the files that changed, and twelve protections of the shell scripts, on Linux.
+
+Every part was reviewed in a fresh context before its push, and the fixes were reviewed too. The review of the reader found
+ten small defects, such as a token behind a hyphen kept as a version. The one of the stored facts found a serious one that
+`steward health` already had: a tool in a PATH folder written with a slash at its end counted as not on PATH. The one of the
+comparison found four serious ones. Three were about Rust, where the output said which of two Rusts runs. That rule was
+replaced twice by a simpler one, and it now claims nothing about it.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

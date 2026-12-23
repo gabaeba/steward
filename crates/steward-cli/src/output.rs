@@ -14,6 +14,7 @@ use steward_app::check::{
     self, CheckReport, ItemReport, OPERATING_SYSTEM, Plan, RUNTIME, support_text, wrapped,
 };
 use steward_app::dependencies::{Chosen, Dependency, Named};
+use steward_app::health::RepositoryHealth;
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repository};
 use steward_app::settings::UpdateSettings;
@@ -437,16 +438,8 @@ pub fn print_health(
     }
     let mut findings = findings.to_vec();
     findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
-    for f in findings {
-        let tag = match f.severity {
-            Severity::Warning => "WARNING",
-            Severity::Notice => "notice",
-            Severity::Info => "info",
-        };
-        println!("{tag}: {} [{}]", f.summary, f.id);
-        for i in f.items {
-            println!("  - {i}");
-        }
+    for f in &findings {
+        print!("{}", finding_text(f, ""));
     }
     if !failed.is_empty() {
         let ids: Vec<&str> = failed.iter().map(|c| c.id.as_str()).collect();
@@ -460,6 +453,112 @@ pub fn print_health(
     for f in expected {
         println!("expected (marked): {} [{}]", f.summary, f.id);
     }
+}
+
+/// A finding with its items, each line after `indent`.
+fn finding_text(f: &Finding, indent: &str) -> String {
+    let tag = match f.severity {
+        Severity::Warning => "WARNING",
+        Severity::Notice => "notice",
+        Severity::Info => "info",
+    };
+    let mut out = format!("{indent}{tag}: {} [{}]\n", f.summary, f.id);
+    for i in &f.items {
+        out.push_str(&format!("{indent}  - {i}\n"));
+    }
+    out
+}
+
+pub fn print_repository_health(all: &[RepositoryHealth], now_ms: i64, json: bool) {
+    if json {
+        let one = |h: &RepositoryHealth| {
+            let mut v = json!(h.entry);
+            v["read_at"] = json!(format_utc(h.read_at_ms));
+            v["scanned_at"] = json!(h.scanned_at_ms.map(format_utc));
+            v["demands"] = json!(h.demands);
+            v["findings"] = json!(h.findings);
+            v["expected"] = json!(h.expected);
+            v["not_known"] = json!(h.not_known);
+            v["several_versions"] = json!(h.several_versions);
+            v["other_repositories"] = json!(h.others);
+            v
+        };
+        let all: Vec<Value> = all.iter().map(one).collect();
+        print_json(&json!({ "repositories": all }));
+        return;
+    }
+    for h in all {
+        print!("{}", repository_health_text(h, now_ms));
+    }
+}
+
+fn repository_health_text(h: &RepositoryHealth, now_ms: i64) -> String {
+    let (name, env) = (&h.entry.name, &h.entry.environment);
+    let when = |ms: i64| format!("{} ({} ago)", format_utc(ms), ago(now_ms - ms));
+    let mut out = format!("{name}: read {}", when(h.read_at_ms));
+    out.push_str(&match h.scanned_at_ms {
+        Some(ms) => format!(", {env} scanned {}\n", when(ms)),
+        None => format!(", {env} never scanned\n"),
+    });
+    let mut findings: Vec<&Finding> = h.findings.iter().collect();
+    findings.sort_by_key(|f| std::cmp::Reverse(f.severity));
+    if findings.is_empty() && h.expected.is_empty() && h.not_known.is_empty() {
+        out.push_str(match h.demands.as_deref() {
+            Some([_, ..]) => "  The scan found every version it asks for.\n",
+            _ => "  It asks for no version of a tool.\n",
+        });
+    }
+    for f in findings {
+        out.push_str(&finding_text(f, "  "));
+    }
+    let mut reasons: Vec<&str> = Vec::new();
+    for n in &h.not_known {
+        if !reasons.contains(&n.why.as_str()) {
+            reasons.push(&n.why);
+        }
+    }
+    for why in reasons {
+        out.push_str(&format!("  not known: {why}\n"));
+        for n in h
+            .not_known
+            .iter()
+            .filter(|n| n.why == why && n.places != ".")
+        {
+            let what = match (&n.asks, n.tool.as_str()) {
+                (Some(asks), tool) => format!("{tool} {asks} ({})", n.places),
+                (None, "") => n.places.clone(),
+                (None, tool) => format!("{tool} ({})", n.places),
+            };
+            out.push_str(&format!("    - {what}\n"));
+        }
+    }
+    for f in &h.expected {
+        out.push_str(&format!("  expected (marked): {} [{}]\n", f.summary, f.id));
+    }
+    for d in &h.others {
+        let others = d
+            .others
+            .iter()
+            .map(|o| format!("{} in {}", o.versions.join(" and "), o.name));
+        let others: Vec<String> = others.collect();
+        let here = d.here.join(" and ");
+        out.push_str(&format!(
+            "  {}: {here} here, {}\n",
+            d.tool,
+            others.join(", ")
+        ));
+    }
+    let several = h.several_versions.iter();
+    let several: Vec<String> = several
+        .map(|s| format!("{} in {}", count(s.packages.len(), "package"), s.file))
+        .collect();
+    if !several.is_empty() {
+        out.push_str(&format!(
+            "  in several versions: {} (steward repo show {name} --duplicates)\n",
+            several.join(", ")
+        ));
+    }
+    out
 }
 
 pub fn print_capabilities(env: &Environment, scan: &StoredScan, json: bool) {
@@ -2055,7 +2154,7 @@ pub fn print_repository_scans(results: &[(Repository, repos::Outcome)], json: bo
     for (r, o) in results {
         match o {
             repos::Outcome::Read(s) => {
-                print!("{}", reading_text(r, s, |_| false));
+                print!("{}", reading_text(r, s, |_| |_: &Package| false));
                 println!("  `steward repo show {}` lists the packages.", r.name);
             }
             repos::Outcome::NotAllowed => println!("{}: not read: {}", r.name, repos::PROFESSIONAL),
@@ -2069,19 +2168,27 @@ pub fn print_repository(
     s: &StoredReading,
     all: bool,
     search: Option<&str>,
+    duplicates: bool,
     json: bool,
 ) {
     let search = search.map(str::to_lowercase);
-    let listed = |p: &Package| {
-        (all || !p.used_by.is_empty())
-            && search
-                .as_deref()
-                .is_none_or(|t| p.name.to_lowercase().contains(t))
+    let listed = |project: &Project| {
+        let several = project.several_versions().into_iter();
+        let several: Vec<String> = several.map(|(name, _)| name.to_string()).collect();
+        let search = search.clone();
+        move |p: &Package| {
+            (all || duplicates || !p.used_by.is_empty())
+                && (!duplicates || several.binary_search(&p.name).is_ok())
+                && search
+                    .as_deref()
+                    .is_none_or(|t| p.name.to_lowercase().contains(t))
+        }
     };
     if json {
         let mut v = json!(r);
         let mut reading = s.reading.clone();
         for p in &mut reading.projects {
+            let listed = listed(p);
             p.packages.retain(listed);
         }
         v["read_at"] = json!(format_utc(s.read_at_ms));
@@ -2119,7 +2226,11 @@ fn demand_text(d: &Demand) -> String {
 }
 
 /// A reading in words, with the packages `listed` picks.
-fn reading_text(r: &Repository, s: &StoredReading, listed: impl Fn(&Package) -> bool) -> String {
+fn reading_text<F: Fn(&Package) -> bool>(
+    r: &Repository,
+    s: &StoredReading,
+    listed: impl Fn(&Project) -> F,
+) -> String {
     let mut out = format!(
         "{}: {}, read {}\n",
         r.name,
@@ -2146,6 +2257,7 @@ fn reading_text(r: &Repository, s: &StoredReading, listed: impl Fn(&Package) -> 
                 p.members.join(", ")
             }
         ));
+        let listed = listed(p);
         for p in p.packages.iter().filter(|p| listed(p)) {
             let mut about: Vec<String> = Vec::new();
             for u in &p.used_by {

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub mod diff;
 pub mod evidence;
 pub mod findings;
+pub mod project;
 pub mod range;
 pub mod repo;
 pub mod text;

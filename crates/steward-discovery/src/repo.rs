@@ -83,6 +83,7 @@ const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
 const TOO_MANY_FOLDERS: &str = "only the first 20000 folders were searched";
 const PROFESSIONAL: &str = "registered as professional, not read";
+const INDIRECT: &str = "indirect packages, since a professional folder can be what needs them";
 const ODD_ENTRIES: &str =
     "entries left out for a name, a version or a folder steward does not accept";
 
@@ -360,10 +361,7 @@ fn reading(
             p.unread.retain(|m| !apart.holds(m));
         }
         if dropped > 0 {
-            let why = format!(
-                "indirect packages, since a professional folder can be what needs them: {dropped}"
-            );
-            left_out.push(LeftOut::new(".", why));
+            left_out.push(LeftOut::new(".", format!("{INDIRECT}: {dropped}")));
         }
     }
     let more = left_out.len().saturating_sub(MAX_LEFT_OUT);
@@ -396,6 +394,20 @@ fn hides_scopes(l: &LeftOut) -> bool {
             file_name(f),
             "package.json" | "package-lock.json" | "pnpm-lock.yaml"
         ),
+    }
+}
+
+/// Whether what was left out can have asked for the version of a tool.
+pub fn hides_demands(l: &LeftOut) -> bool {
+    // A whole folder, or a path cut before its name.
+    let anything = [FOLDER_NOT_HERE, ODD_PATH].contains(&l.why.as_str());
+    match l.file.as_str() {
+        _ if anything => true,
+        "." => l.why != TOO_DEEP && !l.why.starts_with(INDIRECT),
+        // Entries that are left out are packages; the rest of the file was read.
+        f => {
+            matches!(file_name(f), "Cargo.toml" | "package.json") && !l.why.starts_with(ODD_ENTRIES)
+        }
     }
 }
 
@@ -527,12 +539,12 @@ pub struct Selection {
 pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     let mut out = Selection::default();
     let withheld = Withheld::new(withheld);
-    let (mut good, mut odd) = (Vec::new(), 0);
+    let (mut good, mut odd) = (Vec::new(), Vec::new());
     for e in entries {
         if relative(&e.path) {
             good.push(e);
         } else if e.kind != Kind::Git && is_version_file(file_name(&e.path)) {
-            odd += 1;
+            odd.push(e.path.as_str());
         } else if e.kind != Kind::Git && limit(file_name(&e.path)).is_some() {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
@@ -633,6 +645,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             out.files.push((path, size));
         }
     }
+    let odd = odd.into_iter().filter(|p| !hidden(p)).count();
     if odd > 0 {
         out.unread.push(demands::at_odd_paths(odd));
     }

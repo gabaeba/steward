@@ -11,6 +11,7 @@ use steward_app::apply::{self, Cancel};
 use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::CheckOptions;
 use steward_app::dependencies::{self, Named};
+use steward_app::health;
 use steward_app::maintain;
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repositories};
@@ -81,10 +82,18 @@ enum Command {
         env: Option<String>,
     },
     /// Show diagnostics from the latest scan.
+    ///
+    /// With --repo it compares the versions of tools a registered repository asks for (rust-toolchain.toml,
+    /// rust-version, engines, packageManager, .nvmrc, .node-version, .tool-versions) with what the latest
+    /// scan of that repository's own environment found. It works from the last `steward repo scan` and the
+    /// last `steward scan`, runs nothing and contacts nothing.
     Health {
         /// Environment (default: the one steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Option<String>,
+        /// A registered repository (repeatable), instead of an environment.
+        #[arg(long, value_name = "NAME", conflicts_with = "env")]
+        repo: Vec<String>,
         /// Mark this finding of the latest scan as expected. It shows again if its items change.
         #[arg(long, value_name = "FINDING_ID", conflicts_with = "unexpect")]
         expect: Option<String>,
@@ -334,6 +343,9 @@ enum RepoCommand {
         /// Only packages with this in their name, without case.
         #[arg(long, value_name = "TEXT")]
         search: Option<String>,
+        /// Only packages that a lock file has in more than one version, whoever needs them.
+        #[arg(long)]
+        duplicates: bool,
     },
     /// Forget a repository and its reading. Its folder is not touched.
     Remove { name: String },
@@ -472,9 +484,16 @@ fn main() -> Result<()> {
         Command::Changes { env } => changes(&db, &selector(env), cli.json),
         Command::Health {
             env,
+            repo,
             expect,
             unexpect,
-        } => health(&db, &selector(env), expect, unexpect, cli.json),
+        } => {
+            if repo.is_empty() {
+                health(&db, &selector(env), expect, unexpect, cli.json)
+            } else {
+                repository_health(&db, &config()?, &repo, expect, unexpect, cli.json)
+            }
+        }
         Command::Check {
             env,
             repo,
@@ -686,6 +705,55 @@ fn health(
         }
     }
     output::print_health(&env, &scans[0], &open, &expected, json);
+    Ok(())
+}
+
+/// `steward health --repo`: each named repository against its own environment.
+fn repository_health(
+    db: &Path,
+    config: &Path,
+    names: &[String],
+    expect: Option<String>,
+    unexpect: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let repos = Repositories::load(&repos::path(config))?;
+    if names.len() > 1 && (expect.is_some() || unexpect.is_some()) {
+        bail!("--expect and --unexpect are for one repository");
+    }
+    let store = repos::store(&repos, db)?;
+    let all = |names: &[String]| {
+        let one = |n: &String| health::of_repository(&repos, store.as_ref(), n);
+        names.iter().map(one).collect::<Result<Vec<_>>>()
+    };
+    let mut found = all(names)?;
+    if let Some(store) = &store
+        && let Some(id) = expect.as_ref().or(unexpect.as_ref())
+    {
+        let h = &found[0];
+        let (env, path, name) = (&h.entry.environment, &h.entry.path, &h.entry.name);
+        if expect.is_some() {
+            let mut known = h.findings.iter().chain(&h.expected);
+            let f = known.find(|f| f.id == *id).with_context(|| {
+                format!("no finding {id:?} for {name}; see `steward health --repo {name}`")
+            })?;
+            store.mark_expected_in(env, path, f)?;
+        } else if !store.unmark_expected_in(env, path, id)? {
+            bail!("{id:?} is not marked as expected for {name}");
+        }
+        found = all(names)?;
+        if !json {
+            println!(
+                "{}",
+                if expect.is_some() {
+                    format!("Marked {id} as expected; it shows again if its items change.")
+                } else {
+                    format!("Removed the expected mark from {id}.")
+                }
+            );
+        }
+    }
+    output::print_repository_health(&found, now_ms(), json);
     Ok(())
 }
 
@@ -1305,7 +1373,12 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
                 );
             }
         }
-        RepoCommand::Show { name, all, search } => {
+        RepoCommand::Show {
+            name,
+            all,
+            search,
+            duplicates,
+        } => {
             let repos = Repositories::load(&file)?;
             let r = repos.find(&name)?;
             let store = repos::store(&repos, db)?;
@@ -1318,7 +1391,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
                     r.name
                 )
             })?;
-            output::print_repository(r, &last, all, search.as_deref(), json);
+            output::print_repository(r, &last, all, search.as_deref(), duplicates, json);
         }
         RepoCommand::Remove { name } => {
             let gone = repos::remove(&file, db, &name)?;
