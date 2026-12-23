@@ -609,6 +609,15 @@ fn no_part_of_a_secret_is_kept() {
         ),
         ("hunter2", JSON, "\t\"password\":\n\t\t\"a:hunter2\","),
         ("hunter2", JSON, "\"tokens\":\n[\n  \"hunter2\"\n],"),
+        // A name in a list has its value in the next line, a line that was switched off still has its own, and a quote
+        // without an end hides nothing.
+        (
+            "hunter2",
+            JSON,
+            "\"args\": [\n  \"password\",\n  \"hunter2\"\n],",
+        ),
+        ("hunter2", PS, "# $env:ACME = 'hunter2'"),
+        ("hunter2", SH, "echo it's\ncat <<EOF\nhunter2\nEOF"),
         // By its form, under a name that says nothing.
         (
             "9f86d081884c7d659a2feaa0c55ad015",
@@ -742,6 +751,16 @@ fn what_stands_beside_a_secret_stays() {
         ),
         (TEXT, "password:\nnext: 1", "password:\nnext: 1"),
         (
+            TEXT,
+            "password = it's\nnext = 1",
+            "password = [left out]\nnext = 1",
+        ),
+        (
+            TEXT,
+            "x = ghp_Zx8Qm2Lk5Vb7Nc1W=ghp_Zx8Qm2Lk5Vb7Nc1W \\\n  y\nnext",
+            "x = [left out]\nnext",
+        ),
+        (
             JSON,
             "\"tokens\": [\n  \"hunter2\"\n],\n\"next\": 1",
             "\"tokens\": [left out]\n\"next\": 1",
@@ -824,6 +843,8 @@ fn harmless_lines_stay() {
                 "ignore = *.log, /target, node_modules/",
                 "token = \"\"",
                 "secrets = []",
+                "sort: token\nvalue: dark",
+                "- b:\n    password:\n- c: 1",
             ][..],
         ),
         (
@@ -880,6 +901,8 @@ fn harmless_lines_stay() {
                 "export ACME_ON=true",
                 "export ACME_OTHER=\"$ACME_DATA\"",
                 "export ACME_NONE=",
+                "export API_TOKEN=",
+                "if [ -n \"$API_TOKEN\" ]; then",
                 "PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\w\\$ '",
                 "    xterm-color|*-256color) color_prompt=yes;;",
                 "if [ -f ~/.bash_aliases ]; then",

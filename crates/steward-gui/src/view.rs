@@ -36,12 +36,14 @@ use steward_online::http::Https;
 
 use crate::assets::{self, Icon, icon, icon_sized};
 use crate::input::{Changed, TextInput};
+use crate::model::files::{Part, Side};
 use crate::model::repositories::{Known, View};
 use crate::model::{self, Busy, Column, Data, EnvData, HistoryFilter, Op, Page, Selection, Sort};
 use crate::theme::{self, Palette, Token};
 
 mod dialogs;
 mod editor;
+mod files;
 mod pages;
 mod prefs;
 mod repositories;
@@ -102,6 +104,16 @@ enum Msg {
     },
     /// Check online for one registered repository, by name.
     CheckRepository(String),
+    /// Opens a registered configuration file, by name, or goes back to the list of them.
+    File(Option<String>),
+    /// What the opened file shows.
+    FilePart(Part),
+    /// The newer (`true`) or the older side of its comparison.
+    FileSide(bool, Side),
+    /// The snapshot whose text it shows.
+    FileText(i64),
+    /// Compares these registered files with their newest snapshots, or takes new ones.
+    WorkOnFiles(Vec<String>, files::Work),
     /// Opens the disclosure of an action or reinstall, by id.
     Review(String),
     /// Approve and run, by id: the yes to what the panel shows.
@@ -335,6 +347,7 @@ pub struct Root {
     /// The parts of pages that are shown although they start hidden.
     unfolded: HashSet<&'static str>,
     repos: repositories::Repos,
+    files: files::Files,
     editor: editor::Editor,
     /// A settings change made while dragging, saved shortly after the last one.
     unsaved: bool,
@@ -563,6 +576,7 @@ impl Root {
             menu_shut: None,
             unfolded: HashSet::new(),
             repos: repositories::Repos::new(packages, cx),
+            files: files::Files::new(cx),
             editor: editor::Editor::new(theme_name, hex),
             unsaved: false,
             save_seq: 0,
@@ -627,6 +641,7 @@ impl Root {
         self.menu = None;
         if page != self.page {
             self.close_repository();
+            self.close_file();
             self.page = page;
             self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
@@ -937,6 +952,9 @@ impl Root {
         self.refresh(cx);
         // After the rest, so the window does not wait for it.
         self.reload_repositories(window, cx);
+        if self.page == Page::Files {
+            self.reload_files(window, cx);
+        }
         cx.notify();
         if first && self.settings.scan_on_launch {
             self.start_scan(window, cx);
@@ -959,6 +977,9 @@ impl Root {
         if !self.repos.open_shows(&self.selection) {
             self.close_repository();
         }
+        if !self.files.open_shows(&self.selection) {
+            self.close_file();
+        }
         self.save_settings();
         self.refresh(cx);
     }
@@ -968,14 +989,16 @@ impl Root {
             Msg::Page(p) => {
                 self.dialog = None;
                 self.show(p);
-                if p == Page::Repositories {
-                    self.close_repository();
+                match p {
+                    Page::Repositories => self.close_repository(),
+                    Page::Files => self.close_file(),
+                    _ => {}
                 }
                 if model::reload_on_entry(p, &self.busy()) {
-                    if p == Page::Repositories {
-                        self.reload_repositories(window, cx);
-                    } else {
-                        self.reload(window, cx);
+                    match p {
+                        Page::Repositories => self.reload_repositories(window, cx),
+                        Page::Files => self.enter_files(window, cx),
+                        _ => self.reload(window, cx),
                     }
                 }
             }
@@ -1069,6 +1092,11 @@ impl Root {
                 self.expect_in_repository(entry, finding, on, window, cx);
             }
             Msg::CheckRepository(name) => self.check_repository(name, window, cx),
+            Msg::File(name) => self.open_file(name, window, cx),
+            Msg::FilePart(part) => self.show_part(part),
+            Msg::FileSide(newer, side) => self.choose_side(newer, side),
+            Msg::FileText(id) => self.choose_snapshot(id),
+            Msg::WorkOnFiles(names, work) => self.work_on_files(names, work, window, cx),
             Msg::CheckForUpdates => self.check_for_updates(window, cx),
             Msg::InstallUpdate => self.install_update(window, cx),
             Msg::Review(id) => {
@@ -1116,7 +1144,7 @@ impl Root {
             deleting: self.busy,
             updating: self.updating(),
             acting: self.acting.is_some(),
-            reading: self.repos.reading.is_some(),
+            reading: self.repos.reading.is_some() || self.files.working.is_some(),
         }
     }
 
@@ -2098,6 +2126,7 @@ impl Root {
             Page::Changes => Icon::Changes,
             Page::Health => Icon::Health,
             Page::Repositories => Icon::Git,
+            Page::Files => Icon::File,
             Page::Updates => Icon::Updates,
             Page::Actions => Icon::Actions,
             Page::Policies => Icon::Policies,
@@ -2203,8 +2232,9 @@ impl Root {
         match self.page {
             Page::Settings => return self.settings_home(cx),
             Page::Section(s) => return self.settings_section(s, cx),
-            // Repositories can be registered and read before the first scan.
+            // Repositories and files can be registered and read before the first scan.
             Page::Repositories => return self.repositories_page(cx),
+            Page::Files => return self.files_page(cx),
             _ if self.data.is_none() => return self.nothing_yet(cx),
             _ => {}
         }
@@ -2215,7 +2245,7 @@ impl Root {
             Page::Updates => self.updates_page(cx),
             Page::Actions => self.actions_page(cx),
             Page::Policies => self.policies_page(cx),
-            Page::Health | Page::Repositories | Page::Settings | Page::Section(_) => {
+            Page::Health | Page::Repositories | Page::Files | Page::Settings | Page::Section(_) => {
                 self.health(cx)
             }
         }
@@ -2328,10 +2358,10 @@ impl Render for Root {
         let sidebar = (!self.narrow).then(|| self.sidebar(cx));
         let header = self.header(header_side, cx);
         let problems = self.problems(cx);
-        // The inventory and a repository's packages scroll inside their own list, which draws only the rows
-        // in view.
+        // The inventory, a repository's packages and the lines of a file scroll inside their own list, which
+        // draws only the rows in view.
         let fixed = self.page == Page::Inventory && self.data.is_some()
-            || self.shows_packages() && !self.short;
+            || (self.shows_packages() || self.shows_lines()) && !self.short;
         let page = self.page(cx);
         let column = div()
             .flex()

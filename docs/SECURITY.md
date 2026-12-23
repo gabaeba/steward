@@ -57,7 +57,7 @@ nothing it does not have to, and keep what it learns local.
 | Desktop window ↔ a theme file the user imports | Untrusted. At most 64 KiB is read and parsed as JSON; it must have steward's marker, a name (control and direction characters removed, 60 characters at most) and nine `#rrggbb` colors, and nothing else in it is used (`steward_app::appearance::import_theme`). It names no file, address or font, so it can change only colors, and text stays readable whatever they are. The same checks apply to custom themes in the settings file. An export goes only where the save dialog says. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
 | steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: five file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
-| steward ↔ a registered configuration file | Only a file in `files.json`, only in `steward file status`, `snapshot` and `diff`, offline. Refused by name when it usually holds secrets. Its content goes through one filter before anything else sees it, and only what the filter lets through is stored, shown or exported. Nothing is ever written into it (see "Registered configuration files"). |
+| steward ↔ a registered configuration file | Only a file in `files.json`, only in `steward file status`, `snapshot` and `diff` and with the buttons on its page in the window, offline. Refused by name when it usually holds secrets. Its content goes through one filter before anything else sees it, and only what the filter lets through is stored, shown or exported. Nothing is ever written into it (see "Registered configuration files"). |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
 | AI providers, privileged execution, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
 
@@ -307,7 +307,8 @@ What is read:
 
 - Only a file you registered with `steward file add` or in `files.json`, one by one. steward never looks for
   configuration files.
-- Only when you ask: `steward file status`, `snapshot` and `diff`. Nothing runs in the background.
+- Only when you ask: `steward file status`, `snapshot` and `diff`, or a button on the page in the window. Nothing
+  runs in the background, and opening the page reads no registered file.
 - Only a regular file on this disk of at most 1 MiB, at its registered real path. `steward file add` follows a
   link once and stores where it leads; a path that leads through a link later is refused. A link to a network share, which is
   also what a distro's files are for Windows, is refused without following it, since following it would start the distro. A folder, a device, a pipe,
@@ -343,12 +344,13 @@ of each file by default (`history.snapshots_per_file`). They are part of an expo
 stops when `files.json` is invalid.
 
 The filter of today runs again on every stored snapshot before it is shown, compared or exported, so text that an earlier
-steward let through is not repeated. Every `steward file` command also writes such text again without it.
+steward let through is not repeated. Every `steward file` command, and Compare and Take a snapshot in the
+window, also write such text again without it.
 
 Deleting: `steward file remove` deletes the snapshots of a file. SQLite overwrites deleted text (`secure_delete`), and
 steward then moves its write-ahead log into the database and empties it. When another program has the database open that is not
-possible, and the command says so; the next `steward file` command clears it. Every `file` command deletes the snapshots of files
-that are not in `files.json` any more, and says that it did. Without a `files.json` it deletes nothing: the list can be lost, or
+possible, and the command says so; the next `steward file` command clears it. Every `file` command, and the window's two
+buttons, delete the snapshots of files that are not in `files.json` any more, and say so. Without a `files.json` it deletes nothing: the list can be lost, or
 `--config` can name another folder. If a secret did get into a snapshot, remove the file from steward this way, and change the secret.
 
 Nothing about these files is ever sent. They have no part in an online check. steward never writes to one: there is no restore and
@@ -804,7 +806,8 @@ and cannot change a classification or start an action.
 - Of a file that mixes line ends steward does not compare which line has which, and says so.
 - Text deleted from the database can still be in the file system's free space, on an SSD in blocks that only the drive can reach, in backups, and in
   exports you made.
-- When an entry of `files.json` was removed by hand, its snapshots stay in the database until the next `steward file` command.
+- When an entry of `files.json` was removed by hand, the window shows nothing of its snapshots any more, but they stay in the
+  database until the next `steward file` command, or until Compare or Take a snapshot is pressed there for any file.
 - `snap --version` and `snap list` talk to snapd, which may be
   socket-activated.
 - Chocolatey appends to `C:\ProgramData\chocolatey\logs\chocolatey.log` on

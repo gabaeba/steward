@@ -1140,15 +1140,16 @@ fn snapshots_are_kept_per_file_up_to_the_limit() {
             .unwrap()
             .is_empty()
     );
+    // The clock was ahead before: the time is that of the newest one all the same.
+    let (format, text) = kept("later");
+    let new = store.save_snapshot("host", "/y.conf", 1, &format, &text, 3);
+    let later = new.unwrap().unwrap().id;
     let files = store.snapshot_files().unwrap();
     let files: Vec<_> = files
         .iter()
         .map(|f| (f.path.as_str(), f.count, f.newest, f.newest_ms))
         .collect();
-    assert_eq!(
-        files,
-        [("/x.conf", 3, ids[8], 4), ("/y.conf", 3, ids[9], 4)]
-    );
+    assert_eq!(files, [("/x.conf", 3, ids[8], 4), ("/y.conf", 3, later, 1)]);
 }
 
 /// Deleting overwrites the text in the file, and the log is emptied. With texts of many sizes, since a large

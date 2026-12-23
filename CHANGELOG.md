@@ -39,6 +39,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   desktop or any other text file, and shows what changed: against the file as it is now, or between two snapshots. It reads a
   file only when you ask, never writes to one and never sends anything about one. What looks like a secret is left out before
   anything is stored, and files that usually hold secrets are refused. `docs/SECURITY.md` says what the filter cannot recognize.
+- A Config files page in the window. It lists the registered files, compares them with their newest snapshots when you ask, takes new
+  snapshots, and shows what changed between two of them or since the last one, and the text of each. Adding and removing files stays in
+  `steward file`.
 - `history.snapshots_per_file` sets how many snapshots of a file are kept, 50 by default. `steward data export` includes the
   snapshots of the files that are registered.
 

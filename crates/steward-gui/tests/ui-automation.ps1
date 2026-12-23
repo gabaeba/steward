@@ -10,14 +10,16 @@ started), starts the release `steward-gui` on the second display without taking 
 lists every control that has an Invoke, Toggle, SelectionItem, ExpandCollapse or Value pattern,
 selects each section and environment and checks the view followed, opens a finding, marks it as
 expected, takes that back with Undo, with -Repositories opens every registered repository with all its
-parts, looks at the list of a check of one, and marks a finding there, expands every update group and checks its evidence, opens the
+parts, looks at the list of a check of one, and marks a finding there, with -Files opens every registered configuration file with its
+parts and selects, expands every update group and checks its evidence, opens the
 list of what an online check sends from Overview and from Updates and cancels it (nothing is sent:
 the database is unchanged and the window has no TCP connection), switches the mode and the theme,
 sets every setting and checks the settings file, searches, opens each action's disclosure on
 Actions and closes it, selects every history filter, visits Policies, closes the window and checks
 the exit code. It never presses Send this list, Check for updates, an Install control, Approve
-and run or Read for a repository (the helper that presses controls refuses "Send this list" and any name
-starting with "Approve and run" or "Read "), and never opens a release-notes link. The settings file turns system notifications off, so no
+and run, Read for a repository, or Compare and Take a snapshot for a file unless -ReadFiles is given (the helper that
+presses controls refuses "Send this list" and any name starting with "Approve and run", "Read ", "Take a snapshot" or "Compare "
+and a file), and never opens a release-notes link. The settings file turns system notifications off, so no
 notification is shown. On Windows 11 every action through UI Automation (Invoke, Toggle, Select)
 brings steward to the front, while reading the tree does not (measured 2026-12-17). So run it
 through own-desktop.ps1 with -AllowFocus -Dialogs: on a desktop of its own it disturbs nobody. Run
@@ -44,6 +46,13 @@ Copy this repositories.json beside the temporary settings file, so the Repositor
 show. With -Database: a copy of a database that has readings of them. The file itself is never opened, and
 no repository is read.
 
+.PARAMETER Files
+Copy this files.json beside the temporary settings file, so the Config files page has something to show. With -Database: a
+copy of a database that has snapshots of them. The files it names are not read, unless -ReadFiles is given.
+
+.PARAMETER ReadFiles
+Also press Compare and Take a snapshot, which read the files -Files names. Only for made-up files.
+
 .PARAMETER Dialogs
 Also press Export data and Delete all steward data, whose native dialogs take the focus, and
 cancel them. Only when nobody else is using the computer.
@@ -60,6 +69,8 @@ param(
     [string]$Database,
     [string]$Policies,
     [string]$Repositories,
+    [string]$Files,
+    [switch]$ReadFiles,
     [switch]$Dialogs,
     [switch]$AllowFocus,
     [int]$Display = 1
@@ -96,9 +107,31 @@ $db = Join-Path $tmp 'steward.db'
 $config = Join-Path $tmp 'config.json'
 $proc = $null
 
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class Description {
+  [ComImport, Guid("ff48dba4-60ef-4201-aa87-54103eef594e")] class Client { }
+  [ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface ICondition { }
+  // Only the methods up to the last one used; their order is that of UIAutomationClient.h.
+  [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IAutomation {
+    void A1(); void A2(); void A3(); IElement ElementFromHandle(IntPtr window); void A5(); void A6(); void A7(); void A8(); void A9(); void A10();
+    void A11(); void A12(); void A13(); void A14(); void A15(); void A16(); void A17(); void A18(); void A19(); void A20();
+    ICondition CreatePropertyCondition(int property, [MarshalAs(UnmanagedType.Struct)] object value); }
+  [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)] interface IElement {
+    void E1(); void E2(); IElement FindFirst(int scope, ICondition condition); void E4(); void E5(); void E6(); void E7();
+    [return: MarshalAs(UnmanagedType.Struct)] object GetCurrentPropertyValue(int property); }
+  // UIA_NamePropertyId, TreeScope_Descendants, UIA_FullDescriptionPropertyId
+  public static string Of(IntPtr window, string name) {
+    var client = (IAutomation)new Client();
+    var found = client.ElementFromHandle(window).FindFirst(4, client.CreatePropertyCondition(30005, name));
+    return found == null ? null : found.GetCurrentPropertyValue(30159) as string; }
+}
+'@
+
 # A window run by this script never shows a system notification.
 [System.IO.File]::WriteAllText($config, '{ "notifications": { "enabled": false } }')
 if ($Repositories) { Copy-Item -LiteralPath $Repositories -Destination (Join-Path $tmp 'repositories.json') }
+if ($Files) { Copy-Item -LiteralPath $Files -Destination (Join-Path $tmp 'files.json') }
 if ($Policies) { Copy-Item -LiteralPath $Policies -Destination (Join-Path $tmp 'policies.json') }
 $hasData = $Database -or -not $NoScan
 
@@ -140,13 +173,17 @@ try {
         $c = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $name)
         $win.FindFirst($Scope::Descendants, $c)
     }
+    # What a screen reader says after the name. .NET's own automation classes are older than this property.
+    function Get-Description([string]$name) { [Description]::Of([IntPtr]$win.Current.NativeWindowHandle, $name) }
     function Get-Pattern($e, $pattern) {
         $o = $null
         if ($e.TryGetCurrentPattern($pattern, [ref]$o)) { $o } else { $null }
     }
     # Activates a control by name through whichever pattern it has. Approve and run is never
-    # pressed: it would run a package manager. Nor is what goes online or reads a repository.
+    # pressed: it would run a package manager. Nor is what goes online or reads a repository, or a file without
+    # -ReadFiles.
     function Invoke-Named([string]$name) {
+        if (-not $ReadFiles -and $name -match '^Take a snapshot|^Compare .+ with ') { Write-Fail "refused to press '$name'"; return $false }
         if ($name.StartsWith('Approve and run') -or $name.StartsWith('Read ') -or $name -eq 'Send this list') { Write-Fail "refused to press '$name'"; return $false }
         $e = Find-Named $name
         if (-not $e) { Write-Fail "no control named '$name'"; return $false }
@@ -241,7 +278,7 @@ try {
     Add-Controls
     $sections = [ordered]@{
         'Overview' = 'Overview'; 'Inventory' = 'Software inventory'; 'Changes' = 'Changes'; 'Health' = 'System health'
-        'Repositories' = 'Repositories'
+        'Repositories' = 'Repositories'; 'Config files' = 'Configuration files'
         'Updates' = 'Updates'; 'Actions' = 'Maintenance actions'; 'Policies' = 'Maintenance policies'; 'Settings' = 'Settings'
     }
     foreach ($s in $sections.Keys) {
@@ -382,6 +419,54 @@ try {
             Start-Sleep -Milliseconds 900
             if (Find-Named $mark) { Write-Pass "Undo took back '$mark'" } else { Write-Fail "'$mark' did not come back" }
         } else { Write-Output 'note: no repository with a finding to mark' }
+    }
+
+    if ($Files) {
+        # Every registered file, opened with its parts and selects. Looking changes nothing.
+        $registered = (Get-Content (Join-Path $tmp 'files.json') -Raw -Encoding utf8 | ConvertFrom-Json).files
+        $hashBefore = (Get-FileHash -LiteralPath $db).Hash
+        function Open-Files {
+            if (Find-Named 'Back to config files') { Invoke-Named 'Back to config files' | Out-Null } else { Invoke-Named 'Section Config files' | Out-Null }
+            Start-Sleep -Milliseconds 700
+        }
+        function Test-File([string]$n) {
+            Open-Files
+            Add-Controls
+            $stored = (Get-Description "File $n") -match '\d+ snapshots?, '
+            if (-not (Invoke-Named "File $n")) { return }
+            Start-Sleep -Milliseconds 900
+            if (-not (Test-Heading $n)) { Write-Fail "'File $n' did not open"; return }
+            Add-Controls
+            foreach ($v in 'Text', 'Changes') {
+                if (-not (Find-Named "Show $v")) { $parts = 'without parts'; continue }
+                $parts = 'with its parts'
+                if (-not (Invoke-Named "Show $v") -or -not (Test-Selected "Show $v")) { Write-Fail "Show $v of $n is not selected" }
+                Add-Controls
+                foreach ($select in $(if ($v -eq 'Text') { 'Snapshot to show' } else { 'Compare from', 'Compare to' })) { if (Find-Named $select) { Test-Select $select } }
+            }
+            if ($stored -eq ($parts -eq 'with its parts')) { Write-Pass "File $n opened $parts" } else { Write-Fail "File $n has a snapshot: $stored, but opened $parts" }
+        }
+        foreach ($r in $registered) { Test-File $r.name }
+        if ((Get-FileHash -LiteralPath $db).Hash -eq $hashBefore) { Write-Pass 'the database is unchanged after looking at every file' }
+        else { Write-Fail 'the database changed while looking at files' }
+        if ($ReadFiles) {
+            Open-Files
+            Invoke-Named 'Compare the listed files with their newest snapshots' | Out-Null
+            Start-Sleep -Milliseconds 2500
+            Add-Controls
+            # The row of a file says how it was: its description is where a screen reader has it.
+            $said = @($registered | ForEach-Object { Get-Description "File $($_.name)" })
+            if (@($said | Where-Object { $_ -match '^(Changed|No change|No visible change|Failed|Not read|No snapshot yet)\. ' }).Count -eq $registered.Count) { Write-Pass "every row says how its file was: $(($said | ForEach-Object { ($_ -split '\. ')[0] }) -join ', ')" }
+            else { Write-Fail "a row does not say how its file was: $($said -join ' | ')" }
+            foreach ($r in $registered) { Test-File $r.name }
+            Open-Files
+            $hashBefore = (Get-FileHash -LiteralPath $db).Hash
+            Invoke-Named 'Take a snapshot of the listed files' | Out-Null
+            Start-Sleep -Milliseconds 2500
+            Add-Controls
+            if ((Get-FileHash -LiteralPath $db).Hash -ne $hashBefore) { Write-Pass 'Take snapshots stored something' } else { Write-Fail 'Take snapshots stored nothing' }
+            foreach ($d in 'Dismiss error', 'Dismiss message') { if (Find-Named $d) { Invoke-Named $d | Out-Null } }
+        }
     }
 
     if ($hasData) {

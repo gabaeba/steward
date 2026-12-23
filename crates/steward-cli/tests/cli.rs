@@ -1397,7 +1397,7 @@ fn configuration_files_are_registered_kept_compared_and_removed_without_their_se
 
     // Two of them give nothing, and the others get their snapshot all the same.
     let (ok, text) = run(&["file", "snapshot"]);
-    assert!(!ok && text.contains("2 files were not read"), "{text}");
+    assert!(!ok && text.contains("2 files failed"), "{text}");
     let list = parse(run(&["file", "list", "--json"]).1);
     let counts: Vec<i64> = list["entries"]
         .as_array()

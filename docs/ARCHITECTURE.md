@@ -636,11 +636,16 @@ The way of a file's content:
 
 `Store::save_snapshot` takes only a `Filtered`, and `Store::snapshots` gives one: it runs `config::again` on what the database has. In one
 transaction it compares with the newest snapshot and stores a new one only when the format or the text differs, so two stewards never
-store the same twice. A file is stored under `File::key`, its path without case on Windows. `Files::store`, which every `file` command uses to
-open the database and nothing else does, deletes the snapshots no entry allows (none when there is no `files.json`), writes those again that went
+store the same twice. A file is stored under `File::key`, its path without case on Windows. `Files::store`, which every `file` command and the two buttons of the
+window's page use to open the database and nothing else does, deletes the snapshots no entry allows (none when there is no `files.json`), writes those again that went
 through another filter (`Store::filter_snapshots`; `config::version` is a hash of the filter's source, stored with each), and empties the write-ahead log
 (`Store::erase`). It returns what it deleted or changed, for the user. `files::snapshot` reads both lists again right before it stores, since reading can
 take seconds.
+
+The window's page has its own module, `model::files`: `load` reads `files.json` and the store without `Files::store`, so opening the page reads
+no registered file and writes nothing. Compare and Take a snapshot run `files::look` and `files::snapshot` on a thread of their own as
+`Op::Read`, one at a time with everything else that runs. `Looked` keeps what a file held when it was compared, so that it can be a side of the
+diff; it counts only while the entry and its newest snapshot are the same (`Known::is_about`) and is forgotten when the page is entered again.
 
 `files::compare` gives the changes of the format in words and `linediff::diff`: Myers' algorithm on the lines between the common start and
 end, given up after 1,500 changed lines or 100 million comparisons, when all lines between count as replaced. `Diff::not_known` has the

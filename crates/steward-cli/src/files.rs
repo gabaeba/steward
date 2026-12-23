@@ -148,7 +148,7 @@ fn tell(notes: &[String]) {
 
 fn fail(failed: usize) -> Result<()> {
     if failed > 0 {
-        bail!("{} not read", plural(failed, "file was", "files were"));
+        bail!("{} failed", plural(failed, "file", "files"));
     }
     Ok(())
 }
@@ -308,7 +308,11 @@ fn print_status(looked: &[Looked], json: bool) {
         println!("No file is registered; see `steward file add --help`.");
     }
     for l in looked {
-        println!("{}: {}", l.file.name, files::state_text(&l.state));
+        println!(
+            "{}: {}",
+            l.file.name,
+            files::state_text(&l.state, format_utc)
+        );
     }
 }
 
@@ -341,7 +345,7 @@ fn print_taken(taken: &[(File, Outcome)], json: bool) {
         println!("No file is registered; see `steward file add --help`.");
     }
     for (f, o) in taken {
-        println!("{}: {}", f.name, files::outcome_text(o));
+        println!("{}: {}", f.name, files::outcome_text(o, format_utc));
     }
 }
 
@@ -438,7 +442,7 @@ fn print_diff(f: &File, old: &Side, new: &Side, json: bool) {
     }
     for h in &c.diff.hunks {
         println!("@@ line {}, now {} @@", h.old_line, h.new_line);
-        for (kind, line) in files::drawn(h) {
+        for (kind, line) in files::drawn(h, files::ROW) {
             let sign = match kind {
                 Kind::Same => ' ',
                 Kind::Removed => '-',

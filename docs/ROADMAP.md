@@ -400,7 +400,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | What a check sends of a lock file | Direct public dependencies to their registry, all public ones to OSV.dev |
 | Files for configuration snapshots | Git, terminals and PowerShell, WSL, editors, shell startup files, macOS and Linux desktop, any other text file you register |
 | What a snapshot leaves out | In shell files every assigned value that is not known to be harmless, elsewhere what looks like a secret (ADR-035) |
-| The window | Commands first; a Repositories page after milestone 3 (ADR-034). Adding and removing stay commands |
+| The window | Commands first; a Repositories page after milestone 3 (ADR-034) and a Config files page with milestone 4 (ADR-035). Adding and removing stay commands |
 
 | # | Milestone | Accepted when | Status |
 |---|---|---|---|
@@ -408,7 +408,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | 2 | Repositories in the online check: `check`, `updates` and `explain` with `--repo` | a professional repository never adds a name; only proven public names are sent; every request is in the printed list | done on `development` 2026-12-22 (ADR-032, schema 11); checked for real on two Cargo repositories, npm and pnpm with fixtures only |
 | 3 | Environment diagnostics: what a project asks for against what the scan of its environment found | a finding names the file, the demand and what is there; no scan means "not known" | done on `development` 2026-12-22 (ADR-033, schema 12): `steward health --repo`; compared for real for two Cargo repositories, one of them also from a distro; Node and package managers with fixtures and a made-up project only |
 | 3b | The window's Repositories page: findings, updates and packages of each registered repository, Read again, Mark as expected, and an online check of one personal repository | for the same database, settings and registrations the page and the commands say the same; looking changes nothing; a professional repository has no online check | done on `development` 2026-12-22 (ADR-034): the page's model compared with the commands by a script on four databases, the window driven on Windows; no list was sent from it; not opened on Linux or macOS |
-| 4 | Configuration snapshots and diffs of files registered one by one | a value that looks like a secret is never stored; steward never writes to the file | commands done on `development` 2026-12-23 (ADR-035, schema 13), tried with made-up files only; the window's page is next |
+| 4 | Configuration snapshots and diffs of files registered one by one | a value that looks like a secret is never stored; steward never writes to the file | done on `development` 2026-12-23 (ADR-035, schema 13): `steward file` and the window's Config files page; tried with made-up files only, on Windows, from Windows in a distro and on Linux; the window not opened on Linux or macOS |
 | 5 | Performance history from what scans already store | compared only within one environment; never a regression from fewer than five values on each side | planned |
 | 6 | More ecosystems: Yarn, Python, Go, GitHub Actions, Docker | the rules of milestones 1 and 2 for each | planned |
 

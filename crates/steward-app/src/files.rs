@@ -232,7 +232,8 @@ impl Files {
         })
     }
 
-    /// Opens the database, when there is one, and tidies it. Every `file` command does, and no other.
+    /// Opens the database, when there is one, and tidies it. Every `file` command does, and so do the two buttons of the
+    /// window's page; nothing else.
     /// Returns what the user has to know about that, too.
     pub fn store(&self, db: &Path) -> Result<(Option<Store>, Vec<String>)> {
         if !db.exists() {
@@ -435,11 +436,11 @@ pub async fn snapshot(
     let mut results = Vec::new();
     for f in chosen {
         let outcome = match files.now(f, db).await {
-            Err(why) => Outcome::Failed(why),
+            Err(why) => Outcome::Failed(format!("not read: {why}")),
             Ok(now) => match save(config, db, &mut store, f, &now, limit) {
                 Ok(Ok(new)) => Outcome::Taken(new),
                 Ok(Err(same)) => Outcome::Unchanged(same),
-                Err(e) => Outcome::Failed(format!("nothing was stored: {e:#}")),
+                Err(e) => Outcome::Failed(format!("read, but not stored: {e:#}")),
             },
         };
         results.push((f.clone(), outcome));
@@ -495,14 +496,16 @@ pub enum State {
 /// Compares the named files, or all, with their newest snapshots. Takes none.
 pub async fn look(config: &Path, db: &Path, names: &[String]) -> Result<Done<Looked>> {
     let files = Files::load(config)?;
+    // A name that is wrong is an error before anything is tidied.
+    let chosen = files.chosen(names)?;
     let (store, notes) = files.store(db)?;
     let mut results = Vec::new();
-    for f in files.chosen(names)? {
+    for f in chosen {
         let (state, now) = match files.now(f, db).await {
-            Err(why) => (State::Failed(why), None),
+            Err(why) => (State::Failed(format!("not read: {why}")), None),
             Ok(now) => {
                 let state = match files.last(store.as_ref(), f) {
-                    Err(e) => State::Failed(format!("its snapshots cannot be read: {e:#}")),
+                    Err(e) => State::Failed(format!("read, but not its snapshots: {e:#}")),
                     Ok(None) => State::New,
                     Ok(Some(last)) if last.format == now.0 && last.text == now.1 => {
                         State::Unchanged(last)
@@ -559,22 +562,27 @@ pub fn snapshot_json(s: &StoredSnapshot) -> Value {
 /// What steward cannot tell of values that are left out.
 pub const NOT_KNOWN: &str = "steward cannot tell whether that changed";
 
-/// How a file is now, in words.
-pub fn state_text(state: &State) -> String {
+/// How a file is now, in words. `when` writes a time: the window has its own form.
+pub fn state_text(state: &State, when: fn(i64) -> String) -> String {
     match state {
         State::New => "no snapshot yet".into(),
-        State::Unchanged(last) => unchanged_text(last),
+        State::Unchanged(last) => unchanged_text(last, when),
         State::Changed(last) => format!(
             "changed since snapshot {} of {}",
             last.id,
-            format_utc(last.taken_at_ms)
+            when(last.taken_at_ms)
         ),
-        State::Failed(why) => format!("not read: {why}"),
+        State::Failed(why) => why.clone(),
     }
 }
 
-fn unchanged_text(last: &StoredSnapshot) -> String {
-    let since = format_utc(last.taken_at_ms);
+/// Whether something of a snapshot can have changed without steward seeing it.
+pub fn hides_changes(s: &StoredSnapshot) -> bool {
+    s.format.line_ends == LineEnds::Mixed || !s.text.gaps().is_empty()
+}
+
+fn unchanged_text(last: &StoredSnapshot, when: fn(i64) -> String) -> String {
+    let since = when(last.taken_at_ms);
     let gaps = left_out(&last.text).map_or(String::new(), |g| format!("; {g}, and {NOT_KNOWN}"));
     let mixed = match last.format.line_ends {
         LineEnds::Mixed => format!("; {MIXED}"),
@@ -589,15 +597,15 @@ fn unchanged_text(last: &StoredSnapshot) -> String {
 /// What steward cannot tell of a file with several kinds of line ends.
 const MIXED: &str = "it mixes line ends, and steward does not compare which line has which";
 
-/// What came of taking a snapshot, in words.
-pub fn outcome_text(outcome: &Outcome) -> String {
+/// What came of taking a snapshot, in words. `when` as in [`state_text`].
+pub fn outcome_text(outcome: &Outcome, when: fn(i64) -> String) -> String {
     match outcome {
         Outcome::Taken(s) => {
             let gaps = left_out(&s.text).map_or(String::new(), |g| format!("; {g}"));
             format!("snapshot {} taken{gaps}", s.id)
         }
-        Outcome::Unchanged(last) => unchanged_text(last),
-        Outcome::Failed(why) => format!("not read: {why}"),
+        Outcome::Unchanged(last) => unchanged_text(last, when),
+        Outcome::Failed(why) => why.clone(),
     }
 }
 
@@ -697,9 +705,12 @@ impl Comparison {
     }
 }
 
-/// The lines of a hunk for people. A very long one is cut around the first place where it differs from the
-/// line it stands for.
-pub fn drawn(hunk: &Hunk) -> Vec<(Kind, String)> {
+/// The most characters of a line that a list of lines shows.
+pub const ROW: usize = 500;
+
+/// The lines of a hunk for people, at most `longest` characters of each. A longer one is cut around the first place
+/// where it differs from the line it stands for.
+pub fn drawn(hunk: &Hunk, longest: usize) -> Vec<(Kind, String)> {
     let of = |kind: Kind| hunk.lines.iter().filter(move |(k, _)| *k == kind);
     // The first removed line stands for the first added one of the same change, and so on.
     let mut out: Vec<(Kind, String)> = Vec::new();
@@ -724,22 +735,21 @@ pub fn drawn(hunk: &Hunk) -> Vec<(Kind, String)> {
                 let both = std::iter::zip(line.chars(), other.chars());
                 both.take_while(|(a, b)| a == b).count()
             });
-            out.push((*kind, cut(line, at)));
+            out.push((*kind, cut(line, at, longest)));
         }
     }
     out
 }
 
-/// A line of [`Filtered`] for people, at most 500 characters of it from a little before `at`.
-pub fn cut(line: &str, at: usize) -> String {
-    const LONGEST: usize = 500;
-    if line.chars().nth(LONGEST).is_none() {
+/// A line of [`Filtered`] for people, at most `longest` characters of it from a little before `at`.
+pub fn cut(line: &str, at: usize, longest: usize) -> String {
+    if line.chars().nth(longest).is_none() {
         return shown(line);
     }
-    let from = at.saturating_sub(LONGEST / 5);
-    let part: String = line.chars().skip(from).take(LONGEST).collect();
+    let from = at.saturating_sub(longest / 5);
+    let part: String = line.chars().skip(from).take(longest).collect();
     let before = if from > 0 { "\u{2026}" } else { "" };
-    let more = line.chars().nth(from + LONGEST).is_some();
+    let more = line.chars().nth(from + longest).is_some();
     let after = if more { "\u{2026}" } else { "" };
     format!("{before}{}{after}", shown(&part))
 }
@@ -952,7 +962,7 @@ mod tests {
         let Outcome::Failed(why) = &s.snapshot().await[0] else {
             panic!("a refused file was read");
         };
-        assert_eq!(why, REFUSED_NAME);
+        assert_eq!(*why, format!("not read: {REFUSED_NAME}"));
         assert!(matches!(s.status().await, State::Failed(_)));
         assert!(!s.db.exists());
     }
@@ -970,8 +980,14 @@ mod tests {
         s.add(&file, None).await.unwrap();
         assert!(matches!(s.snapshot().await[0], Outcome::Taken(_)));
         assert_eq!(s.shown().len(), 1);
-        // Withdrawn: not read, not shown, and the snapshot goes.
+        // Withdrawn: not read, not shown, also while the snapshot is still there, and then it goes.
         s.repository(&client, r#""kind": "professional""#);
+        let files = s.files();
+        let store = open(&s.db).unwrap();
+        assert_eq!(store.snapshot_files().unwrap().len(), 1);
+        let shown = files.snapshots(Some(&store), &files.list[0]).unwrap();
+        assert!(shown.is_empty());
+        drop(store);
         assert!(matches!(s.snapshot().await[0], Outcome::Failed(_)));
         assert!(s.shown().is_empty());
         s.repository(&client, r#""kind": "personal""#);
@@ -1009,9 +1025,9 @@ mod tests {
         let state = s.status().await;
         assert_eq!(state, State::Unchanged(first.clone()));
         assert!(
-            state_text(&state).contains(NOT_KNOWN),
+            state_text(&state, format_utc).contains(NOT_KNOWN),
             "{}",
-            state_text(&state)
+            state_text(&state, format_utc)
         );
         // Line ends alone are a change.
         s.write("app.conf", "a = 1\r\npassword = other\r\nb = 2\r\n");
@@ -1032,7 +1048,10 @@ mod tests {
         }
         std::fs::remove_file(&gone).unwrap();
         let all = s.snapshot().await;
-        let text = all.iter().map(outcome_text).collect::<Vec<_>>();
+        let text = all
+            .iter()
+            .map(|o| outcome_text(o, format_utc))
+            .collect::<Vec<_>>();
         assert!(text[0].contains(config::MOSTLY_SECRETS), "{text:?}");
         assert!(text[1].contains("is not there"), "{text:?}");
         assert!(matches!(all[2], Outcome::Taken(_)));
@@ -1067,6 +1086,10 @@ mod tests {
             assert!(matches!(s.snapshot().await[0], Outcome::Unchanged(_)));
         }
         std::fs::write(path(&s.config), "{\"files\": []}").unwrap();
+        // A mistyped name is an error before anything is deleted, since an error has no room for that note.
+        let typo = ["ap.conf".to_string()];
+        error(look(&s.config, &s.db, &typo).await);
+        error(snapshot(&s.config, &s.db, &typo, LIMIT).await);
         let (_, notes) = s.files().store(&s.db).unwrap();
         assert!(
             notes.len() == 1 && notes[0].starts_with("Deleted 1 snapshot"),
@@ -1263,7 +1286,7 @@ mod tests {
                 (Kind::Added, long('y')),
             ],
         };
-        let all = drawn(&hunk);
+        let all = drawn(&hunk, ROW);
         assert_eq!(all[0], (Kind::Same, "short".into()));
         for (n, c) in [(1, 'x'), (2, 'y')] {
             let line = &all[n].1;

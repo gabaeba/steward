@@ -1486,3 +1486,6 @@ and proposing changes to configuration files; none of it is part of this milesto
 12. The diff is steward's own code. The crate `similar` (Apache-2.0, no dependencies, maintained) would have done, but about 100 lines, checked against
     a plain table of the longest common subsequence, need no version to follow.
 13. The other commands do not read `files.json`, so an invalid one is an error of the `file` commands and the export only.
+14. The window has a page of its own, Config files, last in the sidebar's Workspace. It has no number there and no row on the Overview: a changed
+    configuration file asks for nothing, and steward does not know that one changed before somebody asks. Opening the page reads no registered
+    file. Adding and removing stay commands, as for repositories (ADR-034 item 3).

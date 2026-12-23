@@ -1050,8 +1050,10 @@ impl Store {
 
     /// Every file that has snapshots.
     pub fn snapshot_files(&self) -> Result<Vec<SnapshotFile>> {
+        // Beside one MAX, SQLite gives a bare column from the row that has it: the time of the newest one, also when
+        // the clock was once ahead.
         let mut stmt = self.conn.prepare(
-            "SELECT environment, path, COUNT(*), MAX(id), MAX(taken_at) FROM config_snapshots
+            "SELECT environment, path, COUNT(*), MAX(id), taken_at FROM config_snapshots
              GROUP BY environment, path ORDER BY environment, path",
         )?;
         let rows = stmt.query_map([], |r| {

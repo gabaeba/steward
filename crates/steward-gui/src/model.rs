@@ -4,6 +4,7 @@
 //! history, what may start while something else runs, and the settings changes behind the
 //! controls. Unit-tested.
 
+pub mod files;
 pub mod repositories;
 
 use std::collections::{HashMap, VecDeque};
@@ -246,6 +247,7 @@ pub enum Page {
     Changes,
     Health,
     Repositories,
+    Files,
     Updates,
     Actions,
     Policies,
@@ -266,6 +268,7 @@ impl Page {
                 Page::Changes,
                 Page::Health,
                 Page::Repositories,
+                Page::Files,
             ],
         ),
         (
@@ -282,6 +285,7 @@ impl Page {
             Page::Changes => "Changes",
             Page::Health => "Health",
             Page::Repositories => "Repositories",
+            Page::Files => "Config files",
             Page::Updates => "Updates",
             Page::Actions => "Actions",
             Page::Policies => "Policies",
@@ -297,6 +301,7 @@ impl Page {
             Page::Changes => "Changes",
             Page::Health => "System health",
             Page::Repositories => "Repositories",
+            Page::Files => "Configuration files",
             Page::Updates => "Updates",
             Page::Actions => "Maintenance actions",
             Page::Policies => "Maintenance policies",
@@ -305,10 +310,13 @@ impl Page {
         }
     }
 
-    /// Read again on entering it: `policies.json` and `repositories.json` are edited by hand, and nothing
-    /// polls.
+    /// Read again on entering it: `policies.json`, `repositories.json` and `files.json` are edited by hand, and
+    /// nothing polls.
     pub fn reloads(self) -> bool {
-        matches!(self, Page::Actions | Page::Policies | Page::Repositories)
+        matches!(
+            self,
+            Page::Actions | Page::Policies | Page::Repositories | Page::Files
+        )
     }
 }
 
@@ -2209,7 +2217,7 @@ pub struct Busy {
     pub updating: bool,
     /// An approved action runs.
     pub acting: bool,
-    /// A registered repository is read.
+    /// Registered repositories or files are read.
     pub reading: bool,
 }
 
@@ -2223,14 +2231,14 @@ pub enum Op {
     Install,
     /// Approve and run.
     Action,
-    /// Read, for a registered repository.
+    /// Read, for a registered repository; Compare and Take a snapshot, for registered files.
     Read,
     Close,
 }
 
 /// Why `op` cannot start now, or `None`. While an action runs nothing else starts and the
-/// window stays open; an action starts only when nothing else runs or is open. The same holds for reading a
-/// repository, except that the window can close: what it read is stored in one step at its end.
+/// window stays open; an action starts only when nothing else runs or is open. The same holds for reading
+/// repositories and files, except that the window can close: what was read of one is stored in one step.
 pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
     use Op::*;
     Some(match op {
@@ -2241,12 +2249,12 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Scan if b.deleting => "Wait for the deletion to finish before scanning.",
         Scan if b.updating => "Wait for the update to finish before scanning.",
-        Scan if b.reading => "Wait until the repository is read before scanning.",
+        Scan if b.reading => "Wait until reading is finished before scanning.",
         Check if b.acting => "Wait for the action to finish before checking online.",
         Check if b.scanning => "Wait for the scan to finish before checking online.",
         Check if b.deleting => "Wait for the deletion to finish before checking online.",
         Check if b.updating => "Wait for the update to finish before checking online.",
-        Check if b.reading => "Wait until the repository is read before checking online.",
+        Check if b.reading => "Wait until reading is finished before checking online.",
         Delete if b.acting => "Wait for the action to finish before deleting data.",
         Delete if b.scanning => "Wait for the scan to finish before deleting data.",
         Delete if b.check_open => {
@@ -2254,14 +2262,14 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Delete if b.deleting => "The deletion is already running.",
         Delete if b.updating => "Wait for the update to finish before deleting data.",
-        Delete if b.reading => "Wait until the repository is read before deleting data.",
+        Delete if b.reading => "Wait until reading is finished before deleting data.",
         Install if b.acting => "Wait for the action to finish before installing.",
         Install if b.scanning => "Wait for the scan to finish before installing.",
         Install if b.check_open => {
             "Wait for the online check to finish, or close its list, before installing."
         }
         Install if b.deleting => "Wait for the deletion to finish before installing.",
-        Install if b.reading => "Wait until the repository is read before installing.",
+        Install if b.reading => "Wait until reading is finished before installing.",
         Action if b.acting => "An action is running; steward runs one at a time.",
         Action if b.scanning => "Wait for the scan to finish before running an action.",
         Action if b.check_open => {
@@ -2269,15 +2277,15 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Action if b.deleting => "Wait for the deletion to finish before running an action.",
         Action if b.updating => "Wait for the update to finish before running an action.",
-        Action if b.reading => "Wait until the repository is read before running an action.",
-        Read if b.acting => "Wait for the action to finish before reading a repository.",
-        Read if b.scanning => "Wait for the scan to finish before reading a repository.",
+        Action if b.reading => "Wait until reading is finished before running an action.",
+        Read if b.acting => "Wait for the action to finish before reading.",
+        Read if b.scanning => "Wait for the scan to finish before reading.",
         Read if b.check_open => {
-            "Wait for the online check to finish, or close its list, before reading a repository."
+            "Wait for the online check to finish, or close its list, before reading."
         }
-        Read if b.deleting => "Wait for the deletion to finish before reading a repository.",
-        Read if b.updating => "Wait for the update to finish before reading a repository.",
-        Read if b.reading => "A repository is already being read.",
+        Read if b.deleting => "Wait for the deletion to finish before reading.",
+        Read if b.updating => "Wait for the update to finish before reading.",
+        Read if b.reading => "Something is already being read.",
         Close if b.updating => {
             "Wait for the update to finish: closing steward now could leave it half replaced."
         }
@@ -4101,7 +4109,7 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "action"),
-                    ("reading", "repository"),
+                    ("reading", "reading is finished"),
                 ],
             ),
             (
@@ -4111,7 +4119,7 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "action"),
-                    ("reading", "repository"),
+                    ("reading", "reading is finished"),
                 ],
             ),
             (
@@ -4122,7 +4130,7 @@ mod tests {
                     ("deleting", "already"),
                     ("updating", "update"),
                     ("acting", "action"),
-                    ("reading", "repository"),
+                    ("reading", "reading is finished"),
                 ],
             ),
             (
@@ -4132,7 +4140,7 @@ mod tests {
                     ("check_open", "online check"),
                     ("deleting", "deletion"),
                     ("acting", "action"),
-                    ("reading", "repository"),
+                    ("reading", "reading is finished"),
                 ],
             ),
             (
@@ -4143,7 +4151,7 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "one at a time"),
-                    ("reading", "repository"),
+                    ("reading", "reading is finished"),
                 ],
             ),
             (
@@ -4242,7 +4250,12 @@ mod tests {
             .collect();
         assert_eq!(
             reloading,
-            [Page::Repositories, Page::Actions, Page::Policies]
+            [
+                Page::Repositories,
+                Page::Files,
+                Page::Actions,
+                Page::Policies
+            ]
         );
     }
 
@@ -4601,7 +4614,12 @@ mod tests {
     /// Entering a page over a file edited by hand reads it again, except while a deletion runs.
     #[test]
     fn entering_a_page_over_a_file_reads_again_unless_deleting() {
-        for page in [Page::Actions, Page::Policies, Page::Repositories] {
+        for page in [
+            Page::Actions,
+            Page::Policies,
+            Page::Repositories,
+            Page::Files,
+        ] {
             assert!(reload_on_entry(page, &Busy::default()), "{page:?}");
             assert!(reload_on_entry(page, &busy("acting")), "{page:?}");
             assert!(!reload_on_entry(page, &busy("deleting")), "{page:?}");

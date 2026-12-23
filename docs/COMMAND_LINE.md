@@ -430,7 +430,7 @@ A reading older than a day gets a note, because the lock files may have changed 
 ## Configuration files
 
 `steward file` keeps snapshots of configuration files and shows what changed. It reads only the files you register, one by
-one, and only when you run one of these commands. It never writes to a file and never sends anything about one.
+one, and only when you run one of these commands or press a button for it in the window. It never writes to a file and never sends anything about one.
 
 ```sh
 steward file add ~/.gitconfig
@@ -475,8 +475,12 @@ steward does not read a file inside a professional repository that it may not re
 }
 ```
 
-When you remove an entry or change its path in the file, its snapshots are deleted by the next `file` command, which says so.
+When you remove an entry or change its path in the file, its snapshots are deleted by the next `file` command, or by the next Compare or Take a snapshot in
+the window, which say so.
 Without a `files.json` nothing is deleted.
+
+The Config files page of the window shows the same files, snapshots and changes. It can compare the files with their newest snapshots
+and take new ones. Adding and removing stay here.
 
 ## Update steward
 
