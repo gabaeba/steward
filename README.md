@@ -37,10 +37,10 @@ can:
 - **Install updates from npm, pipx and uv** after you approve the exact command.
 - **See which packages your projects use**, from the lock files of the
   repositories you register, and which of them have updates or security
-  advisories, with `steward repo` and `steward check --repo` on the
-  [command line](docs/COMMAND_LINE.md#registered-repositories).
-  `steward health --repo` says whether the versions of Rust, Node or a package
-  manager a project asks for are there.
+  advisories. steward also says whether the versions of Rust, Node or a package
+  manager a project asks for are there. Register a repository with `steward repo
+  add` on the [command line](docs/COMMAND_LINE.md#registered-repositories); the
+  window's Repositories page shows the rest.
 
 steward has a window and a command line for Windows, macOS and Linux. It keeps
 its data on your computer. There is no account and no telemetry, and it goes

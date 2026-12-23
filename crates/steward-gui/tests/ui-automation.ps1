@@ -9,14 +9,15 @@ the release `steward` CLI (offline and read-only, host only; WSL distros are lis
 started), starts the release `steward-gui` on the second display without taking focus,
 lists every control that has an Invoke, Toggle, SelectionItem, ExpandCollapse or Value pattern,
 selects each section and environment and checks the view followed, opens a finding, marks it as
-expected, takes that back with Undo, expands every update group and checks its evidence, opens the
+expected, takes that back with Undo, with -Repositories opens every registered repository with all its
+parts, looks at the list of a check of one, and marks a finding there, expands every update group and checks its evidence, opens the
 list of what an online check sends from Overview and from Updates and cancels it (nothing is sent:
 the database is unchanged and the window has no TCP connection), switches the mode and the theme,
 sets every setting and checks the settings file, searches, opens each action's disclosure on
 Actions and closes it, selects every history filter, visits Policies, closes the window and checks
-the exit code. It never presses Send this list, Check for updates, an Install control or Approve
-and run (the helper that presses controls refuses any name starting with "Approve and run"), and
-never opens a release-notes link. The settings file turns system notifications off, so no
+the exit code. It never presses Send this list, Check for updates, an Install control, Approve
+and run or Read for a repository (the helper that presses controls refuses "Send this list" and any name
+starting with "Approve and run" or "Read "), and never opens a release-notes link. The settings file turns system notifications off, so no
 notification is shown. On Windows 11 every action through UI Automation (Invoke, Toggle, Select)
 brings steward to the front, while reading the tree does not (measured 2026-12-17). So run it
 through own-desktop.ps1 with -AllowFocus -Dialogs: on a desktop of its own it disturbs nobody. Run
@@ -38,6 +39,11 @@ Copy this policy file beside the temporary settings file, as policies.json, so a
 for approval and their Approve and run controls appear (listed, never pressed). The file itself
 is never opened.
 
+.PARAMETER Repositories
+Copy this repositories.json beside the temporary settings file, so the Repositories page has something to
+show. With -Database: a copy of a database that has readings of them. The file itself is never opened, and
+no repository is read.
+
 .PARAMETER Dialogs
 Also press Export data and Delete all steward data, whose native dialogs take the focus, and
 cancel them. Only when nobody else is using the computer.
@@ -53,6 +59,7 @@ param(
     [switch]$NoScan,
     [string]$Database,
     [string]$Policies,
+    [string]$Repositories,
     [switch]$Dialogs,
     [switch]$AllowFocus,
     [int]$Display = 1
@@ -91,6 +98,7 @@ $proc = $null
 
 # A window run by this script never shows a system notification.
 [System.IO.File]::WriteAllText($config, '{ "notifications": { "enabled": false } }')
+if ($Repositories) { Copy-Item -LiteralPath $Repositories -Destination (Join-Path $tmp 'repositories.json') }
 if ($Policies) { Copy-Item -LiteralPath $Policies -Destination (Join-Path $tmp 'policies.json') }
 $hasData = $Database -or -not $NoScan
 
@@ -137,9 +145,9 @@ try {
         if ($e.TryGetCurrentPattern($pattern, [ref]$o)) { $o } else { $null }
     }
     # Activates a control by name through whichever pattern it has. Approve and run is never
-    # pressed: it would run a package manager.
+    # pressed: it would run a package manager. Nor is what goes online or reads a repository.
     function Invoke-Named([string]$name) {
-        if ($name.StartsWith('Approve and run')) { Write-Fail "refused to press '$name'"; return $false }
+        if ($name.StartsWith('Approve and run') -or $name.StartsWith('Read ') -or $name -eq 'Send this list') { Write-Fail "refused to press '$name'"; return $false }
         $e = Find-Named $name
         if (-not $e) { Write-Fail "no control named '$name'"; return $false }
         $sel = Get-Pattern $e ([System.Windows.Automation.SelectionItemPattern]::Pattern)
@@ -233,6 +241,7 @@ try {
     Add-Controls
     $sections = [ordered]@{
         'Overview' = 'Overview'; 'Inventory' = 'Software inventory'; 'Changes' = 'Changes'; 'Health' = 'System health'
+        'Repositories' = 'Repositories'
         'Updates' = 'Updates'; 'Actions' = 'Maintenance actions'; 'Policies' = 'Maintenance policies'; 'Settings' = 'Settings'
     }
     foreach ($s in $sections.Keys) {
@@ -285,11 +294,101 @@ try {
         if (Find-Named 'Start the first scan') { Write-Pass 'empty state offers a first scan' } else { Write-Fail 'empty state without Start the first scan' }
     }
 
+    # Waits for the list of what a check sends, says what closes it, and closes it. Nothing is sent.
+    function Test-CheckList([string]$from, [string]$heading) {
+        $answer = $null
+        for ($i = 0; $i -lt 100 -and -not $answer; $i++) {
+            Start-Sleep -Milliseconds 200
+            if (Find-Named 'Send this list') { $answer = 'Cancel' } elseif (Find-Named 'Close the list') { $answer = 'Close the list' }
+        }
+        if (-not $answer) { Write-Fail "$from showed no list within 20 s"; return }
+        $isText = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+        $found = @($win.FindAll($Scope::Descendants, $isText) | Where-Object { $_.Current.Name.StartsWith($heading) })
+        if ($found.Count -eq 1) { Write-Pass "'$from' lists what it sends: '$($found[0].Current.Name)', with '$answer'" }
+        else { Write-Fail 'the list has no heading' }
+        if ($answer -eq 'Cancel' -and -not (Find-Named 'Cancel')) { Write-Fail "'Send this list' without 'Cancel'" }
+        Add-Controls
+        Invoke-Named $answer | Out-Null
+        if ((Find-Named 'Send this list') -or (Find-Named 'Close the list')) { Write-Fail "$answer did not close the list" } else { Write-Pass "$answer closed the list" }
+    }
+
+    if ($Repositories) {
+        # Every registered repository, opened with each of its parts. Looking changes nothing.
+        $registered = (Get-Content (Join-Path $tmp 'repositories.json') -Raw -Encoding utf8 | ConvertFrom-Json).repositories
+        $hashBefore = (Get-FileHash -LiteralPath $db).Hash
+        $isListItem = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)
+        $listed = $false
+        $toMark = $null
+        # Selecting the section that is selected does nothing for UI Automation, so Back leads to the list.
+        function Open-Repositories {
+            if (Find-Named 'Back to repositories') { Invoke-Named 'Back to repositories' | Out-Null } else { Invoke-Named 'Section Repositories' | Out-Null }
+        }
+        foreach ($r in $registered) {
+            $n = $r.name
+            Open-Repositories
+            Start-Sleep -Milliseconds 700
+            Add-Controls
+            if (-not (Invoke-Named "Repository $n")) { continue }
+            Start-Sleep -Milliseconds 900
+            if (-not (Test-Heading $n)) { Write-Fail "'Repository $n' did not open"; continue }
+            Add-Controls
+            $check = [bool](Find-Named "Check $n online")
+            foreach ($v in 'Findings', 'Updates', 'Packages') {
+                if (-not (Find-Named "Show $v")) { continue }
+                if (-not (Invoke-Named "Show $v") -or -not (Test-Selected "Show $v")) { Write-Fail "Show $v of $n is not selected" }
+                Add-Controls
+                if ($v -eq 'Findings' -and -not $toMark -and (Find-Named "Mark project.node as expected ($n)")) { $toMark = $n }
+                if ($v -eq 'Updates') {
+                    $check = [bool](Find-Named "Check $n online")
+                    $groups = @($controls.Values | Where-Object { $_.Name -match "^Update .+ in $([regex]::Escape($n))(, .+| \(pnpm\))?$" } | ForEach-Object Name)
+                    foreach ($u in $groups) { if (-not (Test-Expanded $u)) { Invoke-Named $u | Out-Null }; if (-not (Test-Expanded $u)) { Write-Fail "'$u' does not expand" } }
+                    if ($groups.Count) { Add-Controls }
+                    if (@($controls.Values | Where-Object { $_.Name -like 'Review action *' -and (Find-Named $_.Name) }).Count) { Write-Fail "the updates of $n offer an action" }
+                }
+                if ($v -eq 'Packages') {
+                    foreach ($f in 'Indirect', 'In several versions', 'All', 'Direct') { if (-not (Invoke-Named "Packages $f") -or -not (Test-Selected "Packages $f")) { Write-Fail "Packages $f of $n is not selected" } }
+                    Invoke-Named 'Packages All' | Out-Null
+                    $before = $win.FindAll($Scope::Descendants, $isListItem).Count
+                    $field = Get-Pattern (Find-Named 'Search packages') ([System.Windows.Automation.ValuePattern]::Pattern)
+                    $field.SetValue('no package is called this'); Start-Sleep -Milliseconds 500
+                    $after = $win.FindAll($Scope::Descendants, $isListItem).Count
+                    if ($after -ne 0) { Write-Fail "a search without a match lists $after of $before packages of $n" }
+                    $field.SetValue('')
+                    Add-Controls
+                }
+            }
+            if ($r.kind -eq 'professional' -and $check) { Write-Fail "the professional repository $n offers an online check" }
+            Write-Pass "Repository $n opened with its parts$(if ($check) { ', and offers a check' })"
+            if ($check -and -not $listed) {
+                Invoke-Named 'Show Updates' | Out-Null
+                Invoke-Named "Check $n online" | Out-Null
+                Test-CheckList "Check $n online" "Check online: the repository $n"
+                if (-not (Test-Heading $n)) { Write-Fail 'closing the list left the repository' }
+                $listed = $true
+            }
+        }
+        if ((Get-FileHash -LiteralPath $db).Hash -eq $hashBefore) { Write-Pass 'the database is unchanged after looking at every repository' }
+        else { Write-Fail 'the database changed while looking at repositories' }
+        if ($toMark) {
+            $mark = "Mark project.node as expected ($toMark)"
+            Open-Repositories
+            Start-Sleep -Milliseconds 700
+            Invoke-Named "Repository $toMark" | Out-Null
+            Start-Sleep -Milliseconds 700
+            Invoke-Named $mark | Out-Null
+            Start-Sleep -Milliseconds 900
+            if ((Find-Named "Unmark project.node ($toMark)") -and -not (Find-Named $mark)) { Write-Pass "'$mark' marked it" } else { Write-Fail "'$mark' did not mark it" }
+            Invoke-Named 'Undo' | Out-Null
+            Start-Sleep -Milliseconds 900
+            if (Find-Named $mark) { Write-Pass "Undo took back '$mark'" } else { Write-Fail "'$mark' did not come back" }
+        } else { Write-Output 'note: no repository with a finding to mark' }
+    }
+
     if ($hasData) {
         # Each update group shows its evidence; release-notes links are listed, never opened.
         Invoke-Named 'Section Updates' | Out-Null
         Add-Controls
-        $updates = @($controls.Values | Where-Object { $_.Name -match '^Update .+ in \S+$' } | ForEach-Object Name | Sort-Object)
+        $updates = @($controls.Values | Where-Object { $_.Name -match '^Update .+ in \S+$' } | ForEach-Object Name | Where-Object { Find-Named $_ } | Sort-Object)
         Write-Output "Update groups: $($updates.Count)"
         $isText = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
         $isLink = New-Object System.Windows.Automation.PropertyCondition($A::ControlTypeProperty, [System.Windows.Automation.ControlType]::Hyperlink)
@@ -313,19 +412,7 @@ try {
         foreach ($from in @(@('Section Updates', 'Check online'), @('Section Overview', 'Preview online check'))) {
             Invoke-Named $from[0] | Out-Null
             if (-not (Invoke-Named $from[1])) { continue }
-            $answer = $null
-            for ($i = 0; $i -lt 100 -and -not $answer; $i++) {
-                Start-Sleep -Milliseconds 200
-                if (Find-Named 'Send this list') { $answer = 'Cancel' } elseif (Find-Named 'Close the list') { $answer = 'Close the list' }
-            }
-            if (-not $answer) { Write-Fail "$($from[1]) showed no list within 20 s"; continue }
-            $heading = @($win.FindAll($Scope::Descendants, $isText) | Where-Object { $_.Current.Name.StartsWith('Check online:') })
-            if ($heading.Count -eq 1) { Write-Pass "'$($from[1])' lists what it sends: '$($heading[0].Current.Name)', with '$answer'" }
-            else { Write-Fail 'the list has no heading' }
-            if ($answer -eq 'Cancel' -and -not (Find-Named 'Cancel')) { Write-Fail "'Send this list' without 'Cancel'" }
-            Add-Controls
-            Invoke-Named $answer | Out-Null
-            if ((Find-Named 'Send this list') -or (Find-Named 'Close the list')) { Write-Fail "$answer did not close the list" } else { Write-Pass "$answer closed the list" }
+            Test-CheckList $from[1] 'Check online:'
         }
         $sockets = @(Get-NetTCPConnection -OwningProcess $proc.Id -ErrorAction SilentlyContinue)
         if ($sockets.Count -eq 0) { Write-Pass 'the window has no TCP connection' } else { Write-Fail "the window has $($sockets.Count) TCP connection(s)" }

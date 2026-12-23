@@ -26,8 +26,9 @@ use steward_app::settings::{
     HISTORY_RANGE, OpenOn, Settings, Stopped, Theme, UpdateSettings, WslScan,
 };
 use steward_app::update::{self, Kind, Report};
-use steward_app::updates::{self, Judged, Label, Updates};
+use steward_app::updates::{self, Judged, Updates};
 use steward_app::{ScanOptions, ScanResult, authorize, policy, repos};
+use steward_core::repo::Show;
 use steward_core::text::now_ms;
 use steward_core::{ComponentKind, EnvKind, Finding};
 use steward_online::Source;
@@ -35,6 +36,7 @@ use steward_online::http::Https;
 
 use crate::assets::{self, Icon, icon, icon_sized};
 use crate::input::{Changed, TextInput};
+use crate::model::repositories::{Known, View};
 use crate::model::{self, Busy, Column, Data, EnvData, HistoryFilter, Op, Page, Selection, Sort};
 use crate::theme::{self, Palette, Token};
 
@@ -42,6 +44,7 @@ mod dialogs;
 mod editor;
 mod pages;
 mod prefs;
+mod repositories;
 mod ui;
 
 use ui::{Choice, over, unavailable};
@@ -85,6 +88,20 @@ enum Msg {
     Notifications,
     CheckForUpdates,
     InstallUpdate,
+    /// Opens a registered repository, by name, or goes back to the list of them.
+    Repository(Option<String>),
+    /// A part of the repository that is opened, and which packages it lists.
+    RepositoryView(View, Option<Show>),
+    /// Reads a registered repository again, by name.
+    Read(String),
+    /// [`Msg::Expect`] for a finding of a registered repository.
+    ExpectIn {
+        entry: repos::Repository,
+        finding: Finding,
+        on: bool,
+    },
+    /// Check online for one registered repository, by name.
+    CheckRepository(String),
     /// Opens the disclosure of an action or reinstall, by id.
     Review(String),
     /// Approve and run, by id: the yes to what the panel shows.
@@ -148,6 +165,11 @@ enum Dialog {
         key: String,
     },
     Environment(String),
+    /// What is known of a project or package of a repository, as it was when the row was pressed.
+    Known {
+        title: String,
+        facts: Vec<Known>,
+    },
     DeleteTheme(String),
     ResetAppearance,
 }
@@ -205,7 +227,21 @@ enum CheckState {
     Running {
         started: Instant,
         stop: Arc<AtomicBool>,
+        /// Set when it is about a registered repository, by name.
+        repository: Option<String>,
     },
+}
+
+/// What a check is about.
+enum About {
+    /// (selector, name) of each environment, for the attention summary, which judges with `periods`.
+    Environments {
+        names: Vec<(String, String)>,
+        periods: UpdateSettings,
+    },
+    /// One registered repository, by name. After it there is no notification and no banner (ADR-034):
+    /// its name and its packages stay on its page.
+    Repository(String),
 }
 
 /// What Check online shows before anything is sent.
@@ -225,10 +261,7 @@ struct Listed {
 struct Pending {
     plan: Plan,
     opts: CheckOptions,
-    selectors: Vec<String>,
-    /// (selector, name) of each environment, for the attention summary.
-    names: Vec<(String, String)>,
-    periods: UpdateSettings,
+    about: About,
 }
 
 /// What the check thread returns.
@@ -301,6 +334,7 @@ pub struct Root {
     menu_shut: Option<&'static str>,
     /// The parts of pages that are shown although they start hidden.
     unfolded: HashSet<&'static str>,
+    repos: repositories::Repos,
     editor: editor::Editor,
     /// A settings change made while dragging, saved shortly after the last one.
     unsaved: bool,
@@ -327,6 +361,8 @@ pub struct Root {
     /// The width of the window in the prototype's steps, from its width and the text size.
     compact: bool,
     narrow: bool,
+    /// Too low for a list with a scroll of its own under the heading of a repository.
+    short: bool,
     scroll: UniformListScrollHandle,
     page_scroll: ScrollHandle,
     side_scroll: ScrollHandle,
@@ -378,6 +414,12 @@ impl Root {
             "7",
             settings.updates.wait_days.to_string(),
         );
+        let packages = field(
+            "package-search",
+            "Search packages",
+            "Search packages",
+            String::new(),
+        );
         let theme_name = field("theme-name", "Theme name", "Name", String::new());
         let hex = field("hex", "Color value", "#16644f", String::new());
         let line_wait = field(
@@ -393,6 +435,10 @@ impl Root {
             // The focus never stays on something that is gone: the keys would do nothing.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.subscribe(&search, |this, _, _: &Changed, cx| this.search_changed(cx)),
+            cx.subscribe(&packages, |this, _, _: &Changed, cx| {
+                this.refresh_packages(cx);
+                cx.notify();
+            }),
             cx.subscribe(&history, move |this, input, _: &Changed, cx| {
                 let text = text(&input, cx).trim().to_string();
                 this.history_changed(&text, cx);
@@ -516,6 +562,7 @@ impl Root {
             menu: None,
             menu_shut: None,
             unfolded: HashSet::new(),
+            repos: repositories::Repos::new(packages, cx),
             editor: editor::Editor::new(theme_name, hex),
             unsaved: false,
             save_seq: 0,
@@ -533,6 +580,7 @@ impl Root {
             layer: Cell::new(Layer::Page),
             compact: false,
             narrow: false,
+            short: false,
             scroll: UniformListScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             side_scroll: ScrollHandle::new(),
@@ -578,6 +626,7 @@ impl Root {
     fn show(&mut self, page: Page) {
         self.menu = None;
         if page != self.page {
+            self.close_repository();
             self.page = page;
             self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
         }
@@ -736,6 +785,10 @@ impl Root {
             && self.page == Page::Section(model::Section::Appearance)
         {
             self.editor.token = None;
+        } else if self.shows_packages() && !self.repos.search.read(cx).text().is_empty() {
+            self.repos
+                .search
+                .update(cx, |s, cx| s.set_text(String::new(), window, cx));
         } else {
             self.search
                 .update(cx, |s, cx| s.set_text(String::new(), window, cx));
@@ -882,6 +935,8 @@ impl Root {
             }
         }
         self.refresh(cx);
+        // After the rest, so the window does not wait for it.
+        self.reload_repositories(window, cx);
         cx.notify();
         if first && self.settings.scan_on_launch {
             self.start_scan(window, cx);
@@ -901,6 +956,9 @@ impl Root {
             Selection::Env(sel) => Some(sel.clone()),
         };
         self.selection = s;
+        if !self.repos.open_shows(&self.selection) {
+            self.close_repository();
+        }
         self.save_settings();
         self.refresh(cx);
     }
@@ -910,8 +968,15 @@ impl Root {
             Msg::Page(p) => {
                 self.dialog = None;
                 self.show(p);
+                if p == Page::Repositories {
+                    self.close_repository();
+                }
                 if model::reload_on_entry(p, &self.busy()) {
-                    self.reload(window, cx);
+                    if p == Page::Repositories {
+                        self.reload_repositories(window, cx);
+                    } else {
+                        self.reload(window, cx);
+                    }
                 }
             }
             Msg::Select(s) => {
@@ -997,6 +1062,13 @@ impl Root {
                 self.settings.notifications.enabled = !self.settings.notifications.enabled;
                 self.save_settings();
             }
+            Msg::Repository(name) => self.open_repository(name, window, cx),
+            Msg::RepositoryView(view, show) => self.view_repository(view, show, cx),
+            Msg::Read(name) => self.read_repository(name, window, cx),
+            Msg::ExpectIn { entry, finding, on } => {
+                self.expect_in_repository(entry, finding, on, window, cx);
+            }
+            Msg::CheckRepository(name) => self.check_repository(name, window, cx),
             Msg::CheckForUpdates => self.check_for_updates(window, cx),
             Msg::InstallUpdate => self.install_update(window, cx),
             Msg::Review(id) => {
@@ -1044,6 +1116,7 @@ impl Root {
             deleting: self.busy,
             updating: self.updating(),
             acting: self.acting.is_some(),
+            reading: self.repos.reading.is_some(),
         }
     }
 
@@ -1165,14 +1238,9 @@ impl Root {
     /// Check online: works out the environments (decided before M7, ADR-023) and the list of what a check
     /// sends, off the UI thread, and shows it. Nothing is sent.
     fn start_check(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.check_idle() {
+        if !self.may_check(cx) {
             return;
         }
-        if let Some(why) = model::refused(Op::Check, &self.busy()) {
-            self.say(why, cx);
-            return;
-        }
-        self.dialog = None;
         let c = model::checkable(self.envs(), &self.selection);
         let mut left_out: Vec<String> = c
             .never_scanned
@@ -1188,61 +1256,99 @@ impl Root {
         } else {
             format!("Check online: {}", names.join(", "))
         };
-        // As the CLI does, never check with defaults in place of a settings file that could not
-        // be read: they would drop its excluded names and disabled sources.
-        let refused = match &self.settings_error {
-            Some(e) => Some(format!(
-                "Nothing is checked while the settings file is invalid, because its excluded \
-                 names and disabled sources would not apply. Fix or delete it, then reopen \
-                 steward: {e}"
-            )),
-            None if c.selectors.is_empty() => {
-                Some("No selected environment has a scan an online check can use.".into())
-            }
-            None => None,
+        // An invalid settings file is the first thing to say (`show_list`).
+        if c.selectors.is_empty() && self.settings_error.is_none() {
+            let why = "No selected environment has a scan an online check can use.";
+            self.show_no_list(heading, left_out, why.into());
+            return;
+        }
+        let opts = CheckOptions::from_settings(&self.settings, false);
+        let about = About::Environments {
+            names: c.names,
+            periods: self.settings.updates,
         };
-        if let Some(why) = refused {
-            self.check = CheckState::Listed(Box::new(Listed {
-                heading,
-                left_out,
-                text: Err(why),
-                pending: None,
-            }));
+        let db = self.db.clone();
+        self.show_list(heading, left_out, about, window, cx, move || {
+            let store = steward_app::open_existing(&db)?;
+            check::plan(&store, &c.selectors, &opts, now_ms()).map(|plan| (plan, opts))
+        });
+    }
+
+    /// Check online for one registered repository, from its page (ADR-034). The same list, Cancel and Send
+    /// this list as every check, about nothing else. Nothing is sent.
+    fn check_repository(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.may_check(cx) {
+            return;
+        }
+        let heading = format!("Check online: the repository {name}");
+        let (db, config) = (self.db.clone(), self.config.clone());
+        let about = About::Repository(name.clone());
+        self.show_list(heading, Vec::new(), about, window, cx, move || {
+            model::repositories::check_list(&db, &config, &name, now_ms())
+        });
+    }
+
+    /// Whether a list may be made now. It says why not.
+    fn may_check(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.check_idle() {
+            return false;
+        }
+        if let Some(why) = model::refused(Op::Check, &self.busy()) {
+            self.say(why, cx);
+            return false;
+        }
+        self.dialog = None;
+        // It could cover the buttons of the list.
+        self.status = None;
+        true
+    }
+
+    fn show_no_list(&mut self, heading: String, left_out: Vec<String>, why: String) {
+        self.check = CheckState::Listed(Box::new(Listed {
+            heading,
+            left_out,
+            text: Err(why),
+            pending: None,
+        }));
+    }
+
+    /// Makes the list of what a check sends off the UI thread with `make`, and shows it. As the CLI does,
+    /// steward never checks with defaults in place of a settings file that could not be read: they would
+    /// drop its excluded names and disabled sources.
+    fn show_list(
+        &mut self,
+        heading: String,
+        left_out: Vec<String>,
+        about: About,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        make: impl FnOnce() -> anyhow::Result<(Plan, CheckOptions)> + Send + 'static,
+    ) {
+        if let Some(e) = &self.settings_error {
+            let why = format!(
+                "Nothing is checked while the settings file is invalid, because its excluded names and \
+                 disabled sources would not apply. Fix or delete it, then reopen steward: {e}"
+            );
+            self.show_no_list(heading, left_out, why);
             return;
         }
         self.check = CheckState::Planning;
-        let opts = CheckOptions::from_settings(&self.settings, false);
-        let periods = self.settings.updates;
-        let db = self.db.clone();
-        let selectors = c.selectors.clone();
-        let task = cx.background_executor().spawn(async move {
-            let store = steward_app::open_existing(&db)?;
-            check::plan(&store, &selectors, &opts, now_ms()).map(|plan| (plan, opts))
-        });
+        let task = cx.background_executor().spawn(async move { make() });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                let (text, pending) = match result {
+                match result {
                     Ok((plan, opts)) => {
                         let send = plan.disclosures.iter().any(|d| d.contacted);
-                        let text = check::disclosure_text(&plan);
-                        let pending = send.then_some(Pending {
-                            plan,
-                            opts,
-                            selectors: c.selectors,
-                            names: c.names,
-                            periods,
-                        });
-                        (Ok(text), pending)
+                        this.check = CheckState::Listed(Box::new(Listed {
+                            heading,
+                            left_out,
+                            text: Ok(check::disclosure_text(&plan)),
+                            pending: send.then_some(Pending { plan, opts, about }),
+                        }));
                     }
-                    Err(e) => (Err(format!("{e:#}")), None),
-                };
-                this.check = CheckState::Listed(Box::new(Listed {
-                    heading,
-                    left_out,
-                    text,
-                    pending,
-                }));
+                    Err(e) => this.show_no_list(heading, left_out, format!("{e:#}")),
+                }
                 cx.notify();
             })
             .ok();
@@ -1265,14 +1371,22 @@ impl Root {
             return;
         };
         let stop = Arc::new(AtomicBool::new(false));
+        // A check of a repository stays on its page and says nothing about the environments, so what the
+        // last check of those said still holds.
+        let (names, repository) = match &pending.about {
+            About::Environments { names, .. } => {
+                self.last_check = None;
+                self.show(Page::Updates);
+                (Some(names.clone()), None)
+            }
+            About::Repository(name) => (None, Some(name.clone())),
+        };
         self.check = CheckState::Running {
             started: Instant::now(),
             stop: stop.clone(),
+            repository,
         };
-        self.last_check = None;
         self.status = None;
-        self.show(Page::Updates);
-        let names = pending.names.clone();
         let db = self.db.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = run_check(db, pending, stop).await;
@@ -1281,7 +1395,9 @@ impl Root {
                 match result {
                     Ok(done) => {
                         this.report(model::check_summary(&done.report), None, cx);
-                        this.last_check = Some(names);
+                        if names.is_some() {
+                            this.last_check = names;
+                        }
                         let summary = match done.summary {
                             Ok(s) => s,
                             Err(e) => {
@@ -1705,11 +1821,16 @@ async fn run_check(
         let mut store = steward_app::open_existing(db)?;
         let https = Https::new().map_err(anyhow::Error::msg)?;
         let report = check::run(&mut store, &p.plan, &p.opts, &https, stop)?;
-        let summary =
-            updates::updates(&store, &p.selectors, &p.opts, &p.periods, now_ms()).map(|u| {
-                let items: Vec<&Judged> = u.items.iter().collect();
-                model::attention_summary(&items, &p.names)
-            });
+        let summary = match &p.about {
+            About::Environments { names, periods } => {
+                let selectors: Vec<String> = names.iter().map(|(s, _)| s.clone()).collect();
+                updates::updates(&store, &selectors, &p.opts, periods, now_ms()).map(|u| {
+                    let items: Vec<&Judged> = u.items.iter().collect();
+                    model::attention_summary(&items, names)
+                })
+            }
+            About::Repository(_) => Ok(None),
+        };
         Ok(CheckDone { report, summary })
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -1931,6 +2052,10 @@ impl Root {
 
     /// How many things a page lists, when that says something.
     fn count(&self, page: Page) -> Option<usize> {
+        if page == Page::Repositories {
+            let n = self.repos.registered()?.findings(&self.selection);
+            return (n > 0).then_some(n);
+        }
         let picked = self.selection.pick(self.envs());
         let data = self.data.as_ref()?;
         let n = match page {
@@ -1946,16 +2071,7 @@ impl Root {
                 .sum(),
             Page::Health => picked.iter().map(|e| e.open.len() + e.failed().len()).sum(),
             // What can be acted on, not what has to wait or could not be judged.
-            Page::Updates => model::label_groups(&model::of_envs(self.updates()?, &picked))
-                .iter()
-                .filter(|(l, _)| {
-                    !matches!(
-                        l,
-                        Label::WaitForFurtherValidation | Label::InsufficientInformation
-                    )
-                })
-                .map(|(_, rows)| rows.len())
-                .sum(),
+            Page::Updates => model::actionable(&model::of_envs(self.updates()?, &picked)),
             Page::Actions => {
                 let selectors: Vec<String> = picked.iter().map(|e| e.env.selector()).collect();
                 model::action_groups(data.plan.as_ref().ok()?, &selectors)
@@ -1977,6 +2093,7 @@ impl Root {
             Page::Inventory => Icon::Inventory,
             Page::Changes => Icon::Changes,
             Page::Health => Icon::Health,
+            Page::Repositories => Icon::Git,
             Page::Updates => Icon::Updates,
             Page::Actions => Icon::Actions,
             Page::Policies => Icon::Policies,
@@ -2082,6 +2199,8 @@ impl Root {
         match self.page {
             Page::Settings => return self.settings_home(cx),
             Page::Section(s) => return self.settings_section(s, cx),
+            // Repositories can be registered and read before the first scan.
+            Page::Repositories => return self.repositories_page(cx),
             _ if self.data.is_none() => return self.nothing_yet(cx),
             _ => {}
         }
@@ -2092,7 +2211,9 @@ impl Root {
             Page::Updates => self.updates_page(cx),
             Page::Actions => self.actions_page(cx),
             Page::Policies => self.policies_page(cx),
-            Page::Health | Page::Settings | Page::Section(_) => self.health(cx),
+            Page::Health | Page::Repositories | Page::Settings | Page::Section(_) => {
+                self.health(cx)
+            }
         }
     }
 
@@ -2184,6 +2305,7 @@ impl Render for Root {
         let width = wide / rem * 15.;
         self.compact = width <= 1000.;
         self.narrow = width <= 820.;
+        self.short = f32::from(window.viewport_size().height) / rem * 15. <= 700.;
         self.focused = window.focused(cx);
         self.revealing = std::mem::take(&mut self.reveal);
         for a in self.art.get_mut() {
@@ -2202,8 +2324,10 @@ impl Render for Root {
         let sidebar = (!self.narrow).then(|| self.sidebar(cx));
         let header = self.header(header_side, cx);
         let problems = self.problems(cx);
-        // The inventory scrolls inside its own list, which draws only the rows in view.
-        let fixed = self.page == Page::Inventory && self.data.is_some();
+        // The inventory and a repository's packages scroll inside their own list, which draws only the rows
+        // in view.
+        let fixed = self.page == Page::Inventory && self.data.is_some()
+            || self.shows_packages() && !self.short;
         let page = self.page(cx);
         let column = div()
             .flex()

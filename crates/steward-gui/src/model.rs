@@ -4,6 +4,8 @@
 //! history, what may start while something else runs, and the settings changes behind the
 //! controls. Unit-tested.
 
+pub mod repositories;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
@@ -20,6 +22,7 @@ use steward_app::update::{self, Asset, Kind, Latest, Report};
 use steward_app::updates::{Confidence, Judged, Label, Updates, same_update};
 use steward_app::{ScanOptions, ScanResult};
 use steward_core::diff::{Changes, Direction, diff};
+use steward_core::repo::Manager;
 use steward_core::text::{format_day, format_utc};
 use steward_core::{
     Capability, CapabilityStatus, Component, ComponentKind, DiskInfo, EnvKind, Environment,
@@ -242,6 +245,7 @@ pub enum Page {
     Inventory,
     Changes,
     Health,
+    Repositories,
     Updates,
     Actions,
     Policies,
@@ -256,7 +260,13 @@ impl Page {
     pub const GROUPS: [(&'static str, &'static [Page]); 2] = [
         (
             "Workspace",
-            &[Page::Overview, Page::Inventory, Page::Changes, Page::Health],
+            &[
+                Page::Overview,
+                Page::Inventory,
+                Page::Changes,
+                Page::Health,
+                Page::Repositories,
+            ],
         ),
         (
             "Maintenance",
@@ -271,6 +281,7 @@ impl Page {
             Page::Inventory => "Inventory",
             Page::Changes => "Changes",
             Page::Health => "Health",
+            Page::Repositories => "Repositories",
             Page::Updates => "Updates",
             Page::Actions => "Actions",
             Page::Policies => "Policies",
@@ -285,6 +296,7 @@ impl Page {
             Page::Inventory => "Software inventory",
             Page::Changes => "Changes",
             Page::Health => "System health",
+            Page::Repositories => "Repositories",
             Page::Updates => "Updates",
             Page::Actions => "Maintenance actions",
             Page::Policies => "Maintenance policies",
@@ -293,9 +305,10 @@ impl Page {
         }
     }
 
-    /// Read again on entering it: `policies.json` is edited by hand, and nothing polls.
+    /// Read again on entering it: `policies.json` and `repositories.json` are edited by hand, and nothing
+    /// polls.
     pub fn reloads(self) -> bool {
-        matches!(self, Page::Actions | Page::Policies)
+        matches!(self, Page::Actions | Page::Policies | Page::Repositories)
     }
 }
 
@@ -1873,6 +1886,21 @@ pub fn ended_control_name(j: &Judged) -> String {
 /// package installed as five binary packages counts once) and the environments they are in, in
 /// the order of `names` ((selector, name) pairs). `None` when nothing needs attention.
 pub fn attention_summary(items: &[&Judged], names: &[(String, String)]) -> Option<String> {
+    let what = attention_counts(items)?;
+    let needing = |sel: &String| {
+        let mut of = items.iter().filter(|i| i.report.environment == *sel);
+        of.any(|i| needs_attention(i))
+    };
+    let envs: Vec<&str> = names
+        .iter()
+        .filter(|(sel, _)| needing(sel))
+        .map(|(_, name)| name.as_str())
+        .collect();
+    Some(format!("{what}: {}", envs.join(", ")))
+}
+
+/// How many update groups need attention, by why, or `None`.
+pub fn attention_counts(items: &[&Judged]) -> Option<String> {
     let needing: Vec<&Judged> = items
         .iter()
         .copied()
@@ -1901,15 +1929,7 @@ pub fn attention_summary(items: &[&Judged], names: &[(String, String)]) -> Optio
     .filter(|(n, _, _)| *n > 0)
     .map(|(n, one, many)| plural(n, one, many))
     .collect();
-    if parts.is_empty() {
-        return None;
-    }
-    let envs: Vec<&str> = names
-        .iter()
-        .filter(|(sel, _)| needing.iter().any(|i| i.report.environment == *sel))
-        .map(|(_, name)| name.as_str())
-        .collect();
-    Some(format!("{}: {}", parts.join(", "), envs.join(", ")))
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// The text of the system notification after a check, if one is shown: only with the setting on
@@ -1950,6 +1970,19 @@ pub fn label_groups<'a>(items: &[&'a Judged]) -> Vec<(Label, Vec<UpdateRow<'a>>)
         .collect()
 }
 
+/// How many of the labelled updates can be acted on: not those that have to wait or could not be judged.
+pub fn actionable(items: &[&Judged]) -> usize {
+    let waits = |l: &Label| {
+        matches!(
+            l,
+            Label::WaitForFurtherValidation | Label::InsufficientInformation
+        )
+    };
+    let groups = label_groups(items);
+    let groups = groups.iter().filter(|(l, _)| !waits(l));
+    groups.map(|(_, rows)| rows.len()).sum()
+}
+
 /// `deb vim 2:9.1.2141-1ubuntu4.9`, as the CLI heads it, or the operating system's name.
 pub fn update_name(j: &Judged) -> String {
     let r = &j.report;
@@ -1967,24 +2000,47 @@ pub fn update_title(j: &Judged, installs: usize) -> String {
         s.push_str(&format!(" → {v}"));
     }
     if installs > 1 {
-        let what = if j.report.ecosystem == "deb" {
-            "packages"
-        } else {
-            "installs"
-        };
-        s.push_str(&format!(" ({installs} {what})"));
+        s.push_str(&format!(" ({installs} {})", places_word(j)));
     }
     s
 }
 
-/// Accessible name of an update group: `Update deb vim 2:9.1.2141-1ubuntu4.9 in wsl:Ubuntu-26.04`.
-pub fn update_control_name(j: &Judged) -> String {
-    format!("Update {} in {}", update_name(j), j.report.environment)
+/// What several of one update are.
+pub fn places_word(j: &Judged) -> &'static str {
+    match &j.report.dependency {
+        Some(_) => "projects",
+        None if j.report.ecosystem == "deb" => "packages",
+        None => "installs",
+    }
 }
 
-/// When the newest stored answer was retrieved; `None` when nothing was ever checked.
-pub fn last_answer_ms(u: &Updates) -> Option<i64> {
-    u.evidence.values().map(|e| e.retrieved_at_ms).max()
+/// Accessible name of an update group: `Update deb vim 2:9.1.2141-1ubuntu4.9 in wsl:Ubuntu-26.04`, or for a
+/// repository's package `Update npm vue 3.5.1 in shop, docs`: two projects can have the same package with two
+/// answers.
+pub fn update_control_name(j: &Judged) -> String {
+    let place = match &j.report.dependency {
+        Some(d) => {
+            let mut place = d.repository.clone();
+            if d.project != "." {
+                place.push_str(&format!(", {}", d.project));
+            }
+            // One folder can have a lock file of npm and one of pnpm.
+            if d.manager == Some(Manager::Pnpm) {
+                place.push_str(" (pnpm)");
+            }
+            place
+        }
+        None => j.report.environment.clone(),
+    };
+    format!("Update {} in {place}", update_name(j))
+}
+
+/// When the newest answer behind `items` was retrieved, of `u`. The stored ones can also be about the
+/// packages of repositories, or too old to be used.
+pub fn last_answer_ms(items: &[&Judged], u: &Updates) -> Option<i64> {
+    let cited = items.iter().flat_map(|i| &i.report.evidence);
+    let cited = cited.filter_map(|c| u.evidence.get(&c.id));
+    cited.map(|e| e.retrieved_at_ms).max()
 }
 
 /// `text` up to `max` characters, with "…" and `true` when it was cut.
@@ -2153,6 +2209,8 @@ pub struct Busy {
     pub updating: bool,
     /// An approved action runs.
     pub acting: bool,
+    /// A registered repository is read.
+    pub reading: bool,
 }
 
 /// What the user can start, or closing the window.
@@ -2165,11 +2223,14 @@ pub enum Op {
     Install,
     /// Approve and run.
     Action,
+    /// Read, for a registered repository.
+    Read,
     Close,
 }
 
 /// Why `op` cannot start now, or `None`. While an action runs nothing else starts and the
-/// window stays open; an action starts only when nothing else runs or is open.
+/// window stays open; an action starts only when nothing else runs or is open. The same holds for reading a
+/// repository, except that the window can close: what it read is stored in one step at its end.
 pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
     use Op::*;
     Some(match op {
@@ -2180,10 +2241,12 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Scan if b.deleting => "Wait for the deletion to finish before scanning.",
         Scan if b.updating => "Wait for the update to finish before scanning.",
+        Scan if b.reading => "Wait until the repository is read before scanning.",
         Check if b.acting => "Wait for the action to finish before checking online.",
         Check if b.scanning => "Wait for the scan to finish before checking online.",
         Check if b.deleting => "Wait for the deletion to finish before checking online.",
         Check if b.updating => "Wait for the update to finish before checking online.",
+        Check if b.reading => "Wait until the repository is read before checking online.",
         Delete if b.acting => "Wait for the action to finish before deleting data.",
         Delete if b.scanning => "Wait for the scan to finish before deleting data.",
         Delete if b.check_open => {
@@ -2191,12 +2254,14 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Delete if b.deleting => "The deletion is already running.",
         Delete if b.updating => "Wait for the update to finish before deleting data.",
+        Delete if b.reading => "Wait until the repository is read before deleting data.",
         Install if b.acting => "Wait for the action to finish before installing.",
         Install if b.scanning => "Wait for the scan to finish before installing.",
         Install if b.check_open => {
             "Wait for the online check to finish, or close its list, before installing."
         }
         Install if b.deleting => "Wait for the deletion to finish before installing.",
+        Install if b.reading => "Wait until the repository is read before installing.",
         Action if b.acting => "An action is running; steward runs one at a time.",
         Action if b.scanning => "Wait for the scan to finish before running an action.",
         Action if b.check_open => {
@@ -2204,6 +2269,15 @@ pub fn refused(op: Op, b: &Busy) -> Option<&'static str> {
         }
         Action if b.deleting => "Wait for the deletion to finish before running an action.",
         Action if b.updating => "Wait for the update to finish before running an action.",
+        Action if b.reading => "Wait until the repository is read before running an action.",
+        Read if b.acting => "Wait for the action to finish before reading a repository.",
+        Read if b.scanning => "Wait for the scan to finish before reading a repository.",
+        Read if b.check_open => {
+            "Wait for the online check to finish, or close its list, before reading a repository."
+        }
+        Read if b.deleting => "Wait for the deletion to finish before reading a repository.",
+        Read if b.updating => "Wait for the update to finish before reading a repository.",
+        Read if b.reading => "A repository is already being read.",
         Close if b.updating => {
             "Wait for the update to finish: closing steward now could leave it half replaced."
         }
@@ -2267,7 +2341,7 @@ pub fn push_line(lines: &mut VecDeque<String>, line: String) {
     lines.push_back(line);
 }
 
-fn capitalized(s: &str) -> String {
+pub fn capitalized(s: &str) -> String {
     let mut c = s.chars();
     c.next()
         .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
@@ -2486,6 +2560,26 @@ pub fn facts(text: &str, wrapped: bool) -> Vec<(bool, Fact)> {
                 list.push_str(&words);
             }
             _ => last.under.push(words),
+        }
+    }
+    out
+}
+
+/// The text of an online check's list taken apart for its dialog: each paragraph, with the lines that belong
+/// under it. A paragraph the text wrapped is one again.
+pub fn list_parts(text: &str) -> Vec<(Option<String>, Vec<Fact>)> {
+    let mut out: Vec<(Option<String>, Vec<Fact>)> = Vec::new();
+    for (heads, f) in facts(text, true) {
+        match out.last_mut() {
+            Some((Some(head), under))
+                if heads && under.is_empty() && !head.ends_with(['.', ':']) =>
+            {
+                head.push(' ');
+                head.push_str(&f.text);
+            }
+            _ if heads => out.push((Some(f.text), Vec::new())),
+            Some((_, under)) => under.push(f),
+            None => out.push((None, vec![f])),
         }
     }
     out
@@ -3419,7 +3513,11 @@ mod tests {
         let judged = judged.expect("the stored answer judges left-pad");
         assert_eq!(judged.verdict.version.as_deref(), Some("1.3.0"));
         assert_eq!(judged.answered_ms, Some(NOW));
-        assert_eq!(last_answer_ms(u), Some(NOW));
+        let all: Vec<&Judged> = u.items.iter().collect();
+        assert_eq!(last_answer_ms(&all, u), Some(NOW));
+        // An answer about something else is not one about these.
+        let others: Vec<&Judged> = u.items.iter().filter(|i| i.answered_ms.is_none()).collect();
+        assert_eq!(last_answer_ms(&others, u), None);
         let mut excluding = opts.clone();
         excluding.exclude = vec!["left-pad".into()];
         let data2 = load(&db, &config, &here, &excluding, &periods, NOW)
@@ -3974,6 +4072,7 @@ mod tests {
             "deleting" => b.deleting = true,
             "updating" => b.updating = true,
             "acting" => b.acting = true,
+            "reading" => b.reading = true,
             _ => {}
         }
         b
@@ -3984,9 +4083,16 @@ mod tests {
     #[test]
     fn what_may_start_while_something_else_runs() {
         use Op::*;
-        let flags = ["scanning", "check_open", "deleting", "updating", "acting"];
+        let flags = [
+            "scanning",
+            "check_open",
+            "deleting",
+            "updating",
+            "acting",
+            "reading",
+        ];
         // For each operation, the flags that refuse it and a word its text has for each.
-        let rules: [(Op, &[(&str, &str)]); 6] = [
+        let rules: [(Op, &[(&str, &str)]); 7] = [
             (
                 Scan,
                 &[
@@ -3995,6 +4101,7 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "action"),
+                    ("reading", "repository"),
                 ],
             ),
             (
@@ -4004,6 +4111,7 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "action"),
+                    ("reading", "repository"),
                 ],
             ),
             (
@@ -4014,6 +4122,7 @@ mod tests {
                     ("deleting", "already"),
                     ("updating", "update"),
                     ("acting", "action"),
+                    ("reading", "repository"),
                 ],
             ),
             (
@@ -4023,6 +4132,7 @@ mod tests {
                     ("check_open", "online check"),
                     ("deleting", "deletion"),
                     ("acting", "action"),
+                    ("reading", "repository"),
                 ],
             ),
             (
@@ -4033,6 +4143,18 @@ mod tests {
                     ("deleting", "deletion"),
                     ("updating", "update"),
                     ("acting", "one at a time"),
+                    ("reading", "repository"),
+                ],
+            ),
+            (
+                Read,
+                &[
+                    ("scanning", "scan"),
+                    ("check_open", "online check"),
+                    ("deleting", "deletion"),
+                    ("updating", "update"),
+                    ("acting", "action"),
+                    ("reading", "already"),
                 ],
             ),
             (
@@ -4118,7 +4240,10 @@ mod tests {
             .chain([Page::Settings, Page::Section(Section::Rules)])
             .filter(|p| p.reloads())
             .collect();
-        assert_eq!(reloading, [Page::Actions, Page::Policies]);
+        assert_eq!(
+            reloading,
+            [Page::Repositories, Page::Actions, Page::Policies]
+        );
     }
 
     #[test]
@@ -4352,6 +4477,32 @@ mod tests {
     }
 
     #[test]
+    fn a_checks_list_keeps_its_paragraphs_and_every_line() {
+        let text = "Repository shop, from its reading:\n  1 package at its registry.\n\
+                    Read the names below. A private one on\nnpmjs.com can look public.\n\
+                    An online check sends only this:\n  registry.npmjs.org: 2 package names\n    a,\n    b\n\
+                    Not sent from shop:\n  1 from git\n    c\n";
+        let parts = list_parts(text);
+        let heads: Vec<(&str, usize)> = parts
+            .iter()
+            .map(|(head, list)| (head.as_deref().unwrap_or_default(), list.len()))
+            .collect();
+        assert_eq!(
+            heads,
+            [
+                ("Repository shop, from its reading:", 1),
+                (
+                    "Read the names below. A private one on npmjs.com can look public.",
+                    0
+                ),
+                ("An online check sends only this:", 1),
+                ("Not sent from shop:", 1),
+            ]
+        );
+        assert_eq!(parts[2].1[0].under, ["a, b"]);
+    }
+
+    #[test]
     fn the_plan_counts_what_it_does_not_list() {
         let plan = Plan {
             not_proposed: vec![Group {
@@ -4447,10 +4598,10 @@ mod tests {
         assert_eq!(open, ["b"]);
     }
 
-    /// Entering Actions or Policies reads the store again, except while a deletion runs.
+    /// Entering a page over a file edited by hand reads it again, except while a deletion runs.
     #[test]
-    fn entering_actions_or_policies_reads_again_unless_deleting() {
-        for page in [Page::Actions, Page::Policies] {
+    fn entering_a_page_over_a_file_reads_again_unless_deleting() {
+        for page in [Page::Actions, Page::Policies, Page::Repositories] {
             assert!(reload_on_entry(page, &Busy::default()), "{page:?}");
             assert!(reload_on_entry(page, &busy("acting")), "{page:?}");
             assert!(!reload_on_entry(page, &busy("deleting")), "{page:?}");

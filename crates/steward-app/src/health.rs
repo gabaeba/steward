@@ -531,7 +531,9 @@ mod tests {
             r#"{{"repositories": [{{"name": "app", "environment": "host", "path": "{path}", "kind": "personal"}}]}}"#
         );
         std::fs::write(&file, text).unwrap();
-        // Only about the finding that was shown, and only while the file has that very entry.
+        // Only about the finding that was shown, and only while the file has that very entry. Another folder with
+        // the same finding can have its name by now.
+        s.add("twin", "host", Some(vec![node(".nvmrc", "24")]));
         let (id, store, entry) = ("project.node", Some(&s.store), &s.repos.list[0]);
         let e = expect(&s.repos, store, entry, id, Some(&found[0])).unwrap_err();
         assert!(e.to_string().contains("not what it was"), "{e}");
@@ -541,7 +543,7 @@ mod tests {
         assert_eq!(s.health("app").expected, h.findings);
         let (mut withdrawn, mut moved) = (s.repos.clone(), s.repos.clone());
         withdrawn.list[0].kind = Kind::Professional;
-        moved.list[0].path = "/code/other".into();
+        moved.list[0].path = moved.list.remove(1).path;
         for changed in [&withdrawn, &moved] {
             assert!(expect(changed, store, entry, id, shown).is_err());
             assert!(unexpect(changed, store, entry, id).is_err());

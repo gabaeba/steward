@@ -71,6 +71,7 @@ cargo test --workspace --locked
 | Registered repositories: strict parsing with the file and the entry named (a missing kind, `read_offline` on a personal one, the fields for sending on a professional one, an unknown and a repeated field, names, scopes, environments, paths, duplicates); an invalid file never rewritten; `add` resolving the folder, not looking at a professional one, and refusing a network path before it looks at it; a professional one not read without `read_offline`; readings deleted when no entry allows them; a professional folder inside a personal repository left out, also of an earlier reading and when it may be read by itself; one folder seen from Windows and from a distro, of one kind only; which repositories can be online; one failure not stopping the others; a stopped, busy, unknown or Docker Desktop distro and an unreadable list running nothing | `steward-app/src/repos.rs` | unit, temp files, fixture runner |
 | Readings in the store: the last one replaces the earlier, roundtrip, deleted by environment and path; a v9 database keeps its rows | `steward-store/tests/store.rs` | temp SQLite |
 | `steward health --repo`: a repository in a distro never compared with the host, the latest scan counting, an old reading, files that were not read, a professional repository refused, marks that outlast scans and readings and go with the repository, other projects' versions only from the same environment | `steward-app/src/health.rs` | temp SQLite |
+| The window's Repositories page: the words of a row and of an opened repository in each state (fits, does not, nothing asked for, not known, read by an earlier steward, never read, professional with and without `read_offline`, an environment never scanned), what counts for the sidebar and the Overview, the environment selector; a reading no entry allows any more not shown and not deleted by looking; an invalid file as an error naming the entry, no database made by looking; the updates of two lock files with one package told apart; packages listed under their project, filtered and searched; the list of a check about the one personal repository, with no environment and the settings as their file has them, refused for a professional one; marks only for the entry and the finding that were shown | `steward-gui/src/model/repositories.rs` | temp SQLite and files |
 | `steward health --repo` with the real binary: before a reading, before a scan, with a made-up scan, as JSON, marked and unmarked, in the export, `repo show --duplicates`, the repository unchanged | `steward-cli/tests/cli.rs` | made-up repository in a temp folder, temp `--db` and `--config` |
 | `steward repo` with the real binary: the kind required, add, list, scan (all, and a professional one by name), show with `--all` and `--search`, permission given and taken in the file, an invalid file stopping the commands, `check --repo --dry-run` with what is sent and what stays, `updates` and `explain` with `--repo` before any check, remove, the export, `data delete` keeping the file, and the repositories unchanged afterwards | `steward-cli/tests/cli.rs` | made-up repositories in a temp folder, temp `--db` and `--config` |
 | Real host: `scan --json` twice, then every read command as JSON, `health --expect`/`--unexpect` on the host's first finding when it has one (unknown ids rejected either way), `check --dry-run` (the real check never runs in a test), `check` without a terminal refused unless `--yes`, `update --help` naming both hosts, `update` and `update --json` failing before any connection without certificates, `updates` and `explain` before any check (no failed attempts in `--json`), `data export` to stdout and to a file (schema 9, no failed attempts, no actions), `history` empty as text and JSON (no overwrite without `--force`), `data delete`; `config path` and `config show` with no file, a valid file and an invalid one (also stopping `scan`); `plan --json` on the real scan (nothing prepared without a policy file, an action's own view, an unknown id refused), an invalid `policies.json` stopping `plan` and naming the file while `updates` still works; `policy path` and `policy show` with no file, two rules in precedence order and an invalid file, and `plan` without a database; all with `--config` in a temp directory | `steward-cli/tests/cli.rs` | real host, read-only |
@@ -190,6 +191,7 @@ cd crates\steward-gui\tests
 powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs
 powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs -NoScan   # empty state
 powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs -Database C:\path\to\copy.db -Policies C:\path\to\copy-of-policies.json
+powershell -ExecutionPolicy Bypass -File own-desktop.ps1 ui-automation.ps1 -AllowFocus -Dialogs -Database C:\path\to\copy.db -Repositories C:\path\to\copy-of-repositories.json
 ```
 
 It creates a temporary database and settings file (with system notifications
@@ -205,6 +207,12 @@ has sources and release-notes links), starts `steward-gui --display 1
 - selects each section and checks the page heading and the selected state,
   then each environment of the selector, and opens each environment's details;
 - opens the first finding on Health, marks it as expected and takes that back with Undo;
+- with `-Repositories <file>`, which copies that file beside the temporary settings file as `repositories.json`: opens every
+  registered repository, selects its Findings, Updates and Packages, every filter of the packages and a search without a
+  match, expands every update, checks that none of them offers an action and that no professional repository offers an online
+  check; opens the list of one repository's check, which has to name it, and closes it; checks that the database
+  file is unchanged after all that; then marks a finding as expected and takes that back with Undo. It never presses Read, since
+  that reads the folders the file names;
 - on Updates, expands every update group and checks that its evidence names it, and lists the
   release-notes links without opening them;
 - opens the list of what an online check sends from Updates (Check online) and from Overview
@@ -216,7 +224,7 @@ has sources and release-notes links), starts `steward-gui --display 1
   every "Approve and run action <id>" it finds under an open disclosure without pressing it,
   selects every "History state" filter and checks it is selected, and checks that the database
   is unchanged. The helper that presses controls refuses any name starting with "Approve and
-  run", so no action runs. With `-Policies <file>` that file is copied beside the temporary
+  run" or "Read ", and "Send this list", so no action runs. With `-Policies <file>` that file is copied beside the temporary
   settings file as `policies.json`, so actions prepared for approval and their Approve and run
   controls appear; the file itself is never opened;
 - on Settings > Appearance, selects each mode, picks a theme, changes a color (a copy must

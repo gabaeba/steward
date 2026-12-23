@@ -471,7 +471,7 @@ impl Root {
     }
 
     /// Scrolls what holds it until the control that just got the keyboard focus shows whole.
-    fn revealer(&self) -> impl IntoElement + use<> {
+    pub(super) fn revealer(&self) -> impl IntoElement + use<> {
         let scroll = match self.layer.get() {
             Layer::Page => self.page_scroll.clone(),
             Layer::Dialog => self.dialog_scroll.clone(),

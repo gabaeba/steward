@@ -973,21 +973,12 @@ fn update_text(i: &Judged, n: usize) -> String {
 /// What is known about the packages of a repository that only other packages need: OSV.dev alone is
 /// asked about them.
 fn indirect_text(i: &Indirect) -> String {
-    if i.packages == 0 {
+    let Some(text) = i.text() else {
         return String::new();
-    }
-    let mut out = format!(
-        "  only other packages need {}, so only their advisories are asked for",
-        i.packages
-    );
-    if i.unknown > 0 {
-        out.push_str(&format!("; not known for {} of them", i.unknown));
-    }
-    if i.unknown == i.packages {
+    };
+    let mut out = format!("  {text}");
+    if i.covered.is_empty() {
         out.push('\n');
-    } else if i.covered.is_empty() {
-        let others = if i.unknown > 0 { " for the others" } else { "" };
-        out.push_str(&format!(": none listed{others}\n"));
     } else {
         out.push_str(":\n");
         out.push_str(&wrapped(&covered(&i.covered), ","));
@@ -1095,16 +1086,8 @@ fn updates_text(items: &[&Judged]) -> String {
         let names: BTreeSet<String> = covered(&rest.covered).into_iter().collect();
         out.push_str(&wrapped(&names.into_iter().collect::<Vec<_>>(), ","));
     }
-    if rest.current > 0 {
-        let mut line = format!("  no newer version known: {}", rest.current);
-        if rest.current_unknown > 0 {
-            line.push_str(&format!(
-                " (advisories not known for {} of them)",
-                rest.current_unknown
-            ));
-        }
-        out.push_str(&line);
-        out.push('\n');
+    if let Some(text) = rest.current_text() {
+        out.push_str(&format!("  {text}\n"));
     }
     out.push_str(&indirect_text(&rest.indirect));
     if let Some(text) = &rest.not_renewed {
@@ -1205,7 +1188,7 @@ pub fn print_updates(
 fn dependency_text(d: &DependencyNotes) -> String {
     let mut out = String::new();
     for u in &d.required_by {
-        out.push_str(&format!("  required by {u}\n"));
+        out.push_str(&format!("  required by {}: {}\n", u.member, u.text()));
     }
     if let Some(allowed) = &d.allowed {
         out.push_str(&format!("  newest allowed: {allowed}\n"));

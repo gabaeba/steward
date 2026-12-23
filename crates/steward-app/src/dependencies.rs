@@ -54,6 +54,7 @@ pub struct Chosen {
     /// Packages that are not asked about and files that were not read, with why.
     pub not_sent: Vec<NotAsked>,
     pub(crate) packages: Vec<Locked>,
+    stays: Vec<Stays>,
 }
 
 /// A package in a lock file that may be asked about.
@@ -74,6 +75,9 @@ pub struct Dependency {
     pub repository: String,
     /// The folder of its lock file, below the repository.
     pub project: String,
+    /// Whose lock file it is: a folder can have one of npm and one of pnpm.
+    #[serde(skip)]
+    pub manager: Option<Manager>,
     /// The members that ask for it themselves. Empty: only another package needs it, and then only
     /// its advisories are asked for.
     pub used_by: Vec<Use>,
@@ -88,6 +92,11 @@ pub struct Dependency {
 }
 
 impl Dependency {
+    /// Whether it is this very package of this lock file.
+    pub fn is_in(&self, project: &Project) -> bool {
+        self.project == project.dir && self.manager == Some(project.manager)
+    }
+
     pub fn is_direct(&self) -> bool {
         !self.used_by.is_empty()
     }
@@ -115,8 +124,6 @@ pub fn choose(
     let repos = Repositories::load(&repos::path(config))?;
     let (private, scopes_unknown) = private_scopes(&repos, store)?;
     let mut repositories: Vec<Chosen> = Vec::new();
-    // What stays of each, in their order.
-    let mut stays: Vec<Vec<Stays>> = Vec::new();
     for name in names {
         let entry = repos.find(name)?;
         if repositories.iter().any(|c| c.entry == *entry) {
@@ -128,8 +135,8 @@ pub fn choose(
             read_at_ms: None,
             not_sent: Vec::new(),
             packages: Vec::new(),
+            stays: Vec::new(),
         };
-        let mut left = Vec::new();
         if chosen.refused.is_none() {
             let stored = repos.last(Some(store), entry)?.with_context(|| {
                 format!(
@@ -138,10 +145,9 @@ pub fn choose(
                 )
             })?;
             chosen.read_at_ms = Some(stored.read_at_ms);
-            (chosen.packages, left) = sorted_out(entry, &stored.reading, &private, opts);
+            (chosen.packages, chosen.stays) = sorted_out(entry, &stored.reading, &private, opts);
         }
         repositories.push(chosen);
-        stays.push(left);
     }
     // A name can be sent for one lock file and stay for another. Its line then says which one stays.
     let packages = || repositories.iter().flat_map(|c| &c.packages);
@@ -167,7 +173,7 @@ pub fn choose(
         };
         by_reason.into_iter().map(one).collect()
     };
-    let not_sent: Vec<_> = stays.iter().map(not_sent).collect();
+    let not_sent: Vec<_> = repositories.iter().map(|c| not_sent(&c.stays)).collect();
     for (c, not_sent) in std::iter::zip(&mut repositories, not_sent) {
         c.not_sent = not_sent;
     }
@@ -183,8 +189,11 @@ pub fn choose(
 }
 
 /// A package that is not asked about, or a file that was not read.
+#[derive(Debug, Clone, PartialEq)]
 struct Stays {
     why: String,
+    /// The lock file and where the package came from. `None` for a file.
+    of: Option<(Manager, Origin)>,
     /// The ecosystem, empty for a file, and the name.
     package: (&'static str, String),
     version: Option<String>,
@@ -205,6 +214,7 @@ fn sorted_out(
                 Ok(locked) => packages.push(locked),
                 Err(why) => stays.push(Stays {
                     why,
+                    of: Some((p.manager, package.origin)),
                     package: (registry(p.manager).0, package.name.clone()),
                     version: package.version.clone(),
                     project: p.dir.clone(),
@@ -214,6 +224,7 @@ fn sorted_out(
     }
     stays.extend(reading.left_out.iter().map(|l| Stays {
         why: format!("not read: {}", l.why),
+        of: None,
         package: ("", l.file.clone()),
         version: None,
         project: String::new(),
@@ -355,6 +366,21 @@ impl Named {
 }
 
 impl Chosen {
+    /// Why no source is asked about this very package of this lock file. Another project, or another manager,
+    /// can have one of the same name that is asked about.
+    pub fn why_not_asked(&self, project: &Project, package: &Package) -> Option<&str> {
+        if let Some(why) = &self.refused {
+            return Some(why);
+        }
+        let this = |s: &&Stays| {
+            s.of == Some((project.manager, package.origin))
+                && s.project == project.dir
+                && s.package.1 == package.name
+                && s.version == package.version
+        };
+        self.stays.iter().find(this).map(|s| s.why.as_str())
+    }
+
     /// How many packages its members ask for themselves, and how many others may be asked about.
     pub fn counts(&self) -> (usize, usize) {
         let versions = |direct: bool| -> BTreeSet<(&str, &str, &str)> {

@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use steward_core::evidence::{Advisory, Evidence, Facts};
+use steward_core::repo::Use;
 use steward_core::text::format_day;
 use steward_online::Source;
 use steward_store::Store;
@@ -710,6 +711,42 @@ pub struct Indirect<'a> {
     pub covered: Vec<&'a ItemReport>,
 }
 
+impl Rest<'_> {
+    /// `no newer version known: 27 (advisories not known for 2 of them)`.
+    pub fn current_text(&self) -> Option<String> {
+        let mut out = format!("no newer version known: {}", self.current);
+        if self.current_unknown > 0 {
+            out.push_str(&format!(
+                " (advisories not known for {} of them)",
+                self.current_unknown
+            ));
+        }
+        (self.current > 0).then_some(out)
+    }
+}
+
+impl Indirect<'_> {
+    /// What is known of them, without the names of those with listed advisories.
+    pub fn text(&self) -> Option<String> {
+        let mut out = format!(
+            "only other packages need {}, so only their advisories are asked for",
+            self.packages
+        );
+        if self.unknown > 0 {
+            out.push_str(&format!("; not known for {} of them", self.unknown));
+        }
+        if self.unknown < self.packages && self.covered.is_empty() {
+            let others = if self.unknown > 0 {
+                " for the others"
+            } else {
+                ""
+            };
+            out.push_str(&format!(": none listed{others}"));
+        }
+        (self.packages > 0).then_some(out)
+    }
+}
+
 /// A package only another package needs. It has no newer version, because nobody was asked.
 pub fn is_indirect(i: &ItemReport) -> bool {
     i.dependency.as_ref().is_some_and(|d| !d.is_direct())
@@ -856,8 +893,8 @@ pub struct Explanation {
 /// What a repository asks for of a package, and the advisories on the version its lock file has.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DependencyNotes {
-    /// `packages/web: ^1.2.0 (normal)`. Empty: only another package needs it.
-    pub required_by: Vec<String>,
+    /// Empty: only another package needs it.
+    pub required_by: Vec<Use>,
     /// The newest version all of them allow, when that is known.
     pub allowed: Option<String>,
     /// The one its registry calls the latest.
@@ -1033,15 +1070,7 @@ pub fn explanation(
         })
         .collect();
     let dependency = r.dependency.as_ref().map(|d| DependencyNotes {
-        required_by: d
-            .used_by
-            .iter()
-            .map(|u| {
-                let requirement = u.requirement.as_deref();
-                let requirement = requirement.unwrap_or("not a plain version range");
-                format!("{}: {requirement} ({})", u.member, u.kind.as_str())
-            })
-            .collect(),
+        required_by: d.used_by.clone(),
         allowed: d.allowed.clone(),
         newest: d.newest.clone(),
         advisories: locked_advisories(r, evidence),

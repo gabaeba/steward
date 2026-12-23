@@ -672,6 +672,10 @@ updates (`running_copy`, `update_result`), what may start while something else r
 history (`planned`, `action_groups`, `plan_counts`, `disclosure`, `awaiting`, `action_notes`,
 `history_lines`, `policy_rules`, `authorization_lines`, `push_line`, `applied_lines`).
 
+The Repositories page has a module of its own there (`model::repositories`): each entry with its state, findings, updates
+and words (`load`, `Row::status`), the lines of its packages (`lines`), what a dialog says about one, the list of its
+online check (`check_list`) and its marks (`set_expected`).
+
 Threads and data flow:
 
 - The UI thread renders and handles input. It reads the settings file once
@@ -691,18 +695,29 @@ Threads and data flow:
 - The window reads the store when it opens and after each scan, mark,
   unmark, deletion, check and action, after a change to the `check.*` or
   `updates.*` settings, which the labels depend on, and on entering Actions or
-  Policies. Only the newest read is shown. Nothing polls.
+  Policies. Entering Repositories reads what that page shows. Only the newest read is shown. Nothing polls.
+- Repositories: after each `model::load`, and on entering the page, a second read on the background executor makes
+  `model::repositories::load`: `repositories.json`, and for each entry `health::of_repository`. With the page open it also judges
+  the packages of each (`dependencies::choose` and `updates::repository_updates`, one repository at a time) and keeps the
+  reading and the updates of the one that is opened. It opens the store without `repos::store`, so it deletes nothing;
+  `Repositories::last` leaves out what no entry allows. It does not run during a deletion. Only the newest read is shown.
+- Read runs `repos::scan` for one name on a new `steward-repository` thread with its own tokio runtime
+  (`Op::Read`, `Busy::reading`). Mark as expected runs `health::expect` with the entry and the finding as shown.
+- Check online on a repository's page (`Root::check_repository`) shows its list in the same dialog as every check. The list
+  comes from `model::repositories::check_list`: the settings from their file, `choose` for the one name, `check::plan_with`
+  without an environment. `About` tells the two kinds of check apart: after one of a repository no attention
+  summary is made, so there is no notification, and the banner of the last check of environments stays.
 - Check online works out the environments (the selected one, or every one with a
   usable scan, naming those left out), builds `check::plan` on the background
   executor with `CheckOptions::from_settings` and shows `check::disclosure_text`
   in a dialog, on the page it was asked for (Preview online check on Overview, Check online on
   Updates and Settings). Nothing is sent before Send this list. The pending value (plan,
-  options, environments and waiting periods) is built once, when Check online is
+  options, and the environments with the waiting periods or the repository) is built once, when Check online is
   pressed, and Send moves it whole into a new `steward-check` thread, which opens
   its own store, creates `Https`, runs `check::run` with an `AtomicBool` that Stop
   check sets, then judges the checked environments again (`updates::updates`) and
   computes the attention summary. The result comes back through a oneshot channel.
-  Settings changed while the list is open do not change what is sent. While a
+  Settings changed while the list is open do not change what is sent; for a repository they stop it (`Named::unchanged`). While a
   check is listed or running, Scan and Delete are refused; while a scan or a
   deletion runs, Check online is.
 - Settings, About and app updates: the running version and the install kind, read once when the window
@@ -771,7 +786,9 @@ Threads and data flow:
 
 Views: Overview (what asks for something, the environments, the recent changes and, folded, the
 brief's questions with their answers), Inventory (a virtualized `uniform_list`, so
-only the visible rows are built), Changes, Health, Updates (the labelled update groups, the open
+only the visible rows are built), Changes, Health, Repositories (the registered ones, and one of them opened with its findings,
+the labelled updates of its packages, and its projects and packages in a `uniform_list` too; in a low window the page
+scrolls and that list keeps a fixed height), Updates (the labelled update groups, the open
 one with its evidence from `updates::explanation`), Actions (the plan grouped as `steward
 plan` lists it, each row with its policy decision and the authorization that covers it,
 the running or last action, the doubtful actions and the action history as runs with a state
@@ -785,7 +802,7 @@ covers, and names open and interrupted actions (`model::action_notes`). The envi
 in the header ("All environments", the host, then the WSL distributions) filters
 every page. Searching switches to Inventory.
 
-Findings, components, environments, the online check's list and an action's disclosure open as
+Findings, components, environments, a repository's projects and packages, the online check's list and an action's disclosure open as
 dialogs over the page. `Root::dialog_open` says whether one is open: from `Root::dialog`, from
 `Root::review` (an action's id) and from the check's state, so the guards on what may run read the
 same state as before. The keyboard focus moves into a dialog or an open select, stays there and
@@ -805,7 +822,8 @@ colors, because GPUI darkens faint alpha in one-color drawings.
 Accessibility: each control is focusable, in Tab order, with an AccessKit
 role and a unique accessible name ("Section Inventory", "Environment
 wsl:Ubuntu-26.04", "Theme Dark", "Use theme Nord", "Mark tools.multiple_installations as
-expected (host)", "Review action <id>", "Approve and run action <id>", "History state Open").
+expected (host)", "Repository shop", "Mark project.node as expected (shop)", "Update npm vue 3.5.1 in shop, docs",
+"Review action <id>", "Approve and run action <id>", "History state Open").
 Sections are tabs, short choices are radio buttons, longer ones are combo boxes with a list,
 toggles are switches, what opens in place can be expanded and collapsed, and the text fields
 expose their value. The inventory is one stop of the Tab key with the arrow keys inside it.

@@ -13,6 +13,7 @@ use super::ui::{
 };
 use super::{CheckState, Dialog, Listed, Msg, Root};
 use crate::assets::Icon;
+use crate::model::repositories::Known;
 use crate::model::{self, EnvData, Op, Page, Selection};
 use crate::theme::{self, Palette};
 
@@ -45,6 +46,7 @@ impl Root {
             Dialog::Failed { env, id } => self.failed_dialog(env, id, cx),
             Dialog::Component { env, key } => self.component_dialog(env, key, cx),
             Dialog::Environment(env) => self.environment_dialog(env, cx),
+            Dialog::Known { title, facts } => self.known_dialog(title.clone(), facts.clone(), cx),
             Dialog::DeleteTheme(name) => self.delete_theme_dialog(name, cx),
             Dialog::ResetAppearance => self.reset_appearance_dialog(cx),
         })
@@ -226,7 +228,6 @@ impl Root {
     }
 
     fn component_dialog(&self, env: &str, key: &str, cx: &Context<Self>) -> AnyElement {
-        let p = *cx.global::<Palette>();
         let Some((e, c)) = self.env(env).and_then(|e| {
             let c = e
                 .latest
@@ -238,19 +239,22 @@ impl Root {
         }) else {
             return self.gone(cx);
         };
-        let body =
-            model::component_facts(e, c)
-                .into_iter()
-                .fold(div(), |d, (what, value, exact)| {
-                    let value = if exact {
-                        block(p, cx).mt(rems(0.25)).child(value)
-                    } else {
-                        div().child(value)
-                    };
-                    d.child(Self::fact(what, value, p))
-                });
+        self.known_dialog(c.name.clone(), model::component_facts(e, c), cx)
+    }
+
+    /// Everything known about one thing of a list.
+    fn known_dialog(&self, title: String, facts: Vec<Known>, cx: &Context<Self>) -> AnyElement {
+        let p = *cx.global::<Palette>();
+        let body = facts.into_iter().fold(div(), |d, (what, value, exact)| {
+            let value = if exact {
+                block(p, cx).mt(rems(0.25)).child(value)
+            } else {
+                div().child(value)
+            };
+            d.child(Self::fact(what, value, p))
+        });
         let buttons = div().child(self.close_button("Close", cx));
-        self.dialog(c.name.clone(), body, Some(buttons), SMALL, cx)
+        self.dialog(title, body, Some(buttons), SMALL, cx)
     }
 
     /// Everything known about one environment: the system, its scans, what they could check,
@@ -353,29 +357,26 @@ impl Root {
         }
         body = match &l.text {
             Ok(text) => {
-                // Lines without an indent head a group of rows, one for each host.
-                let mut groups: Vec<(Option<String>, Vec<model::Fact>)> = Vec::new();
-                for (heads, f) in model::facts(text, true) {
-                    match groups.last_mut() {
-                        _ if heads => groups.push((Some(f.text), Vec::new())),
-                        Some((_, list)) => list.push(f),
-                        None => groups.push((None, vec![f])),
-                    }
-                }
-                groups.into_iter().fold(body, |d, (head, list)| {
-                    let hosts = list.into_iter().map(|f| {
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(rems(0.3))
-                            .px(rems(1.))
-                            .py(rems(0.75))
-                            .child(div().font_weight(theme::SEMIBOLD).child(f.text))
-                            .children(f.under.into_iter().map(|u| code(u, cx).text_color(p.sub)))
-                    });
-                    let list = rows(p, hosts);
-                    d.children(head.map(|h| div().child(h))).child(list)
-                })
+                // Each paragraph heads a group of rows, one for each host.
+                model::list_parts(text)
+                    .into_iter()
+                    .fold(body, |d, (head, list)| {
+                        let empty = list.is_empty();
+                        let hosts = list.into_iter().map(|f| {
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(rems(0.3))
+                                .px(rems(1.))
+                                .py(rems(0.75))
+                                .child(div().font_weight(theme::SEMIBOLD).child(f.text))
+                                .children(
+                                    f.under.into_iter().map(|u| code(u, cx).text_color(p.sub)),
+                                )
+                        });
+                        let list = (!empty).then(|| rows(p, hosts));
+                        d.children(head.map(|h| div().child(h))).children(list)
+                    })
             }
             Err(e) => body.child(div().text_color(p.danger).child(e.clone())),
         };

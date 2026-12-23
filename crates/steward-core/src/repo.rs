@@ -250,11 +250,15 @@ impl Package {
         if self.origin != Origin::Public {
             about.push(self.origin.text().into());
         }
-        let own = |scope: &str| own_scopes.iter().any(|o| o.eq_ignore_ascii_case(scope));
-        if scope(&self.name).is_some_and(own) {
+        if self.in_own_scope(own_scopes) {
             about.push("in a scope of the repository's own".into());
         }
         about
+    }
+
+    pub fn in_own_scope(&self, own_scopes: &[String]) -> bool {
+        let own = |scope: &str| own_scopes.iter().any(|o| o.eq_ignore_ascii_case(scope));
+        scope(&self.name).is_some_and(own)
     }
 }
 
@@ -271,6 +275,15 @@ pub struct Use {
     pub kind: UseKind,
     /// The declared version range. `None` when there is none, or it is not a plain range.
     pub requirement: Option<String>,
+}
+
+impl Use {
+    /// `^1.2.0 (normal)`.
+    pub fn text(&self) -> String {
+        let requirement = self.requirement.as_deref();
+        let requirement = requirement.unwrap_or("not a plain version range");
+        format!("{requirement} ({})", self.kind.as_str())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

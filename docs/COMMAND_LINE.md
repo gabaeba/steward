@@ -345,6 +345,10 @@ the `repo` commands, `--repo` and the export with an error that names the entry.
 When you remove an entry, change its path or take `read_offline` away, its last reading and its marks are deleted by
 the next `repo` command.
 
+The Repositories page of the window shows what `repo`, `health --repo` and `updates --repo` show. It can read a repository again,
+mark a finding as expected, and check one personal repository online after showing the same list as `check --repo`. Adding
+and removing stay here.
+
 ### Compare a repository with its environment
 
 ```bash

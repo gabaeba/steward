@@ -207,8 +207,9 @@ yourself has those effects, whatever steward checked.
 What is read:
 
 - Only a folder the user registered with `steward repo add` or in `repositories.json`, and only when
-  `steward repo scan` is run. `steward scan` and `steward check` never look at repositories;
-  `steward check --repo` works from the stored reading.
+  `steward repo scan` is run or Read is pressed for that repository in the window. `steward scan` and `steward check`
+  never look at repositories; `steward check --repo` works from the stored reading, and so does the window's Repositories
+  page. Opening that page looks at no repository.
 - A professional repository is not read, and its folder not even looked at, unless its entry says
   `"read_offline": true`. There is no default kind, and an invalid file stops every command that uses
   it.
@@ -259,12 +260,13 @@ everything in a project without a usable lock file.
 
 What is sent (ADR-032):
 
-- Nothing, unless `steward check --repo <name>` names the repository. The window's Check online and a plain
-  `steward check` cannot name one.
+- Nothing, unless `steward check --repo <name>` names the repository, or its own Check online is pressed on its page in the
+  window, which is about that one alone, and then Send this list. The window's Check online on Updates, Preview online check
+  and a plain `steward check` cannot name one.
 - Nothing about a professional repository, whatever may be read of it, nor about a personal one whose folder lies
   inside a professional one. `repositories.json` decides at that moment: it is read when the list is made and
   again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
-  the settings changed.
+  the settings changed. The check itself compares them, whoever started it.
 - Names of direct packages to crates.io's index or the npm registry. Names and locked versions of the
   direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
   GitHub.
@@ -289,7 +291,9 @@ what a professional folder inside can need, are counted instead of named. These 
 `--env` the same name can be sent because it is installed too. The list also says why it is worth
 reading: what a lock file cannot tell is under "Known limitations".
 
-A repository's packages are never updated by steward: `plan`, `apply` and `maintain` do not see them.
+A repository's packages are never updated by steward: `plan`, `apply` and `maintain` do not see them, and the window offers no
+action for them. After a check of a repository the window shows no system notification, so neither its name nor its packages
+appear outside the window.
 
 ## Network access (Phase 2)
 
@@ -314,7 +318,8 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   (tested: every request of simulated checks is compared with the list, also
   when part of the answers is already stored). Without a terminal to ask on it sends
   nothing unless `--yes` is passed (decided 2026-12-17).
-- A registered repository takes part only when `--repo` names it, and a professional one never does:
+- A registered repository takes part only when `--repo` or the button on its own page in the window names it, and a
+  professional one never does:
   "Registered repositories" above has the rules. The same comparison of requests and list is tested for them.
 - With no network, or a source down, the check reports that source as
   unavailable and its items as "insufficient information".
@@ -358,7 +363,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   `github.com/...` module path, or is Node.js's own; steward never guesses one.
   The list names each repository, so one that a registry names for the first time
   during a check is not asked until the next check, whose list has it.
-- Of a repository that `--repo` names, the packages that count as public under the rules in "Registered
+- Of a repository that `--repo` or its page in the window names, the packages that count as public under the rules in "Registered
   repositories".
 - Names that stay here: packages the manager says did not come from its public
   registry (linked npm packages, every pnpm package pnpm does not say is from
@@ -660,6 +665,8 @@ and cannot change a classification or start an action.
 - Any program running as the user can write `repositories.json` and so allow a professional repository
   to be read, offline, or call it personal. A check still asks with the whole list before it sends anything,
   unless `--yes` is passed.
+- When an entry was removed, moved or withdrawn, the window shows nothing of its reading any more, but the reading stays in the
+  database until the next Read in the window or the next `repo` command that opens the database.
 - To leave a professional folder out of a personal repository steward compares the text of their paths,
   because it does not look at a professional folder. A professional entry whose path leads through a
   link or uses a short Windows name (`CLIENT~1`), and a distro that mounts Windows drives somewhere other

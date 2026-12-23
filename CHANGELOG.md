@@ -30,6 +30,12 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   of all, withdrawn locked versions and the advisories, also for packages only other packages need. They never
   become updates steward runs.
 
+- A Repositories page in the window. It lists the registered repositories with what needs attention, and opens each with
+  its findings, the updates of its packages with reasons and sources, the packages no source is asked about and why, and a
+  list of all packages you can search. You can read a repository again, mark a finding as expected with Undo, and check
+  one personal repository online after seeing everything that would be sent. The Overview shows a row when a repository
+  has a finding. Adding and removing repositories stays in `steward repo`.
+
 ### Changed
 
 - The database moves to schema 12; an older steward refuses the upgraded file. The stored answers of the package

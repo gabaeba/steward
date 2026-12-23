@@ -1253,8 +1253,9 @@ to 10 are built; item 11 records what the same day decided for the later milesto
 Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2 and changes its items
 2, 3 and 7 where they say so.
 
-1. A repository takes part in an online check only when `steward check --repo <name>` names it. A plain
-   check cannot name one: `check::plan`, which the window uses, takes none, and `check::plan_with` takes
+1. A repository takes part in an online check only when `steward check --repo <name>` names it, or since ADR-034
+   the button for it on its own page in the window. A plain check cannot name one, nor can the window's Check
+   online and Preview online check: `check::plan`, which they use, takes none, and `check::plan_with` takes
    what `dependencies::choose` returns. `--repo` alone asks about the repositories only, with `--env`
    about both. The list, the question, `--dry-run`, `--yes`, `--refresh` and `--json` are the ones of
    every check.
@@ -1407,3 +1408,44 @@ nothing in ADR-032: nothing of this is ever sent.
     information and not findings: one line each, and `steward repo show NAME --duplicates` for the packages. They cannot be
     marked as expected, since a mark would keep the name of another repository after that one was removed or withdrawn. Only
     toolchain files, version files and `packageManager` count as pinned: one version can fit two ranges.
+
+## ADR-034: The window's Repositories page (Phase 4, milestone 3b)
+
+Decided and built on 2026-12-22. It completes item 11 of ADR-031 for the first three milestones and changes item 1 of
+ADR-032. The page shows what `steward repo`, `steward updates --repo` and `steward health --repo` show.
+
+1. Repositories is the last entry of the sidebar's Workspace, beside Health: it says how things are. Its number counts the
+   open findings of the repositories the environment selector shows, and the Overview gets one row in Review when there is
+   one. A security update of a package is told in the repository's row on the page and does not count there. Packages behind
+   their newest version, in several versions or not asked about are only told in the opened repository: a healthy project
+   stays quiet.
+2. The page and the commands use the same functions. What only the command line had, its counts, its words and which finding
+   a mark is about, moved into `steward-app` and `steward-core`.
+3. Adding and removing a repository stays on the command line, and the page names the commands. Whether a folder is
+   personal decides what can be sent, so it is said where it is read and written whole.
+4. Opening the page reads no repository, contacts nothing and writes nothing. The window opens the database without
+   deleting the readings that no entry allows any more, which the commands do, so `Repositories::last` itself gives none of
+   them out. They are deleted by the next Read or `repo` command.
+5. A repository opens as a page of its own with three parts, Findings, Updates and Packages, and not as a dialog or a
+   fold: the packages need a list that draws only what shows, with a search of its own, and a list of ten repositories has to
+   stay a list.
+6. `repositories.json` is read again on entering the page. An invalid file is an error of this page alone. The other pages,
+   the sidebar's number and the Overview say nothing about repositories then.
+7. The findings are read after everything else the window shows, so the start does not wait for them. The updates are judged
+   only with the page open, for each repository by itself, since `dependencies::choose` fails for all it is asked about
+   when one was not read. The packages are kept in memory only for the repository that is open.
+8. Read is `steward repo scan` for one repository, on a thread of its own, and starts no stopped distro. A reading
+   that fails leaves the last one and says why. It runs alone, as a scan does: not during a scan, a check or its open
+   list, a deletion, an action or an update of steward, and none of those starts while it reads. The window can be closed
+   meanwhile, since a reading is stored in one step at its end.
+9. Mark as expected and its Undo are about the entry and the finding that were shown. When `repositories.json` has another
+   entry by then, or the comparison gives another finding, nothing is marked.
+10. The window may ask online about one personal repository, with a button on that repository's page. The list, Cancel, Send
+    this list and Stop check are the ones of every check, and no environment is part of it. A professional repository has no such
+    button, nor has a personal one inside a professional folder; the page says why. The list is made with the settings as their
+    file has them, not with those in the window's memory, and `check::run` compares both files before the first request.
+11. After it there is no system notification and no banner, and the banner of the last check of environments stays. A
+    notification can be read by whoever sees the screen, and nobody asked for the names of projects or their packages there.
+    What came of the check is on the repository's page.
+12. A package of a repository leads to no action: its evidence looks for none in the plan, and its results have a type that
+    the planner does not take (ADR-032 item 14).

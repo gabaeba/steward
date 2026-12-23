@@ -1,6 +1,8 @@
 //! The pages over the scanned data: Overview, Inventory, Changes, Health, Updates, Actions and
 //! Policies.
 
+use std::collections::HashMap;
+
 use gpui::{
     AnyElement, Context, Div, ElementId, FontWeight, KeyDownEvent, Role, ScrollStrategy,
     SharedString, Stateful, div, img, prelude::*, px, relative, rems, uniform_list,
@@ -9,6 +11,7 @@ use steward_app::actions::Status;
 use steward_app::check;
 use steward_app::updates::{self, Judged, Label, NOT_JUDGED, Updates};
 use steward_app::{authorize, policy};
+use steward_core::evidence::Evidence;
 use steward_core::text::{format_day, now_ms};
 use steward_core::{ComponentKind, Severity};
 
@@ -114,7 +117,7 @@ impl Root {
             )
     }
 
-    fn selection_name(&self) -> String {
+    pub(super) fn selection_name(&self) -> String {
         match &self.selection {
             Selection::All => "All environments".into(),
             Selection::Env(s) => self.env_label(s),
@@ -284,6 +287,7 @@ impl Root {
                 );
             }
         }
+        list.extend(self.repositories_attention(cx));
         list.push(self.check_row(picked, cx));
         section(
             heading2("review", "Review"),
@@ -879,12 +883,6 @@ impl Root {
     ) {
         let last = self.rows.len().saturating_sub(1);
         let to = match e.keystroke.key.as_str() {
-            "down" => self.cursor + 1,
-            "up" => self.cursor.saturating_sub(1),
-            "pagedown" => self.cursor + 8,
-            "pageup" => self.cursor.saturating_sub(8),
-            "home" => 0,
-            "end" => last,
             "enter" | "space" => {
                 let at = self.rows.get(self.cursor).copied();
                 let dialog = at.and_then(|(i, j)| {
@@ -901,10 +899,13 @@ impl Root {
                 }
                 return;
             }
-            _ => return,
+            key => list_step(key, self.cursor, last),
+        };
+        let Some(to) = to else {
+            return;
         };
         cx.stop_propagation();
-        self.cursor = to.min(last);
+        self.cursor = to;
         self.scroll
             .scroll_to_item(self.cursor, ScrollStrategy::Nearest);
         cx.notify();
@@ -1116,16 +1117,20 @@ impl Root {
             .map(|r| model::update_control_name(r.item))
             .chain(ended.iter().map(|r| model::ended_control_name(r.item)))
             .collect();
-        let shown = match &self.update_sel {
-            Some(name) if name.is_empty() || names.contains(name) => Some(name.as_str()),
-            _ => names.first().map(String::as_str),
+        let shown = self.shown_update(&names);
+        // When what a component was judged from was scanned.
+        let scanned = |j: &Judged| {
+            let of = u.environments.iter();
+            let mut of = of.filter(|(e, _)| *e == j.report.environment);
+            of.next().map_or(0, |(_, at)| *at)
         };
 
         let mut page = page;
         for (i, (label, list)) in groups.iter().enumerate() {
             let mut body = panel(p);
             for (n, row) in list.iter().enumerate() {
-                body = body.child(self.update_group(Some(*label), row, shown, n == 0, u, cx));
+                let from = (&u.evidence, scanned(row.item));
+                body = body.child(self.update_group(Some(*label), row, shown, n == 0, from, cx));
             }
             let heading = heading2(("label", i), label.text());
             let count = small(p).child(model::plural(list.len(), "update", "updates"));
@@ -1134,7 +1139,8 @@ impl Root {
         if !ended.is_empty() {
             let mut body = panel(p);
             for (n, row) in ended.iter().enumerate() {
-                body = body.child(self.update_group(None, row, shown, n == 0, u, cx));
+                let from = (&u.evidence, scanned(row.item));
+                body = body.child(self.update_group(None, row, shown, n == 0, from, cx));
             }
             page = page.child(section(
                 heading2("ended-lines", "Release lines past their end of support"),
@@ -1179,6 +1185,14 @@ impl Root {
             .into_any_element()
     }
 
+    /// The one of the updates `names` whose evidence shows: the picked one, else the first.
+    pub(super) fn shown_update<'a>(&'a self, names: &'a [String]) -> Option<&'a str> {
+        match &self.update_sel {
+            Some(name) if name.is_empty() || names.contains(name) => Some(name),
+            _ => names.first().map(String::as_str),
+        }
+    }
+
     /// The environments a check covers, when they were last scanned and answered, and the
     /// button that opens the list of what it sends.
     fn check_section(&self, picked: &[&EnvData], cx: &Context<Self>) -> Div {
@@ -1215,13 +1229,22 @@ impl Root {
                 .iter()
                 .map(|n| format!("{n}: Scan again so its updates can be judged.")),
         );
-        let last = self.updates().and_then(model::last_answer_ms);
+        let last = self
+            .updates()
+            .and_then(|u| model::last_answer_ms(&model::of_envs(u, picked), u));
         let (title, control) = match &self.check {
-            CheckState::Running { started, stop } => {
+            CheckState::Running {
+                started,
+                stop,
+                repository,
+            } => {
+                let what = repository
+                    .as_ref()
+                    .map_or(String::new(), |r| format!(" the repository {r}"));
                 let title = if stop.load(std::sync::atomic::Ordering::SeqCst) {
                     "Stopping: waiting for requests already sent".to_string()
                 } else {
-                    format!("Checking… {} s", started.elapsed().as_secs())
+                    format!("Checking{what}… {} s", started.elapsed().as_secs())
                 };
                 let stop =
                     self.button("stop-check", "Stop check", "Stop check", Msg::StopCheck, cx);
@@ -1233,7 +1256,7 @@ impl Root {
                         .is_empty()
                         .then_some("Nothing here can be checked.")
                 });
-                let title = last.map_or("Not checked online yet".to_string(), |ms| {
+                let title = last.map_or("No answer from the last 7 days".to_string(), |ms| {
                     format!("Last answer {}", model::ago(now, ms))
                 });
                 let check = self.primary("check", "Check online", "Check online…", Msg::Check, cx);
@@ -1268,19 +1291,19 @@ impl Root {
     }
 
     /// One update group with its evidence under it when it is the one shown. `label` is `None`
-    /// for a release line past its end of support.
-    fn update_group(
+    /// for a release line past its end of support. `from`: the stored answers, and when the scan or
+    /// the repository's reading it was judged from was made.
+    pub(super) fn update_group(
         &self,
         label: Option<Label>,
         row: &UpdateRow,
         shown: Option<&str>,
         first: bool,
-        u: &Updates,
+        from: (&HashMap<i64, Evidence>, i64),
         cx: &Context<Self>,
     ) -> Div {
         let p = *cx.global::<Palette>();
         let j = row.item;
-        let env = self.env_label(&j.report.environment);
         let (name, tone, why) = match label {
             Some(l) => (
                 model::update_control_name(j),
@@ -1309,13 +1332,21 @@ impl Root {
         } else {
             r.package.clone()
         };
-        let mut about = vec![env];
+        let mut about: Vec<String> = match &r.dependency {
+            // Its page names the repository.
+            Some(d) => (d.project != "." && row.installs == 1)
+                .then(|| d.project.clone())
+                .into_iter()
+                .collect(),
+            None => vec![self.env_label(&r.environment)],
+        };
         if !j.is_os() {
             about.push(r.ecosystem.clone());
         }
         if row.installs > 1 {
-            about.push(format!("{} installs", row.installs));
+            about.push(format!("{} {}", row.installs, model::places_word(j)));
         }
+        about.extend(updates::requirement_note(r));
         about.push(why);
         let select = Msg::SelectUpdate(if on { String::new() } else { name.clone() });
         let head = self.row(
@@ -1350,21 +1381,25 @@ impl Root {
             .when(!first, |d| d.border_t_1().border_color(p.line))
             .child(head)
             .when(on, |d| {
-                d.child(self.evidence(row, u, cx).border_t_1().border_color(p.line))
+                d.child(
+                    self.evidence(row, from, cx)
+                        .border_t_1()
+                        .border_color(p.line),
+                )
             })
     }
 
     /// Everything `steward explain` shows about one update group.
-    fn evidence(&self, row: &UpdateRow, u: &Updates, cx: &Context<Self>) -> Div {
+    fn evidence(
+        &self,
+        row: &UpdateRow,
+        (cited, from_ms): (&HashMap<i64, Evidence>, i64),
+        cx: &Context<Self>,
+    ) -> Div {
         let p = *cx.global::<Palette>();
         let now = now_ms();
         let j = row.item;
-        let scanned = u
-            .environments
-            .iter()
-            .find(|(e, _)| *e == j.report.environment)
-            .map_or(0, |(_, at)| *at);
-        let e = updates::explanation(j, row.installs, &u.evidence, scanned);
+        let e = updates::explanation(j, row.installs, cited, from_ms);
         let title = model::update_title(j, row.installs);
         let part = |id: &'static str, text: &'static str| heading3(id, text).pt(rems(0.2));
         let mut out = detail().child(
@@ -1384,8 +1419,10 @@ impl Root {
                 .when(row.low, |d| d.child(low_tag(p)))
                 .child(div().min_w_0().font_weight(theme::SEMIBOLD).child(title)),
         );
-        // What steward can do about it, when the plan has an action for this very component.
-        let action = self.data.as_ref().and_then(|d| {
+        // What steward can do about it, when the plan has an action for this very component. A repository's
+        // package never has one.
+        let data = self.data.as_ref().filter(|_| e.dependency.is_none());
+        let action = data.and_then(|d| {
             let plan = d.plan.as_ref().ok()?;
             plan.actions
                 .iter()
@@ -1433,6 +1470,36 @@ impl Root {
                 )
                 .self_start()
             }));
+        if let Some(d) = &e.dependency {
+            let known = [
+                ("Newest version its requirements allow", &d.allowed),
+                ("Latest version of its registry", &d.newest),
+            ];
+            let known = known
+                .into_iter()
+                .filter_map(|(what, v)| Some(format!("{what}: {}", v.as_ref()?)));
+            out = out
+                .child(part("required-by", "Asked for by"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .text_size(theme::SMALL)
+                        .children(self.repos.asked_for_by(j).into_iter().map(|u| code(u, cx)))
+                        .children(known),
+                )
+                .child(part("locked", "Advisories on the locked version"))
+                .children(match d.advisories.as_deref() {
+                    None => vec![small(p).child("Not known; the reasons above say why.")],
+                    Some([]) => vec![small(p).child(
+                        "No listed advisory covers it. That is not proof that there is none.",
+                    )],
+                    Some(all) => all
+                        .iter()
+                        .map(|a| div().text_size(theme::SMALL).child(a.clone()))
+                        .collect(),
+                });
+        }
         if let Some(d) = &e.dimensions {
             let age = d.age_days.map_or("not known".into(), |n| {
                 model::plural(n.max(0) as usize, "day", "days")
@@ -1533,10 +1600,7 @@ impl Root {
                         .child(format!("{}: {}", notes.tag, notes.url))
                         .into_any_element()
                 });
-            let text = u
-                .evidence
-                .get(&notes.evidence)
-                .and_then(|ev| ev.text.as_deref());
+            let text = cited.get(&notes.evidence).and_then(|ev| ev.text.as_deref());
             if let Some(text) = text {
                 let (shown, cut) = model::capped(text, MAX_NOTES_CHARS);
                 out = out
@@ -1573,7 +1637,12 @@ impl Root {
                     .flex_col()
                     .gap(rems(0.3))
                     .child(format!(
-                        "[scan] steward scan of {}",
+                        "{} of {}",
+                        if e.dependency.is_some() {
+                            "[reading] steward repo scan"
+                        } else {
+                            "[scan] steward scan"
+                        },
                         model::utc(e.scanned_ms)
                     ))
                     .children(e.sources.iter().map(|s| {
@@ -1590,10 +1659,12 @@ impl Root {
                     })),
             );
         }
-        out.child(small(p).child(
-            "Actions lists the update steward can run for you after your yes, or the command to \
-             run yourself; Policies says what decides which.",
-        ))
+        out.when(e.dependency.is_none(), |d| {
+            d.child(small(p).child(
+                "Actions lists the update steward can run for you after your yes, or the command \
+                 to run yourself; Policies says what decides which.",
+            ))
+        })
     }
 
     /// What has no newer version known and what no source is asked about.
@@ -1632,7 +1703,7 @@ impl Root {
     }
 
     /// The seven labels with one line each.
-    fn legend(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn legend(&self, cx: &Context<Self>) -> Div {
         let p = *cx.global::<Palette>();
         let out = div()
             .mt(rems(0.3))
@@ -2106,6 +2177,20 @@ impl Root {
             authorize::note(&path, auths.exists)
         )))
     }
+}
+
+/// Where a key moves the arrow keys' place in a list from `at`; `None` for any other key.
+pub(super) fn list_step(key: &str, at: usize, last: usize) -> Option<usize> {
+    let to = match key {
+        "down" => at + 1,
+        "up" => at.saturating_sub(1),
+        "pagedown" => at + 8,
+        "pageup" => at.saturating_sub(8),
+        "home" => 0,
+        "end" => last,
+        _ => return None,
+    };
+    Some(to.min(last))
 }
 
 fn label_tone(l: Label) -> Tone {

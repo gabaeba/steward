@@ -1264,6 +1264,7 @@ impl Reader<'_> {
         out.missing.extend(i.missing.clone());
         out.dependency = i.used.as_ref().map(|u| Dependency {
             repository: u.repository.clone(),
+            manager: Some(u.manager),
             project: u.project.clone(),
             used_by: u.members.clone(),
             ..Dependency::default()
