@@ -8,6 +8,7 @@ pub mod config;
 pub mod diff;
 pub mod evidence;
 pub mod findings;
+pub mod history;
 pub mod linediff;
 pub mod project;
 pub mod range;

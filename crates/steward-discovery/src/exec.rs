@@ -367,6 +367,9 @@ mod tests {
         let r = e.run(program.to_str().unwrap(), &args).await;
         assert_eq!(r, Err(ExecError::Timeout(Duration::from_millis(300))));
         assert!(started.elapsed() < Duration::from_secs(5));
+        // The history of scans knows a time limit by this text.
+        let text = r.unwrap_err().to_string();
+        assert!(text.contains(steward_core::history::TIMED_OUT), "{text}");
     }
 
     #[test]

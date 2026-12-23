@@ -50,6 +50,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - The database moves to schema 13; an older steward refuses the upgraded file. It overwrites what is deleted from it instead
   of only marking the space as free. The stored answers of the package
   registries are deleted, so the next check asks them again.
+- Two Windows drives with the same size and the same free space both count for the warning about low free space, not only the first.
+- A scan of Linux, macOS or a WSL distro says in `steward capabilities` when the kernel version could not be read.
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
 - `steward data delete` keeps `repositories.json` and `files.json` and says so.

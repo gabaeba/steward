@@ -1024,3 +1024,19 @@ async fn one_managers_listing_matches_the_scan() {
             .is_err()
     );
 }
+
+/// `uname` says which kernel runs. Without an answer the scan says so, since its time limit is in the time the
+/// part took.
+#[tokio::test]
+async fn a_uname_that_gives_no_answer_is_told() {
+    let exec = FixtureExec::new(|program, args| {
+        if args.get(1).is_some_and(|script| script.contains("uname")) {
+            return Err(ExecError::Timeout(Duration::from_secs(15)));
+        }
+        ubuntu(program, args)
+    });
+    let report = scan_wsl_distro(&exec, Environment::wsl("m1", "Ubuntu"), None).await;
+    let os = report.capability("os").unwrap();
+    assert_eq!(os.detail.as_deref(), Some("uname: timed out after 15s"));
+    assert_eq!(report.os.unwrap().kernel, None);
+}

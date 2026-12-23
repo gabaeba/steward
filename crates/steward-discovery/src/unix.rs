@@ -891,8 +891,11 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
 
 async fn os_info<E: Exec>(exec: &E, macos: bool) -> (Option<OsInfo>, Capability) {
     let uname = match sh(exec, UNAME_SCRIPT, &[]).await {
-        Ok(o) if o.success() => parse_uname(&o.stdout_text()),
-        _ => None,
+        Ok(o) if o.success() => {
+            parse_uname(&o.stdout_text()).ok_or_else(|| "unrecognized output".to_string())
+        }
+        Ok(o) => Err(o.failure()),
+        Err(e) => Err(e.to_string()),
     };
     let base = if macos {
         match exec.run("/usr/bin/sw_vers", &[]).await {
@@ -924,11 +927,16 @@ async fn os_info<E: Exec>(exec: &E, macos: bool) -> (Option<OsInfo>, Capability)
     };
     match base {
         Ok(mut os) => {
-            if let Some((kernel, arch)) = uname {
-                os.kernel = Some(kernel);
-                os.arch = Some(arch);
+            let mut cap = Capability::new("os", CapabilityStatus::Available);
+            match uname {
+                Ok((kernel, arch)) => {
+                    os.kernel = Some(kernel);
+                    os.arch = Some(arch);
+                }
+                // The history of scans has to know when it ran into its time limit.
+                Err(e) => cap = cap.detail(format!("uname: {e}")),
             }
-            (Some(os), Capability::new("os", CapabilityStatus::Available))
+            (Some(os), cap)
         }
         Err(e) => (
             None,

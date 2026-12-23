@@ -28,21 +28,28 @@ pub fn wsl_config(file: wslconf::File, checked: &wslconf::Checked) -> Option<Fin
 /// Read-only image filesystems are always full by design.
 const IMAGE_FILESYSTEMS: [&str; 4] = ["squashfs", "iso9660", "udf", "erofs"];
 
-/// Warning when a volume has less than 10% AND less than 100 GiB free. Volumes under 1 GiB and
-/// image filesystems are ignored; volumes reporting identical totals (APFS containers, bind
-/// mounts) are counted once.
-pub fn low_disk_space(disks: &[DiskInfo]) -> Option<Finding> {
-    let mut seen = Vec::new();
-    let mut items = Vec::new();
+/// The volumes whose free space says something. Those under 1 GiB and image filesystems are left out;
+/// volumes reporting identical totals (APFS containers, bind mounts) are counted once. Drive letters are
+/// disks of their own, since two new ones can have the same numbers.
+pub fn volumes(disks: &[DiskInfo]) -> Vec<&DiskInfo> {
+    let mut out: Vec<&DiskInfo> = Vec::new();
     for d in disks {
-        if d.total_bytes < GIB || IMAGE_FILESYSTEMS.contains(&d.fs.to_ascii_lowercase().as_str()) {
-            continue;
+        let letter = d.mount.len() == 3 && d.mount.ends_with(":\\");
+        let image = IMAGE_FILESYSTEMS.contains(&d.fs.to_ascii_lowercase().as_str());
+        let same = |o: &&DiskInfo| {
+            (o.total_bytes, o.available_bytes) == (d.total_bytes, d.available_bytes)
+        };
+        if d.total_bytes >= GIB && !image && (letter || !out.iter().any(same)) {
+            out.push(d);
         }
-        let pair = (d.total_bytes, d.available_bytes);
-        if seen.contains(&pair) {
-            continue;
-        }
-        seen.push(pair);
+    }
+    out
+}
+
+/// Warning when one of the [`volumes`] has less than 10% AND less than 100 GiB free.
+pub fn low_disk_space(disks: &[DiskInfo]) -> Option<Finding> {
+    let mut items = Vec::new();
+    for d in volumes(disks) {
         let low =
             d.available_bytes.saturating_mul(10) < d.total_bytes && d.available_bytes < 100 * GIB;
         if low {
