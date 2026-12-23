@@ -28,8 +28,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ### Changed
 
-- The database moves to schema 11; an older steward refuses the upgraded file. The stored answers of the package
+- The database moves to schema 12; an older steward refuses the upgraded file. The stored answers of the package
   registries are deleted, so the next check asks them again.
+- A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward data delete` keeps `repositories.json` and says so.
 
 ## [0.2.0] - 2026-12-22

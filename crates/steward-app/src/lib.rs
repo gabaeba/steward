@@ -361,7 +361,7 @@ fn delete_registration(key: &str) -> Result<Option<String>> {
 /// summary, its retained scans (newest first, with components and findings) and its
 /// expected findings, the stored answers of online sources and their failed attempts, the action
 /// history in the order it was recorded, and the last reading of each registered repository that
-/// `repos` still allows.
+/// `repos` still allows with its expected findings.
 pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
     let summaries = store.environments()?;
     let mut machines = Vec::new();
@@ -390,14 +390,11 @@ pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
                     "capabilities": r.capabilities,
                     "components": r.components,
                     "findings": r.findings,
+                    "tool_search": r.tool_search,
                 })
             })
             .collect();
-        let expected: Vec<Value> = store
-            .expected(env)?
-            .into_iter()
-            .map(|(id, items)| json!({ "finding_id": id, "items": items }))
-            .collect();
+
         environments.push(json!({
             "selector": env.selector(),
             "environment": env,
@@ -405,7 +402,7 @@ pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
             "scan_count": s.scan_count,
             "last_scan": s.last_scan_ms.map(format_utc),
             "scans": scans,
-            "expected_findings": expected,
+            "expected_findings": marks_json(store.expected(env)?),
         }));
     }
     let evidence: Vec<Value> = store
@@ -432,19 +429,21 @@ pub fn export(store: &Store, repos: &repos::Repositories) -> Result<Value> {
         })
         .collect();
     let actions: Vec<Value> = store.action_history()?.iter().map(action_json).collect();
+
     let repositories: Vec<Value> = store
         .readings()?
         .into_iter()
         .filter(|r| repos.allows(r))
         .map(|r| {
-            json!({
+            Ok(json!({
                 "environment": r.environment,
                 "path": r.path,
                 "read_at": format_utc(r.read_at_ms),
                 "reading": r.reading,
-            })
+                "expected_findings": marks_json(store.expected_in(&r.environment, &r.path)?),
+            }))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     Ok(json!({
         "steward_version": env!("CARGO_PKG_VERSION"),
         "schema_version": store.schema_version()?,
@@ -477,6 +476,11 @@ pub fn action_json(e: &ActionEvent) -> Value {
         "duration_ms": e.duration_ms,
         "detail": e.detail,
     })
+}
+
+fn marks_json(marks: Vec<(String, Vec<String>)>) -> Vec<Value> {
+    let one = |(id, items)| json!({ "finding_id": id, "items": items });
+    marks.into_iter().map(one).collect()
 }
 
 #[cfg(test)]
@@ -520,6 +524,7 @@ mod tests {
                         finding("path.missing_entries", &["C:\\gone (missing)"]),
                         finding("tools.multiple_installations", &["node: a, b"]),
                     ],
+                    tool_search: None,
                 })
                 .unwrap();
         }
@@ -622,6 +627,8 @@ mod tests {
                     reading: Default::default(),
                 })
                 .unwrap();
+            let marked = finding("project.node", &[path]);
+            store.mark_expected_in("host", path, &marked).unwrap();
         }
         let entry = |path: &str, kind| repos::Repository {
             name: "x".into(),
@@ -640,7 +647,7 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered).unwrap();
-        assert_eq!(doc["schema_version"], 11);
+        assert_eq!(doc["schema_version"], 12);
         assert_eq!(
             doc["repositories"],
             json!([{
@@ -648,6 +655,7 @@ mod tests {
                 "path": "/code/x",
                 "read_at": "1970-01-01T00:00:00Z",
                 "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false, "demands": null },
+                "expected_findings": [{ "finding_id": "project.node", "items": ["/code/x"] }],
             }])
         );
         let actions = doc["actions"].as_array().unwrap();

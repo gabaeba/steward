@@ -1366,3 +1366,14 @@ nothing in ADR-032: nothing of this is ever sent.
    of them none is read. The nearest one counts, and one that is missing would make another look like it.
 5. Not read: `devEngines` and `volta` in `package.json`, `.mise.toml`, `global.json`, the `go` line of `go.mod`, a yarn
    release in the repository, and files in folders above the repository, which rustup, nvm and mise also look at.
+6. A scan also keeps which of the tools it found are on PATH and the names of those that were found and did not answer
+   (`ScanReport::tool_search`). Before, a stored scan said neither, so a comparison would have called a tool missing
+   that was there and did not answer. In a scan made before that, or one that could not look for tools, everything is
+   "not known"; nothing is guessed from it.
+7. Schema 12 adds the column for item 6 and the table for item 8, and keeps the stored readings. What an older reading
+   does not say reads as "not known: read the repository again". Deleting them, as schema 11 did, would also have
+   deleted what they say about private npm scopes, which holds back packages in the checks of all other
+   repositories (ADR-032 item 8), until every repository was read again.
+8. A repository's finding can be marked as expected. The marks are kept with the repository's reading and not with an
+   environment, since an environment that was never scanned has no row. The database deletes them with the reading: when the
+   repository is removed or moved, or may not be read any more. A new reading keeps them.

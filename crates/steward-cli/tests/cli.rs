@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 11);
+    assert_eq!(export["schema_version"], 12);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -518,6 +518,7 @@ fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::
                 candidate: None,
             }],
             findings: Vec::new(),
+            tool_search: None,
         })
         .unwrap();
     let latest = releases.first().map(|(v, _)| v.to_string());
@@ -661,7 +662,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 11);
+    assert_eq!(export["schema_version"], 12);
     assert_eq!(export["actions"], before);
 }
 

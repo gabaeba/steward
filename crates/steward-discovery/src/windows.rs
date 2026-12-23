@@ -480,6 +480,7 @@ mod imp {
         let choco_origins = choco_origins(exec, &probed.components, &mut choco_comps).await;
         let winget_cap = winget_capability(&probed.components);
         p.components = probed.components;
+        p.no_answer = Some(probed.no_answer);
         p.path_entries = entries;
 
         let t = Instant::now();

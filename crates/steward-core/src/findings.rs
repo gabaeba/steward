@@ -112,6 +112,18 @@ fn path_index(location: &str, path_entries: &[PathEntry]) -> Option<usize> {
         .position(|e| e.exists && norm_dir(&e.dir) == parent)
 }
 
+/// Keys of the tools whose folder is an existing entry of the search path.
+pub fn on_path(components: &[Component], path_entries: &[PathEntry]) -> Vec<String> {
+    let on_path = |c: &&Component| {
+        let location = c.location.as_deref().unwrap_or_default();
+        path_index(location, path_entries).is_some()
+    };
+    let tools = components
+        .iter()
+        .filter(|c| matches!(c.kind, ComponentKind::Tool | ComponentKind::PackageManager));
+    tools.filter(on_path).map(|c| c.key.clone()).collect()
+}
+
 /// Info listing tools found more than once, each install marked "on PATH" or "not on PATH".
 /// Only an install whose directory is on PATH can be "first on PATH"; installs found in
 /// known version-manager dirs never claim precedence, because which one the user's shell runs
@@ -314,6 +326,10 @@ mod tests {
              /usr/bin/node (18.19.1, first on PATH)"
         );
         assert!(multiple_installations(&comps[..2], &path).is_none());
+        assert_eq!(
+            on_path(&comps, &path),
+            ["tool:git:/usr/bin/git", "tool:node:/usr/bin/node"]
+        );
     }
 
     #[test]

@@ -334,7 +334,11 @@ fn reading(
         mut scopes_unknown,
         mut demands,
     } = parse(&files);
-    if let Some(all) = &mut demands {
+    // One for `.` stands for all: there were too many.
+    if let Some(all) = demands
+        .as_mut()
+        .filter(|all| all.iter().all(|d| d.file != "."))
+    {
         all.extend(unread);
         demands::settle(all);
     }
@@ -523,12 +527,12 @@ pub struct Selection {
 pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     let mut out = Selection::default();
     let withheld = Withheld::new(withheld);
-    let (mut good, mut odd) = (Vec::new(), Vec::new());
+    let (mut good, mut odd) = (Vec::new(), 0);
     for e in entries {
         if relative(&e.path) {
             good.push(e);
         } else if e.kind != Kind::Git && is_version_file(file_name(&e.path)) {
-            odd.push(&e.path);
+            odd += 1;
         } else if e.kind != Kind::Git && limit(file_name(&e.path)).is_some() {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
@@ -551,8 +555,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             ));
         }
     }
-    let odd = odd.into_iter().filter(|p| !hidden(p));
-    out.unread = odd.map(|p| demands::unread(&shown(p), ODD_PATH)).collect();
+
     let levels = |path: &str| path.matches('/').count();
     let (mut files, mut versions) = (Vec::new(), Vec::new());
     for e in good {
@@ -629,6 +632,9 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             total += size;
             out.files.push((path, size));
         }
+    }
+    if odd > 0 {
+        out.unread.push(demands::at_odd_paths(odd));
     }
     out.files.sort();
     out.left_out.sort_by(|a, b| a.file.cmp(&b.file));

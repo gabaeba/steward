@@ -529,7 +529,8 @@ A reading (`repos::scan`, `steward repo scan`):
    tools have limits of their own (400 files, 64 KiB each, 1 MiB together), so they never take a manifest's
    place. What is wrong with one goes into its `Demand` and never into `left_out`, which is part of the printed
    list of an online check and decides `scopes_unknown`. With more than 400 of them none is read, because the
-   nearest one counts. A folder named `rust-toolchain` is searched like any other.
+   nearest one counts. Those at a path that is not accepted are only counted: a cleaned path can be the one of
+   another file. A folder named `rust-toolchain` is searched like any other.
 5. The reading. On the host `read_file` requires that the file's real path is its listed one, then
    reads at most the limit and one byte. In a distro `READ_SCRIPT` gets the paths as positional
    arguments, at most 16,000 characters of them per call, checks each the same way and prints
@@ -844,6 +845,9 @@ tool's version command, eight at a time. On unix the probe runs as
 the probe exits 0; failures are listed in the capability detail. This is what
 filters the Windows Store `python.exe` aliases (exit 9009).
 
+`ScanReport::tool_search` keeps which installs are in a folder of PATH (`on_path`) and the names of tools with a
+candidate that did not answer (`no_answer`). It is `None` when the locate step failed.
+
 `install_hint` (nvm, fnm, volta, asdf, mise, pyenv, sdkman, rustup, cargo,
 homebrew, scoop, chocolatey, winget, app-execution-alias, snap,
 system-package) is inferred from the path only and always shown as inferred.
@@ -1051,7 +1055,8 @@ At most one finding per check:
 
 Tables `machines`, `environments`, `scans` (OS, resources, capabilities and
 findings as JSON text), `components` (`PRIMARY KEY (scan_id, key)`,
-`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history` and `repository_readings`. Migrations are an ordered SQL list tracked with
+`ON DELETE CASCADE`), `expected_findings`, `evidence`, `failed_attempts`, `action_history`, `repository_readings` and
+`expected_repository_findings`. Migrations are an ordered SQL list tracked with
 `PRAGMA user_version`, one transaction each; a database with a newer version
 is refused. WAL journal, foreign keys on, 5 s busy timeout, parameterized SQL
 only.
@@ -1069,6 +1074,7 @@ only.
 | 9 | New table `action_history`: one row per step of a maintenance action (`action_id`, `state` checked against `approved`, `cancelled`, `refused`, `started`, `verified`, `failed`, `interrupted`, `at`, `machine`, `environment`, `key`, `manager`, `package`, `installed`, `target`, `argv` as JSON, `exit_code`, `duration_ms`, `detail` cleaned and at most 500 bytes), indexed by `action_id`. Append-only: triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id (which `INSERT OR REPLACE` would otherwise turn into a silent delete). No foreign key, never pruned; `steward data delete` removes it with the file. |
 | 10 | New table `repository_readings (environment, path, read_at, report)`, primary key `(environment, path)`: the last reading of each registered repository, `report` as JSON (`steward_core::repo::Reading`). Replaced by the next reading, deleted when no entry of `repositories.json` allows it any more. |
 | 11 | Deletes the `evidence` rows of npm, crates.io, PyPI, the Go module proxy and Chocolatey, whose facts now hold up to 1,000 releases and say when older ones were left out, and all `repository_readings`, which now hold the npm scopes of the own packages and say which folders a lock file also covers. No table changes. |
+| 12 | `scans` gains `tool_search` (JSON, `ScanReport::tool_search`), NULL for older scans: which tools are on PATH and which did not answer. New table `expected_repository_findings (environment, path, finding_id, items, created_at)`, primary key `(environment, path, finding_id)`, with a foreign key to `repository_readings` that deletes the marks with the reading. A new reading therefore updates its row instead of replacing it. The readings of an earlier steward stay, without `demands`. |
 
 ## Environments
 

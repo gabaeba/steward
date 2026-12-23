@@ -7,7 +7,7 @@ use steward_core::repo::{Demand, DemandKind};
 use toml::{Table, Value};
 
 use super::cargo::from_toml;
-use super::{dir_of, file_name, requirement, text};
+use super::{dir_of, file_name, join, requirement, text};
 use crate::tools;
 
 pub const RUST: &str = "rust";
@@ -59,6 +59,13 @@ pub fn unread(file: &str, why: &str) -> Demand {
         _ => (DemandKind::VersionFile, ""),
     };
     demand(file, kind, tool, Err(why.into()))
+}
+
+/// Files of [`FILES`] at paths steward does not accept: how many there are, and no name, since a name that was
+/// cleaned can be the one of another file.
+pub fn at_odd_paths(count: usize) -> Demand {
+    let why = format!("files that name them are at paths steward does not accept: {count}");
+    demand(".", DemandKind::VersionFile, "tools", Err(why))
 }
 
 /// What the files of [`FILES`] among `files` ask for.
@@ -187,8 +194,8 @@ fn range(text: &str) -> Asked {
 /// A number, `x`, or the name of a pre-release such as `rc1`: SemVer allows any text there, and a hash or
 /// a platform is not a version.
 fn part_of_a_version(part: &str) -> bool {
-    const PRE_RELEASES: [&str; 8] = [
-        "alpha", "beta", "rc", "pre", "dev", "canary", "nightly", "next",
+    const PRE_RELEASES: [&str; 9] = [
+        "alpha", "beta", "rc", "pre", "preview", "dev", "canary", "nightly", "next",
     ];
     let name = part.trim_end_matches(|c: char| c.is_ascii_digit());
     // 8 for a date.
@@ -262,17 +269,18 @@ pub fn package_json(path: &str, manifest: &Map<String, Json>) -> Vec<Demand> {
     out
 }
 
-/// `rust-version` of the `Cargo.toml` at `path`. Inherited, it is the one of `workspace`, the path and
-/// content of the manifest that has it, and stands there.
-pub fn cargo_toml(
-    path: &str,
-    manifest: &Table,
-    workspace: Option<(&str, &Table)>,
-) -> Option<Demand> {
+/// `rust-version` of the `Cargo.toml` at `path`. Inherited, it is the one of its workspace among `manifests`
+/// and stands there.
+pub fn cargo_toml(path: &str, manifest: &Table, manifests: &[(&str, Table)]) -> Option<Demand> {
     let package = manifest.get("package")?;
     let asked = package.get("rust-version")?;
-    // `package.workspace` names one that is somewhere else.
-    let workspace = workspace.filter(|_| package.get("workspace").is_none());
+    let workspace = match package.get("workspace").and_then(Value::as_str) {
+        Some(elsewhere) => join(dir_of(path), elsewhere).and_then(|dir| {
+            let found = manifests.iter().find(|(m, _)| dir_of(m) == dir);
+            found.map(|(m, t)| (*m, t))
+        }),
+        None => workspace_of(path, manifests),
+    };
     let (file, asked) = match asked {
         Value::Table(_) => {
             let shared = workspace.and_then(|(file, w)| {

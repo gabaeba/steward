@@ -326,6 +326,15 @@ pub struct PathEntry {
     pub exists: bool,
 }
 
+/// How the tools of a scan were looked for: what comparing a project with it needs besides the tools.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolSearch {
+    /// Keys of the tools whose folder is on the search path. The others are in folders of version managers.
+    pub on_path: Vec<String>,
+    /// Names of tools of which one was found that did not answer its version probe.
+    pub no_answer: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {
     pub environment: Environment,
@@ -336,6 +345,9 @@ pub struct ScanReport {
     pub capabilities: Vec<Capability>,
     pub components: Vec<Component>,
     pub findings: Vec<Finding>,
+    /// `None` when tools could not be looked for, and in scans made before it was recorded.
+    #[serde(default)]
+    pub tool_search: Option<ToolSearch>,
 }
 
 impl ScanReport {
@@ -393,6 +405,11 @@ impl ScanReport {
         for f in &mut self.findings {
             f.summary = clean(&f.summary);
             f.items = f.items.iter().map(|i| clean(i)).collect();
+        }
+        if let Some(s) = &mut self.tool_search {
+            for text in s.on_path.iter_mut().chain(&mut s.no_answer) {
+                *text = clean(text);
+            }
         }
     }
 }

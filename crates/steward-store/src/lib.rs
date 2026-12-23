@@ -197,6 +197,23 @@ CREATE TABLE repository_readings (
 DELETE FROM evidence WHERE source IN ('npm', 'crates.io', 'pypi', 'go-proxy', 'chocolatey');
 DELETE FROM repository_readings;
 "#,
+    // v12 (Phase 4, milestone 3): how a scan looked for tools, NULL in older ones, and the findings of a
+    // repository marked as expected (ADR-033). They go with its reading, so deleting the readings in a
+    // later migration deletes them too. Older readings stay: they say which npm scopes are private, and
+    // what they do not say reads as not known.
+    r#"
+ALTER TABLE scans ADD COLUMN tool_search TEXT;
+CREATE TABLE expected_repository_findings (
+    environment TEXT NOT NULL,
+    path TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    items TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (environment, path, finding_id),
+    FOREIGN KEY (environment, path) REFERENCES repository_readings (environment, path)
+        ON DELETE CASCADE
+);
+"#,
 ];
 
 /// Longest reason kept for a failed attempt, as for other one-line texts (docs/SECURITY.md).
@@ -402,8 +419,8 @@ impl Store {
         upsert_environment(&tx, &report.environment)?;
         tx.execute(
             "INSERT INTO scans (environment_id, started_at, duration_ms, os, resources, capabilities, findings,
-                                origins_known)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                                tool_search, origins_known)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)",
             params![
                 report.environment.id,
                 report.started_at_ms,
@@ -412,6 +429,7 @@ impl Store {
                 serde_json::to_string(&report.resources)?,
                 serde_json::to_string(&report.capabilities)?,
                 serde_json::to_string(&report.findings)?,
+                report.tool_search.as_ref().map(serde_json::to_string).transpose()?,
             ],
         )?;
         let scan_id = tx.last_insert_rowid();
@@ -511,7 +529,8 @@ impl Store {
     /// Up to `limit` scans of an environment, newest first, with components.
     pub fn recent_scans(&self, environment: &Environment, limit: usize) -> Result<Vec<StoredScan>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, started_at, duration_ms, os, resources, capabilities, findings, origins_known
+            "SELECT id, started_at, duration_ms, os, resources, capabilities, findings, tool_search,
+                    origins_known
              FROM scans WHERE environment_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let heads = stmt
@@ -524,14 +543,25 @@ impl Store {
                     r.get::<_, String>(4)?,
                     r.get::<_, String>(5)?,
                     r.get::<_, String>(6)?,
-                    r.get::<_, bool>(7)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, bool>(8)?,
                 ))
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         heads
             .into_iter()
             .map(
-                |(id, started_at_ms, duration_ms, os, resources, caps, findings, origins_known)| {
+                |(
+                    id,
+                    started_at_ms,
+                    duration_ms,
+                    os,
+                    resources,
+                    caps,
+                    findings,
+                    search,
+                    origins_known,
+                )| {
                     Ok(StoredScan {
                         id,
                         origins_known,
@@ -544,6 +574,7 @@ impl Store {
                             capabilities: serde_json::from_str(&caps)?,
                             components: self.components(id)?,
                             findings: serde_json::from_str(&findings)?,
+                            tool_search: search.as_deref().map(serde_json::from_str).transpose()?,
                         },
                     })
                 },
@@ -832,11 +863,13 @@ impl Store {
         .collect()
     }
 
-    /// Stores the reading of a repository in place of its last one.
+    /// Stores the reading of a repository in place of its last one. Its marks stay, which replacing the row
+    /// would delete.
     pub fn save_reading(&self, r: &StoredReading) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO repository_readings (environment, path, read_at, report)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT INTO repository_readings (environment, path, read_at, report)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (environment, path) DO UPDATE SET read_at = ?3, report = ?4",
             params![
                 r.environment,
                 r.path,
@@ -861,12 +894,61 @@ impl Store {
         self.select_readings("ORDER BY environment, path", params![])
     }
 
+    /// Deletes the reading and, with it, the findings marked as expected.
     pub fn delete_reading(&self, environment: &str, path: &str) -> Result<()> {
         self.conn.execute(
             "DELETE FROM repository_readings WHERE environment = ?1 AND path = ?2",
             params![environment, path],
         )?;
         Ok(())
+    }
+
+    /// [`Store::mark_expected`] for a finding of the repository at `path`, which has a reading.
+    pub fn mark_expected_in(&self, environment: &str, path: &str, finding: &Finding) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO expected_repository_findings (environment, path, finding_id, items, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (environment, path, finding_id) DO UPDATE SET items = ?4, created_at = ?5",
+            params![
+                environment,
+                path,
+                finding.id,
+                serde_json::to_string(&sorted_items(finding))?,
+                now_ms()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Removes the mark of a repository's finding. Returns false when there was none.
+    pub fn unmark_expected_in(
+        &self,
+        environment: &str,
+        path: &str,
+        finding_id: &str,
+    ) -> Result<bool> {
+        let n = self.conn.execute(
+            "DELETE FROM expected_repository_findings
+             WHERE environment = ?1 AND path = ?2 AND finding_id = ?3",
+            params![environment, path, finding_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    /// Marked findings of a repository, as [`Store::expected`] gives them.
+    pub fn expected_in(&self, environment: &str, path: &str) -> Result<Vec<(String, Vec<String>)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT finding_id, items FROM expected_repository_findings
+             WHERE environment = ?1 AND path = ?2 ORDER BY finding_id",
+        )?;
+        let rows = stmt.query_map(params![environment, path], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (id, items) = row?;
+            Ok((id, serde_json::from_str(&items)?))
+        })
+        .collect()
     }
 
     fn select_readings(
@@ -1100,10 +1182,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 11,
+                    found: 12,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 11 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 12 > {supported}, got {other:?}"),
             }
         }
     }

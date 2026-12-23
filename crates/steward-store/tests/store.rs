@@ -8,7 +8,7 @@ use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Readi
 use steward_core::version::Scheme;
 use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, DiskInfo,
-    Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity,
+    Environment, Finding, Hardware, Machine, OsInfo, Resources, ScanReport, Severity, ToolSearch,
 };
 use steward_store::{
     ActionEvent, ActionState, FailedAttempt, RETENTION, Store, StoreError, StoredReading,
@@ -88,6 +88,10 @@ fn report(env: &Environment, n: usize, version: &str, started_at_ms: i64) -> Sca
             summary: "s".into(),
             items: vec!["i".into()],
         }],
+        tool_search: Some(ToolSearch {
+            on_path: vec!["dpkg:pkg0:amd64".into()],
+            no_answer: vec!["python3".into()],
+        }),
     }
 }
 
@@ -99,7 +103,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -114,7 +118,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -131,7 +135,7 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 11,
+            supported: 12,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
@@ -154,7 +158,7 @@ fn v1_database_migrates_to_v11() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -265,7 +269,7 @@ fn v1_database_migrates_to_v11() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 11);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 12);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -290,7 +294,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 11);
+        assert_eq!(t.join().unwrap().unwrap(), 12);
     }
 }
 
@@ -616,9 +620,10 @@ fn answers_that_lack_newer_facts_are_asked_again() {
                 .save_evidence(&["npm", "endoflife", "osv", "crates.io"].map(answer))
                 .unwrap();
         }
-        // Neither v6, v7 nor v11 changed a table, so without the tables of v8 to v10 this is the
+        // Neither v6, v7 nor v11 changed a table, so without what v8 to v10 and v12 added this is the
         // file an older steward leaves.
         let conn = rusqlite::Connection::open(&path).unwrap();
+        before_v12(&conn);
         conn.execute_batch(if version == 10 {
             "INSERT INTO repository_readings VALUES ('host', '/x', 1, '{\"projects\":[],\"left_out\":[]}')"
         } else {
@@ -629,7 +634,7 @@ fn answers_that_lack_newer_facts_are_asked_again() {
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 11);
+        assert_eq!(store.schema_version().unwrap(), 12);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -893,6 +898,93 @@ fn unfinished_actions_are_those_whose_newest_row_is_approved_or_started() {
     );
 }
 
+/// Takes away what v12 added, so that the file is one an older steward leaves.
+fn before_v12(conn: &rusqlite::Connection) {
+    conn.execute_batch(
+        "DROP TABLE expected_repository_findings; ALTER TABLE scans DROP COLUMN tool_search",
+    )
+    .unwrap();
+}
+
+/// A steward that knew nothing of versions of tools: its scans and readings stay and say that those are not
+/// known. What a reading says about private npm scopes is still needed.
+#[test]
+fn a_v11_database_keeps_its_scans_and_readings() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    let env = Environment::host("m1");
+    {
+        let mut store = Store::open(&path).unwrap();
+        store.save_machine(&machine()).unwrap();
+        store.save_scan(&report(&env, 2, "1", 1)).unwrap();
+    }
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    before_v12(&conn);
+    conn.execute_batch(
+        r#"INSERT INTO repository_readings VALUES ('host', '/x', 1,
+           '{"projects":[],"left_out":[],"own_scopes":["@me"],"scopes_unknown":true}')"#,
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 11).unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 12);
+    let scan = &store.recent_scans(&env, 9).unwrap()[0].report;
+    assert_eq!((scan.components.len(), &scan.tool_search), (2, &None));
+    let old = store.reading("host", "/x").unwrap().unwrap().reading;
+    assert_eq!(
+        (old.own_scopes, old.scopes_unknown),
+        (vec!["@me".to_string()], true)
+    );
+    assert_eq!(old.demands, None);
+}
+
+/// Marks of a repository's findings: kept by the next reading, gone with the repository.
+#[test]
+fn expected_findings_of_a_repository_live_as_long_as_its_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(&dir);
+    let reading = |path: &str, read_at_ms| StoredReading {
+        environment: "wsl:never-scanned".into(),
+        path: path.into(),
+        read_at_ms,
+        reading: Reading::default(),
+    };
+    let finding = |items: &[&str]| Finding {
+        id: "project.node".into(),
+        severity: Severity::Info,
+        summary: String::new(),
+        items: items.iter().map(|i| i.to_string()).collect(),
+    };
+    let env = "wsl:never-scanned";
+    assert!(
+        store.mark_expected_in(env, "/a", &finding(&["x"])).is_err(),
+        "there is nothing it could be deleted with"
+    );
+    for path in ["/a", "/b"] {
+        store.save_reading(&reading(path, 1)).unwrap();
+        store
+            .mark_expected_in(env, path, &finding(&["b", "a"]))
+            .unwrap();
+    }
+    store.save_reading(&reading("/a", 2)).unwrap();
+    let marks = store.expected_in(env, "/a").unwrap();
+    assert_eq!(
+        marks,
+        [("project.node".into(), vec!["a".into(), "b".into()])]
+    );
+    assert!(is_expected(&finding(&["a", "b"]), &marks));
+    assert!(!is_expected(&finding(&["a", "c"]), &marks));
+    store.mark_expected_in(env, "/a", &finding(&["c"])).unwrap();
+    assert_eq!(store.expected_in(env, "/a").unwrap()[0].1, ["c"]);
+
+    store.delete_reading(env, "/a").unwrap();
+    store.save_reading(&reading("/a", 3)).unwrap();
+    assert!(store.expected_in(env, "/a").unwrap().is_empty());
+    assert!(store.unmark_expected_in(env, "/b", "project.node").unwrap());
+    assert!(!store.unmark_expected_in(env, "/b", "project.node").unwrap());
+}
+
 /// A file steward 0.1.2 wrote (v8) gets the later tables and keeps everything else.
 #[test]
 fn a_v8_database_migrates_with_its_rows() {
@@ -905,12 +997,13 @@ fn a_v8_database_migrates_with_its_rows() {
         store.save_scan(&report(&env, 3, "1", 1)).unwrap();
     }
     let conn = rusqlite::Connection::open(&path).unwrap();
+    before_v12(&conn);
     conn.execute_batch("DROP TABLE action_history; DROP TABLE repository_readings")
         .unwrap();
     conn.pragma_update(None, "user_version", 8).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
     let scans = store.recent_scans(&env, 9).unwrap();
     assert_eq!(scans[0].report.components.len(), 3);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
@@ -930,12 +1023,13 @@ fn a_v9_database_migrates_with_its_rows() {
         .record_action(&event("a1", ActionState::Approved, 1))
         .unwrap();
     let conn = rusqlite::Connection::open(&path).unwrap();
+    before_v12(&conn);
     conn.execute_batch("DROP TABLE repository_readings")
         .unwrap();
     conn.pragma_update(None, "user_version", 9).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 11);
+    assert_eq!(store.schema_version().unwrap(), 12);
     assert_eq!(store.action_history().unwrap().len(), 1);
     assert!(store.readings().unwrap().is_empty());
 }

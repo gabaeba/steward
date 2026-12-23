@@ -5,7 +5,7 @@ use steward_core::text::{extract_last_version_on_first_line, extract_version};
 use steward_core::version::Scheme;
 use steward_core::{Component, ComponentKind};
 
-use crate::exec::{Exec, sh};
+use crate::exec::{CommandOutput, Exec, sh};
 
 /// Runs `$2 ARGS...` with its own directory (`$1`) first on PATH, the way a version manager
 /// activates it, so `#!/usr/bin/env node` scripts such as nvm's npm find their runtime.
@@ -140,6 +140,8 @@ pub struct Probed {
     pub components: Vec<Component>,
     /// Candidates that did not answer the version probe successfully (not counted as installed).
     pub failures: Vec<String>,
+    /// The names of those tools, each once.
+    pub no_answer: Vec<String>,
 }
 
 /// Runs each tool's version command, at most eight at a time, keeping discovery order.
@@ -167,6 +169,10 @@ pub async fn probe<E: Exec>(exec: &E, candidates: Vec<Candidate>, own_dir_first:
 
     let mut out = Probed::default();
     for (spec, c, r) in results {
+        let answered = r.as_ref().is_ok_and(CommandOutput::success);
+        if !answered && !out.no_answer.contains(&c.name) {
+            out.no_answer.push(c.name.clone());
+        }
         match r {
             Ok(o) if o.success() => {
                 let text = format!("{}\n{}", o.stdout_text(), o.stderr_text());

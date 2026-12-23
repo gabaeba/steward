@@ -104,7 +104,7 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
         let dir = dir_of(path);
         let workspace = demands::workspace_of(path, &manifests);
         out.demands
-            .extend(demands::cargo_toml(path, manifest, workspace));
+            .extend(demands::cargo_toml(path, manifest, &manifests));
         // A workspace's own manifest without a package declares nothing by itself.
         if covered.contains(dir) || !manifest.contains_key("package") {
             continue;

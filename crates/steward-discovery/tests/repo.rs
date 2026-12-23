@@ -1022,8 +1022,8 @@ fn the_versions_of_tools_a_repository_asks_for() {
 }
 
 /// Each form one of the files can have, and what is no version: never shown, never stored.
-#[test]
-fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
+#[tokio::test]
+async fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
     const NO: &str = "(not a version, a range or a name steward knows)";
     const NO_TOOLCHAIN: &str = "(a toolchain's name with a platform, or one steward does not know)";
     let long = "9".repeat(101);
@@ -1054,6 +1054,11 @@ fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
             ".tool-versions",
             "dotnet-core 10.0.100-rc.2.25502.107",
             "10.0.100-rc.2.25502.107",
+        ),
+        (
+            ".tool-versions",
+            "dotnet 10.0.100-preview.7.25380.108",
+            "10.0.100-preview.7.25380.108",
         ),
         (".nvmrc", "22 hunter2", NO),
         (".nvmrc", "https://hunter2@acme.example/node", NO),
@@ -1168,6 +1173,11 @@ fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
             ["rust-version in a/Cargo.toml: rust (from a workspace steward did not read)"]
         );
     }
+    let there = elsewhere.replace("../b", "..");
+    assert_eq!(
+        asked(&[("a/Cargo.toml", &there), top]),
+        ["rust-version in Cargo.toml: rust at least 1.70"]
+    );
     // More than 2,000 in 400 files: none is kept.
     let many: Vec<String> = (0..90).map(|i| format!("{i}/.tool-versions")).collect();
     let tools = "nodejs git gh docker podman cmake gcc clang uv pipx pip bun deno yarn pnpm npm go java psql \
@@ -1179,6 +1189,28 @@ fn only_versions_ranges_and_known_names_are_kept_of_the_files() {
         asked(&files),
         [".:  (more than 2000 versions of tools are asked for)"]
     );
+    // Then one that was not read adds nothing.
+    let list: Vec<u8> = files
+        .iter()
+        .flat_map(|(f, t)| format!("f {} {f}\0", t.len()).into_bytes())
+        .chain(*b"l 1 .nvmrc\0")
+        .collect();
+    let frames: Vec<u8> = files
+        .iter()
+        .flat_map(|(_, t)| format!("{}\0{t}", t.len()).into_bytes())
+        .collect();
+    let d = Distro::new(move |script, _| {
+        exit(
+            0,
+            if script == LIST_SCRIPT {
+                &list
+            } else {
+                &frames
+            },
+        )
+    });
+    let r = read_wsl(&d, HOME_X, &[]).await.unwrap();
+    assert_eq!(r.demands.unwrap().len(), 1);
     // Neither a damaged manifest nor one that asks for nothing is a demand.
     assert_eq!(
         asked(&[("Cargo.toml", "damaged"), ("package.json", "{}")]),
@@ -1241,9 +1273,9 @@ async fn files_with_versions_change_nothing_else_of_a_reading() {
     assert_eq!(
         told,
         [
+            ".: tools (files that name them are at paths steward does not accept: 2)",
             ".nvmrc: node (a link)",
             "1/2/3/4/5/6/7/8/9/.node-version: node (more than 8 folders down)",
-            "ab/.nvmrc: node (a path steward does not accept)",
             "x/.tool-versions:  (larger than 64 KiB)",
             "y/rust-toolchain: rust (larger than 64 KiB)",
             "z/.nvmrc: node (not a regular file on this disk)",
@@ -1255,7 +1287,7 @@ async fn files_with_versions_change_nothing_else_of_a_reading() {
     let list: Vec<u8> = packages
         .iter()
         .copied()
-        .chain(many(395))
+        .chain(many(396))
         .chain(odd.iter().copied())
         .collect();
     let more = [&list[..], b"l 1 w/.nvmrc\0f 1 w/.node-version\0"].concat();
@@ -1263,7 +1295,10 @@ async fn files_with_versions_change_nothing_else_of_a_reading() {
     assert_eq!(with, plain);
     assert_eq!(
         told,
-        [".:  (401 files name versions of tools; steward reads at most 400)"]
+        [
+            ".:  (401 files name versions of tools; steward reads at most 400)",
+            ".: tools (files that name them are at paths steward does not accept: 1)",
+        ]
     );
     // 1 MiB of them together.
     let mut files: Vec<Entry> = (1..17)
@@ -2224,6 +2259,7 @@ async fn the_scripts_read_only_what_they_should() {
     t.write("repo/.tool-versions", "nodejs 22.1.0");
     t.write("repo/rust-toolchain.toml", "toolchain.channel = 'stable'");
     t.write("repo/rust-toolchain/.nvmrc", "20");
+    t.write("repo/a/rust-toolchain", "1.99.0\n");
     t.write("repo/nested/.nvmrc", "18");
     t.write("outside/rust-toolchain", "1.0.0");
     link_folder(&t.0.join("outside"), &t.root().join("linked"));
@@ -2256,6 +2292,7 @@ async fn the_scripts_read_only_what_they_should() {
             ".node-version: node 22.1.0",
             ".nvmrc: node 22",
             ".tool-versions: node 22.1.0",
+            "a/rust-toolchain: rust 1.99.0",
             "rust-toolchain.toml: rust stable",
             "rust-toolchain/.nvmrc: node 20",
         ]
@@ -2297,6 +2334,7 @@ async fn the_scripts_read_only_what_they_should() {
             "Sub",
             "Sub/.Git",
             "a",
+            "a/rust-toolchain",
             "client xyz",
             "client xyz/package.json",
             "inside",

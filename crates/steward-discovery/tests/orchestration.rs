@@ -213,6 +213,11 @@ async fn simulated_wsl_ubuntu_with_nvm_and_system_node() {
         r.components.iter().all(|c| c.name != "pnpm"),
         "failed probe is not an install"
     );
+    // What a comparison with a project needs: which are on PATH, and which did not answer.
+    let search = r.tool_search.as_ref().unwrap();
+    assert!(search.on_path.contains(&"tool:node:/usr/bin/node".into()));
+    assert!(!search.on_path.iter().any(|k| k.contains("/.nvm/")));
+    assert_eq!(search.no_answer, ["pnpm"]);
 
     let tools = r.capability("tools").unwrap();
     assert_eq!(tools.status, CapabilityStatus::Available);
@@ -583,6 +588,9 @@ async fn timeouts_and_nonzero_exits_become_notes_not_installs() {
     );
     assert_eq!(status(&r, "packages.dpkg"), CapabilityStatus::Failed);
     assert!(r.components.iter().all(|c| c.source != "packages.dpkg"));
+    let mut no_answer = r.tool_search.unwrap().no_answer;
+    no_answer.sort();
+    assert_eq!(no_answer, ["git", "pnpm", "python3"]);
 }
 
 #[tokio::test]
@@ -603,6 +611,10 @@ async fn garbage_output_fails_capabilities_without_panicking() {
     }
     assert!(r.components.is_empty());
     assert!(r.os.is_none());
+    assert_eq!(
+        r.tool_search, None,
+        "nothing is known, which is not nothing found"
+    );
 }
 
 #[tokio::test]

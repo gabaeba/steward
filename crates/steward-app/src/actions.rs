@@ -2138,6 +2138,7 @@ mod tests {
                 capabilities: Vec::new(),
                 components: vec![eslint],
                 findings: Vec::new(),
+                tool_search: None,
             })
             .unwrap();
         let verified = history_row("a1", ActionState::Verified, &key, ("1.0.0", "2.0.0"));
@@ -2223,6 +2224,7 @@ mod tests {
                 capabilities: Vec::new(),
                 components: vec![eslint],
                 findings: Vec::new(),
+                tool_search: None,
             })
             .unwrap();
         let mut item = npm(Label::SafeToUpdate);

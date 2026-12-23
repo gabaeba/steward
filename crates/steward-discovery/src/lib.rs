@@ -6,7 +6,7 @@ use std::time::Instant;
 use steward_core::text::now_ms;
 use steward_core::{
     Capability, CapabilityStatus, Component, Environment, Finding, Machine, OsInfo, PathEntry,
-    Resources, ScanReport, findings,
+    Resources, ScanReport, ToolSearch, findings,
 };
 
 pub mod exec;
@@ -30,6 +30,8 @@ pub(crate) struct Parts {
     pub capabilities: Vec<Capability>,
     pub components: Vec<Component>,
     pub path_entries: Vec<PathEntry>,
+    /// Tools that were found and did not answer; `None` when none could be looked for.
+    pub no_answer: Option<Vec<String>>,
     /// Set when steward itself runs inside a WSL distro (the "host" is then that distro).
     pub inside_wsl: Option<String>,
     /// WSL distros seen from a Windows host.
@@ -101,6 +103,7 @@ pub async fn scan_host(exec: &HostExec) -> HostScan {
         capabilities,
         parts.components,
         &parts.path_entries,
+        parts.no_answer,
         parts.findings,
     );
     HostScan {
@@ -143,6 +146,7 @@ pub async fn scan_wsl_distro<E: Exec>(
         u.capabilities,
         u.components,
         &u.path_entries,
+        u.no_answer,
         wsl_conf.into_iter().collect(),
     )
 }
@@ -157,6 +161,7 @@ fn finish(
     capabilities: Vec<Capability>,
     components: Vec<Component>,
     path_entries: &[PathEntry],
+    no_answer: Option<Vec<String>>,
     extra_findings: Vec<Finding>,
 ) -> ScanReport {
     let findings = [
@@ -168,6 +173,10 @@ fn finish(
     .flatten()
     .chain(extra_findings)
     .collect();
+    let tool_search = no_answer.map(|no_answer| ToolSearch {
+        on_path: findings::on_path(&components, path_entries),
+        no_answer,
+    });
     let mut report = ScanReport {
         environment,
         started_at_ms,
@@ -177,6 +186,7 @@ fn finish(
         capabilities,
         components,
         findings,
+        tool_search,
     };
     report.sanitize();
     report
@@ -223,6 +233,7 @@ async fn platform_scan(exec: &HostExec) -> Parts {
         capabilities: u.capabilities,
         components: u.components,
         path_entries: u.path_entries,
+        no_answer: u.no_answer,
         ..Default::default()
     };
     p.capabilities.push(apps_cap);
@@ -250,6 +261,7 @@ async fn platform_scan(exec: &HostExec) -> Parts {
         capabilities: u.capabilities,
         components: u.components,
         path_entries: u.path_entries,
+        no_answer: u.no_answer,
         ..Default::default()
     };
     p.capabilities

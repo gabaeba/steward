@@ -204,6 +204,7 @@ mod tests {
                 .collect(),
             components: comps,
             findings: vec![],
+            tool_search: None,
         }
     }
 

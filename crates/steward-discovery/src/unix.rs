@@ -749,6 +749,8 @@ pub struct UnixScan {
     pub os: Option<OsInfo>,
     pub capabilities: Vec<Capability>,
     pub components: Vec<Component>,
+    /// Tools that were found and did not answer; `None` when none could be looked for.
+    pub no_answer: Option<Vec<String>>,
     pub path_entries: Vec<PathEntry>,
     pub root_disk: Option<DiskInfo>,
 }
@@ -841,6 +843,7 @@ pub async fn discover<E: Exec>(exec: &E, opts: UnixOptions) -> UnixScan {
     // After the tools capability took its time, so its duration covers only the probes.
     let (lang_caps, lang_comps) = langpkg::discover(exec, &probed.components, true).await;
     out.components = probed.components;
+    out.no_answer = Some(probed.no_answer);
     out.path_entries = located.path_entries;
 
     if !opts.macos {

@@ -281,6 +281,7 @@ fn store(dir: &tempfile::TempDir) -> Store {
                     .into(),
                 components,
                 findings: Vec::new(),
+                tool_search: None,
             })
             .unwrap();
     }

@@ -2905,6 +2905,7 @@ mod tests {
             ],
             components,
             findings: Vec::new(),
+            tool_search: None,
         }
     }
 
