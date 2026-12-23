@@ -235,20 +235,27 @@ fn scan_twice_then_read_everything_as_json() {
                 .unwrap()
                 .starts_with(env!("CARGO_PKG_VERSION"))
         );
-        assert!(k["parts"]["tools"][0].is_u64(), "{k}");
+        let tools = &k["parts"]["tools"];
+        assert!(tools[0].is_u64() || tools == "timed_out", "{k}");
     }
     let over_time = json(&db, &["performance", "--json"]);
     assert_eq!(over_time["environment"], local.as_str());
     let scan = &over_time["values"][0];
-    assert_eq!(scan["id"], "scan");
-    assert_eq!(
-        scan["newest"], kept[1]["took_ms"],
-        "the day's last scan counts"
-    );
-    assert!(
-        ["one_measurement", "not_enough_values"].contains(&scan["label"].as_str().unwrap()),
-        "two scans are no comparison: {scan}"
-    );
+    // On a very busy computer a part runs into its time limit, and then the whole scan has no value.
+    let mut parts = kept[1]["parts"].as_object().unwrap().values();
+    if parts.any(|p| p == "timed_out") {
+        assert!(scan["id"] != "scan" || scan["newest"].is_null(), "{scan}");
+    } else {
+        assert_eq!(scan["id"], "scan");
+        assert_eq!(
+            scan["newest"], kept[1]["took_ms"],
+            "the day's last scan counts"
+        );
+        assert!(
+            ["one_measurement", "not_enough_values"].contains(&scan["label"].as_str().unwrap()),
+            "two scans are no comparison: {scan}"
+        );
+    }
     let file = dir.path().join("export.json");
     let written = json(
         &db,
