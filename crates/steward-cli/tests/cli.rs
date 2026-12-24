@@ -1141,7 +1141,11 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         repo
     };
     let (mine, work) = (make("mine"), make("work"));
-    let (mine_path, work_path) = (mine.to_str().unwrap(), work.to_str().unwrap());
+    // A professional repository is registered as typed, since nothing of it is looked at, and only a real path is read:
+    // the temporary folder is behind a link on macOS and can have a short name on Windows.
+    let real = std::fs::canonicalize(&work).unwrap();
+    let work_path = &real.to_str().unwrap().replace(r"\\?\", "");
+    let mine_path = mine.to_str().unwrap();
     let before = (tree(&mine), tree(&work));
 
     let path = json(&db, &["repo", "path", "--json"]);
