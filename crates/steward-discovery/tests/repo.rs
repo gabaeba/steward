@@ -3317,6 +3317,19 @@ fn a_pyproject_that_was_not_read_could_have_named_another_index() {
         );
         holds_no_address(&r);
     }
+    // Nobody reads what a professional folder says.
+    let t = Temp::new();
+    let app = "[[package]]\nname = \"app\"\nversion = \"1\"\nsource = { virtual = \".\" }\n[package.metadata]\nrequires-dist = [{ name = \"a\" }]\n";
+    t.write("repo/x/uv.lock", &format!("{lock}{app}"));
+    t.write("repo/x/pyproject.toml", "");
+    t.write("repo/work/pyproject.toml", "");
+    for (withheld, origin) in [
+        (vec![], Origin::Public),
+        (vec!["work".into()], Origin::Unnamed),
+    ] {
+        let r = read_host(&t.path(), &withheld).unwrap();
+        assert_eq!(r.projects[0].packages[0].origin, origin, "{withheld:?}");
+    }
     // The standard's lock file, and none beside it.
     let alone = "lock-version = \"1.0\"\n[[packages]]\nname = \"a\"\nversion = \"1\"\nindex = \"https://pypi.org/simple\"\n";
     let r = parsed(&[("pylock.toml", alone)]);

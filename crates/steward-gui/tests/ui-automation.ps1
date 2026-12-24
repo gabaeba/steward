@@ -412,7 +412,7 @@ try {
                 if ($v -eq 'Findings' -and -not $toMark -and (Find-Named "Mark project.node as expected ($n)")) { $toMark = $n }
                 if ($v -eq 'Updates') {
                     $check = [bool](Find-Named "Check $n online")
-                    $groups = @($controls.Values | Where-Object { $_.Name -match "^Update .+ in $([regex]::Escape($n))(, .+| \(pnpm\))?$" } | ForEach-Object Name)
+                    $groups = @($controls.Values | Where-Object { $_.Name -match "^Update .+ in $([regex]::Escape($n))(, .+| \([^)]+\))?$" } | ForEach-Object Name)
                     foreach ($u in $groups) { if (-not (Test-Expanded $u)) { Invoke-Named $u | Out-Null }; if (-not (Test-Expanded $u)) { Write-Fail "'$u' does not expand" } }
                     if ($groups.Count) { Add-Controls }
                     if (@($controls.Values | Where-Object { $_.Name -like 'Review action *' -and (Find-Named $_.Name) }).Count) { Write-Fail "the updates of $n offer an action" }

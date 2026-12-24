@@ -463,7 +463,7 @@ says why:
 - every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
   public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones, also of another registered repository
   (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules
-  that a `replace` line names, whatever version it names;
+  that a `replace` line of the same `go.mod` or its workspace names, whatever version it names;
 - npm packages in the scope of your own packages (`@me/app` keeps `@me/lib` here), also of another registered
   repository, unless `--public-scope @me` or the file says that the scope is public;
 - npm packages in any scope, when one of your own could be hidden: a `package.json` or a lock file of npm, pnpm or Yarn could

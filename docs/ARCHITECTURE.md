@@ -518,12 +518,12 @@ A reading (`repos::scan`, `steward repo scan`):
 3. The listing. The host walks with `read_dir` and never enters a link or a junction; a distro runs
    `LIST_SCRIPT` (`find` with `-printf`, NUL-separated, on one file system, kept out of withheld folders
    by `-ipath` arguments). Both give entries of path, kind (file, link, `.git`, other) and size. A
-   Windows file that is only in the cloud is "other", and such a folder is not entered. Both also list a file whose name differs only in capitals, such as `PyProject.toml`. The host's walk
+   Windows file that is only in the cloud is "other", and such a folder is not entered. Both also list a file whose name differs only in capitals, such as `PyProject.toml`, and `uv.toml`. The host's walk
    stops after 20,000 folders and says so; `find` is bounded by the 15 s timeout, and a listing as long
    as the output `exec` takes is refused, since its end may be missing.
 4. The choice. `select` is pure and alone decides what is opened. It checks every path again
    before it does anything else with it (at most 512 bytes and 32 parts, relative, no empty, `.` or `..`
-   part, no control character, backslash or colon), takes only the names in `FILES`, names a file whose name differs in capitals without opening it, since Windows, macOS and WSL on a drive of Windows open it for the usual name, leaves out skipped and withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
+   part, no control character, backslash or colon), takes only the names in `FILES`, names a file whose name differs in capitals without opening it, since Windows, macOS and WSL on a drive of Windows open it for the usual name, and a `uv.toml`, which can hold passwords, leaves out skipped and withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
    8 folder levels, 800 files, 8 MiB per lock file, 1 MiB per
    manifest, 24 MiB together. Files nearest the top are kept first. The five names that only give versions of
    tools have limits of their own (400 files, 64 KiB each, 1 MiB together), so they never take a manifest's

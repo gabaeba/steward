@@ -1742,6 +1742,51 @@ after, six smaller points were corrected in the next commit, and one was kept an
 taken for a pace at which a disk fills up, in two versions of the rule, and that the Overview answered whether performance regressed from free disk space. A small thing stays: when a new scan
 closes an opened value, the list is not scrolled back to its top.
 
+## Phase 4, milestone 6: Go, Yarn and Python projects (2026-12-24)
+
+ADR-037: `steward repo` reads `go.mod` and `go.work`, the `yarn.lock` of Yarn 1 to 4, and `uv.lock`, `poetry.lock`, `pylock.toml` and `pyproject.toml`; what of them an
+online check may send; schema 15. `steward-gui` is a window program on Windows, for which Windows opens no terminal.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 619 passed, 4 ignored | pass: 619 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+What was compared, all offline. `go.work`, `pyproject.toml` and `poetry.lock` were not: no real `go.work` was found, and Poetry is not on this computer. They were only read from made-up files.
+
+| Reader | Compared with | Result |
+|---|---|---|
+| `go.mod` | `go mod edit -json` on 71 files of Go's module cache and three of a real project | 263 `require` lines, all the same; none of the required modules was one the file excludes |
+| `yarn.lock` | Yarn's own parsers, which a pnpm on this computer carries, on 41 files: three that came with installed packages (two of them alike), two fixtures, and 36 put together from nine real npm lock files and written by Yarn's own writers in the formats of Yarn 1, 2, 3 and 4 | names and versions of npm's registry the same in every file, 978 packages, 599 of them in each of the four formats; the direct ones too in the 39 files that have a `package.json` |
+| `uv.lock` and `pylock.toml` | uv 0.13.17's own export of a made-up lock file it reads | 12 and 13 packages, the same names, versions and kinds of source; the project's own member left out of the first |
+| Python's version requirements | `packaging` 26.0, on 896 requirements | 87,780 answers, none different |
+| `package-lock.json`, from milestone 1 | another reading of three files of the same real project | 69 packages, all the same |
+
+`go list -m all` names ten modules for that real project and steward the four of its `go.mod`. By Go's rule for Go 1.17 and later the other six give nothing to a build of it.
+
+What was tried with real repositories, with a temporary database and settings file: this one, another one of Rust, one with Go and npm, and one of Unity from Windows, and the one with Go once more as `/mnt/c/...` in the distro. Reading all five took 1.1 s. `git status` said the same before and after in each. Without a confirmation the list of a dry run held none of the four Go modules, and with it exactly those four. No list was sent. None of the repositories has a
+Yarn or Python lock file. The one of Unity showed 35 projects without a lock file, all from the package cache Unity keeps in the project's folder.
+
+The page and the commands say the same: a program built from the window's own model was compared with the commands on five databases, one of them with eleven made-up repositories of the new
+ecosystems, 687 comparisons, and none differed.
+
+146 new rules and 254 older ones on the files that changed were each broken once in a copy of the sources, and a test failed for every one; so did twelve protections of the shell scripts, on Linux. Several of the new ones had no test at first.
+
+Each reader was reviewed in a fresh context before its push, and its fixes were looked at again, three to five looks in all. The last fix of each was looked at only at the end, by another reviewer; two of the three were pushed by then. The reviews found several ways a
+private name could have been sent. Among the worst were a reading of an earlier steward, which names no owner of a Go module, a name Yarn 1 writes only in a field of its own, and an index that uv puts in the place of PyPI.
+That last review found three more: a `uv.toml`, which steward never opens and did not mention, one local file under two names in a lock file of Yarn 1, and a `replace` line with a shortened version. The fixes were reviewed before their push.
+Two rules were wrong each time, one of them only in what it recommended, and were replaced by simpler ones: a Go module with excluded versions gets no recommendation, and a
+`pyproject.toml` that sets such an index or could not be read, or a `uv.toml`, holds back every package of `uv.lock` and `pylock.toml` in the repository.
+
+`steward-gui --help`, `--version` and a wrong option were started in a console without a window, and printed there.
+
+Not done: the window was not opened, so what its page draws of the new ecosystems was not seen. No real Yarn or Python project was read, and no repository on the distro's own disk. No source was asked about a package of the new ecosystems. The budgets were not measured again.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

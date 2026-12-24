@@ -31,7 +31,7 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   same confirmation as for pnpm, `--public-npm-registry`: a repository that has it already is covered for Yarn too.
 - `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with
   `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
-  `github.com/me`, stay unless `--public-scope` names it. Modules that a `replace` line names always stay.
+  `github.com/me`, stay unless `--public-scope` names it. Modules that a `replace` line of the same `go.mod` or its workspace names always stay.
 - `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
   of all, withdrawn locked versions (not for Go, whose proxy does not name them) and the advisories, also for packages only other packages need. They never
   become updates steward runs.
