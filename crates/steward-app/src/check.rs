@@ -1031,11 +1031,9 @@ impl Reader<'_> {
             else {
                 return Ok(None);
             };
-            // A version the project rules out is none it could move to.
-            if i.used
-                .as_ref()
-                .is_some_and(|u| u.latest_excluded(&r, i).is_some())
-            {
+            // The latest can be one the project rules out, and then it could not move to it.
+            let members = i.used.as_ref().map(|u| u.members.as_slice());
+            if dependencies::some_excluded(members.unwrap_or_default()).is_some() {
                 return Ok(None);
             }
             let is_newer = |l: &String| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt());
@@ -1300,10 +1298,10 @@ impl Reader<'_> {
                                 Ok(v) => d.allowed = Some(v),
                                 Err(why) => d.allowed_unknown = Some(why),
                             }
-                            if let Some(why) = u.latest_excluded(r, i) {
+                            if let Some(why) = dependencies::some_excluded(&u.members) {
                                 out.missing.push(Missing {
                                     about: Topic::Versions,
-                                    why,
+                                    why: why.into(),
                                 });
                             }
                             d.newest = r.latest.clone();
@@ -2070,11 +2068,6 @@ impl UsedBy {
     /// See [`dependencies::newest_allowed`].
     fn newest_allowed(&self, r: &Releases, i: &Item) -> Answer<String> {
         dependencies::newest_allowed(r, self.manager, &i.version, &self.members)
-    }
-
-    /// See [`dependencies::latest_excluded`].
-    fn latest_excluded(&self, r: &Releases, i: &Item) -> Option<String> {
-        dependencies::latest_excluded(r, &i.version, &self.members)
     }
 }
 

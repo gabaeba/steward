@@ -659,7 +659,7 @@ fn a_go_module_package_by_package() {
             "github.com/forked/other v1.9.0 Unnamed srv:normal:>=v1.9.0",
             "github.com/inside/one - Path srv:normal:-",
             "github.com/quoted/one v1.2.3 Unnamed srv:normal:>=v1.2.3",
-            "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0, !=v0.55.0, !=v0.55.1",
+            "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0, some excluded",
             "golang.org/x/sys v0.40.0 Unnamed",
             "golang.org/x/text v0.33.0 Unnamed srv:normal:>=v0.33.0",
             "golang.org/x/tools v0.41.0 Unnamed srv:dev:>=v0.41.0",
@@ -747,8 +747,8 @@ fn a_go_workspace_replaces_in_all_of_its_modules() {
     assert_eq!(origins(&r, "apart"), [Unnamed; 4]);
     assert!(!r.module_owners_unknown);
     assert_eq!(r.own_scopes, ["b.example", "one.example", "two.example"]);
-    // What one module rules out is ruled out in all of its workspace, unless it is too old to matter.
-    let ruled = two.clone() + "exclude d.example/x v1.4.0\nexclude d.example/x v0.9.0\n";
+    // What one module rules out is ruled out in all of its workspace.
+    let ruled = two.clone() + "exclude d.example/x v1.4.0\n";
     let r2 = parsed(&[
         files[0],
         ("two/go.mod", &ruled),
@@ -759,7 +759,7 @@ fn a_go_workspace_replaces_in_all_of_its_modules() {
         let p = r.projects.iter().find(|p| p.dir == dir).unwrap();
         p.packages[3].used_by[0].requirement.clone().unwrap()
     };
-    assert_eq!(wants(&r2, "one"), ">=v1.0.0, !=v1.4.0");
+    assert_eq!(wants(&r2, "one"), ">=v1.0.0, some excluded");
     assert_eq!(wants(&r2, "apart"), ">=v1.0.0");
     // Both can need what only the folder outside asks for.
     let others =
@@ -1156,28 +1156,24 @@ fn hostile_sizes_are_bounded() {
         ["package-lock.json: more than 100000 packages"]
     );
 
-    // One module many times, with as many versions of it ruled out or replaced as a file may have.
+    // One module many times, with many versions of it ruled out and as many replaced as a file may have.
     let many = |n: usize, line: &str| line.repeat(n);
     let text = format!(
         "module m\ngo 1.26\n{}{}{}",
         many(90_000, "require a.example/x v1.0.0\n"),
-        many(2_000, "exclude a.example/x v1.9.0\n"),
+        many(20_000, "exclude a.example/x v0.9.0\n"),
         many(2_000, "replace a.example/x v1.1.0 => ../x\n")
     );
     let started = std::time::Instant::now();
     let r = read(&[("go.mod", &text)]);
     assert_eq!((left_out(&r), r.projects[0].packages.len()), (vec![], 1));
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
-    for line in [
-        "exclude a.example/x v1.9.0\n",
-        "replace a.example/x => ../x\n",
-    ] {
-        let r = read(&[("go.mod", &format!("module m\n{}", many(2_001, line)))]);
-        assert_eq!(
-            left_out(&r),
-            ["go.mod: more than 2000 dependencies declared"]
-        );
-    }
+    let line = "replace a.example/x => ../x\n";
+    let r = read(&[("go.mod", &format!("module m\n{}", many(2_001, line)))]);
+    assert_eq!(
+        left_out(&r),
+        ["go.mod: more than 2000 dependencies declared"]
+    );
     // A workspace of many modules that puts many folders in the place of others.
     let folders: String = (0..2_000)
         .map(|i| format!("replace r{i} => ./f{i}\n"))

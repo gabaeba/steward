@@ -1249,12 +1249,8 @@ fn unknown_version(version: Option<&str>, reads: &str) -> String {
 /// A declared version range, unless it has a character no plain range has: an address or a path
 /// can hold a token.
 fn requirement(declared: &str) -> Option<String> {
-    plain_range(declared, 100)
-}
-
-fn plain_range(declared: &str, longest: usize) -> Option<String> {
     let plain = |c: char| c.is_ascii_alphanumeric() || " .*^~<>=!|,+-".contains(c);
-    (!declared.is_empty() && declared.len() <= longest && declared.chars().all(plain))
+    (!declared.is_empty() && declared.len() <= 100 && declared.chars().all(plain))
         .then(|| declared.to_string())
 }
 

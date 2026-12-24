@@ -5,6 +5,8 @@
 //! comparators: the operators on a whole version mean the same, and so does the rule for pre-releases.
 //! A text that is no range (`latest`, an address) gives `None`: what it allows is not known.
 
+use std::cmp::Ordering;
+
 use semver::{Comparator, Op, Prerelease, Version, VersionReq};
 
 use crate::version::{Scheme, compare};
@@ -13,8 +15,8 @@ use crate::version::{Scheme, compare};
 pub enum Range {
     /// Sets of comparators. A version is allowed when all of one set allow it.
     Semver(Vec<VersionReq>),
-    /// This version of a Go module or a newer one, but none of the others.
-    Go(String, Vec<String>),
+    /// This version of a Go module or a newer one. `gaps`: the project rules some of them out.
+    Go { least: String, gaps: bool },
 }
 
 impl Range {
@@ -23,14 +25,16 @@ impl Range {
         Some(Self::Semver(vec![VersionReq::parse(text).ok()?]))
     }
 
-    /// `>=v1.2.3, !=v1.4.0`, as steward writes what the `require` and `exclude` lines of `go.mod` mean:
+    /// What a `require` line of `go.mod` means, as [`go_requirement`] writes it:
     /// <https://go.dev/ref/mod#minimal-version-selection>
     pub fn go(text: &str) -> Option<Self> {
-        let known = |v: &str| compare(Scheme::Go, v, v).map(|_| v.to_string());
-        let mut parts = text.split(", ");
-        let least = known(parts.next()?.strip_prefix(">=")?)?;
-        let excluded = parts.map(|p| known(p.strip_prefix("!=")?));
-        Some(Self::Go(least, excluded.collect::<Option<_>>()?))
+        let whole = text.strip_suffix(SOME_EXCLUDED);
+        let least = whole.unwrap_or(text).strip_prefix(">=")?;
+        compare(Scheme::Go, least, least)?;
+        Some(Self::Go {
+            least: least.into(),
+            gaps: whole.is_some(),
+        })
     }
 
     /// <https://github.com/npm/node-semver#ranges>
@@ -46,19 +50,28 @@ impl Range {
         Some(Self::Semver(sets))
     }
 
-    /// `None` when `version` is not one of its scheme.
+    /// `None` when `version` is not one of its scheme, or the project rules out versions and it can be one.
     pub fn allows(&self, version: &str) -> Option<bool> {
         match self {
             Self::Semver(sets) => {
                 let version = Version::parse(version).ok()?;
                 Some(sets.iter().any(|set| set.matches(&version)))
             }
-            Self::Go(least, excluded) => {
-                let enough = compare(Scheme::Go, version, least)?.is_ge();
-                Some(enough && !excluded.iter().any(|e| e == version))
-            }
+            Self::Go { least, gaps } => match compare(Scheme::Go, version, least)? {
+                Ordering::Less => Some(false),
+                Ordering::Equal => Some(true),
+                Ordering::Greater => (!gaps).then_some(true),
+            },
         }
     }
+}
+
+const SOME_EXCLUDED: &str = ", some excluded";
+
+/// What a `require` line of `go.mod` asks for. `gaps`: `exclude` lines rule out versions of the module. Which ones is not
+/// kept: Go's proxy names only the latest version, so there is nothing else to choose from.
+pub fn go_requirement(least: &str, gaps: bool) -> String {
+    format!(">={least}{}", if gaps { SOME_EXCLUDED } else { "" })
 }
 
 /// Comparators with a space between them, or `a - b`.
@@ -347,11 +360,7 @@ mod tests {
                     &["v0.0.0-20250102030405-abcdefabcdef", "v0.1.0"],
                     &["v0.0.0-20230102030405-abcdefabcdef"],
                 ),
-                (
-                    ">=v1.2.0, !=v1.9.0, !=v1.9.1",
-                    &["v1.2.0", "v1.9.2"],
-                    &["v1.9.0", "v1.9.1", "v1.1.0"],
-                ),
+                (">=v1.2.0, some excluded", &["v1.2.0"], &["v1.1.0"]),
             ],
         );
         for text in [
@@ -360,12 +369,14 @@ mod tests {
             ">=",
             "",
             ">=v1.2.3, <v2",
-            ">=v1.2.3, !=1.3",
+            ">=v1.2.3, some",
         ] {
             assert_eq!(Range::go(text), None, "{text:?}");
         }
         let least = Range::go(">=v1.2.3").unwrap_or_else(|| panic!("a range"));
         assert_eq!(least.allows("1.3.0"), None);
+        let gaps = Range::go(&go_requirement("v1.2.3", true)).unwrap_or_else(|| panic!("a range"));
+        assert_eq!(gaps.allows("v1.3.0"), None, "it can be one of the excluded");
     }
 
     #[test]

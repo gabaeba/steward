@@ -11,7 +11,7 @@ use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
 use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use};
-use steward_core::version::{Scheme, compare, is_prerelease};
+use steward_core::version::{compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
 use steward_store::Store;
@@ -515,8 +515,8 @@ pub(crate) fn newest_allowed(
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
-    if let Some(why) = latest_excluded(releases, locked, used_by) {
-        return Err(why);
+    if let Some(why) = some_excluded(used_by) {
+        return Err(why.into());
     }
     let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
@@ -528,22 +528,16 @@ pub(crate) fn newest_allowed(
     }
 }
 
-/// Why nothing newer is known although the registry names something: `go.mod` rules out that version, and Go's proxy
-/// names no other.
-pub(crate) fn latest_excluded(
-    releases: &Releases,
-    locked: &str,
-    used_by: &[Use],
-) -> Option<String> {
-    let latest = releases.latest.as_ref()?;
-    let excludes = |u: &Use| match Range::go(u.requirement.as_deref()?)? {
-        Range::Go(_, excluded) => excluded.contains(latest).then_some(()),
-        _ => None,
+/// Why nothing newer is known although the registry names something: a `go.mod` rules out versions of the module, and
+/// the one Go's proxy names can be such a one.
+pub(crate) fn some_excluded(used_by: &[Use]) -> Option<&'static str> {
+    let gaps = |u: &Use| {
+        let range = u.requirement.as_deref().and_then(Range::go);
+        matches!(range, Some(Range::Go { gaps: true, .. }))
     };
-    let newer = compare(Scheme::Go, latest, locked)?.is_gt();
-    (newer && used_by.iter().any(|u| excludes(u).is_some())).then(|| {
-        format!("its go.mod excludes {latest}, and Go's proxy names only the latest version")
-    })
+    used_by.iter().any(gaps).then_some(
+        "a go.mod of the project excludes some versions of it, and steward does not know which are left",
+    )
 }
 
 /// `the top project` or the member's folder.
@@ -642,9 +636,9 @@ mod tests {
             );
             assert_eq!(got.as_deref(), Ok(want), "{locked}");
         }
-        let excluded = uses(&[">=v1.2.0, !=v1.9.0"]);
+        let excluded = uses(&[">=v1.2.0, some excluded"]);
         let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.2.0", &excluded);
-        assert!(got.is_err_and(|e| e.contains("excludes v1.9.0")));
+        assert!(got.is_err_and(|e| e.contains("excludes some versions")));
 
         // With nothing else to install, one its source advises against.
         let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);

@@ -6,20 +6,17 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use steward_core::range::go_requirement;
 use steward_core::repo::{
     LeftOut, Lock, Manager, Origin, Package, Project, Use, UseKind, module_owner,
 };
-use steward_core::version::{Scheme, compare};
 
 use super::{
-    Parsed, dir_of, each, join, plain_range, relative, too_many_declared, too_many_packages,
-    valid_name,
+    Parsed, dir_of, each, join, relative, too_many_declared, too_many_packages, valid_name,
 };
 
 /// As `valid_name` has it.
 const LONGEST: usize = 214;
-/// Of a requirement with the versions it rules out.
-const LONGEST_RANGE: usize = 300;
 /// From this version of Go on, `go.mod` lists everything that is needed, not only what the project asks for.
 /// <https://go.dev/ref/mod#graph-pruning>
 const LISTS_ALL: u32 = 17;
@@ -33,8 +30,8 @@ struct Statements {
     module: Option<String>,
     go: Option<String>,
     require: Vec<Require>,
-    /// Versions the project never uses.
-    exclude: Vec<(String, String)>,
+    /// The modules some version of which the project never uses.
+    exclude: HashSet<String>,
     replace: Vec<Replace>,
     tool: Vec<String>,
     /// Only in `go.work`: the folders of its modules.
@@ -74,7 +71,6 @@ const GO_WORK: [&str; 5] = ["go", "toolchain", "godebug", "use", "replace"];
 fn module(text: &str) -> Result<Statements, String> {
     let file = statements(text, &GO_MOD)?;
     too_many_packages(file.require.len())?;
-    too_many_declared(file.exclude.len())?;
     too_many_declared(file.replace.len())?;
     match file.module {
         Some(_) => Ok(file),
@@ -131,7 +127,9 @@ fn statements(text: &str, first_words: &[&str]) -> Result<Statements, String> {
             }
             ["tool", package] => out.tool.push(package.into()),
             ["use", folder] => out.uses.push(folder.into()),
-            ["exclude", module, version] => out.exclude.push((module.into(), version.into())),
+            ["exclude", module, _] => {
+                out.exclude.insert(module.into());
+            }
             // These decide nothing here.
             ["retract" | "toolchain" | "godebug" | "ignore", ..] => {}
             _ => return Err(bad()),
@@ -249,9 +247,9 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
         let replaced = file.replace.iter();
         let replaced = replaced.map(|r| (r.module.as_str(), r.folder.is_some()));
         shared.replaced.extend(replaced);
-        for (module, version) in &file.exclude {
-            shared.excluded.entry(module).or_default().push(version);
-        }
+        shared
+            .excluded
+            .extend(file.exclude.iter().map(String::as_str));
         shared.folders.add(path, file, &out.manifests);
     }
     for (path, file) in &modules {
@@ -282,7 +280,8 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
 struct Shared<'a> {
     /// The modules that are replaced, and whether by a folder.
     replaced: HashMap<&'a str, bool>,
-    excluded: HashMap<&'a str, Vec<&'a str>>,
+    /// The modules some version of which is excluded.
+    excluded: HashSet<&'a str>,
     folders: Folders,
 }
 
@@ -340,11 +339,6 @@ fn project(
             found.last()
         })
         .collect();
-    let mut excluded: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (module, version) in &file.exclude {
-        excluded.entry(module).or_default().push(version);
-    }
-    let excluded = shared.map_or(&excluded, |s| &s.excluded);
     let mut found = Vec::new();
     for (i, r) in file.require.iter().enumerate() {
         let name = r.module.as_str();
@@ -362,17 +356,7 @@ fn project(
             false => Some(UseKind::Normal),
             true => tools.contains(&i).then_some(UseKind::Dev),
         };
-        // Older ones are not enough anyway.
-        let ruled_out = excluded.get(name).into_iter().flatten();
-        let ruled_out = ruled_out
-            .filter(|v| compare(Scheme::Go, v, &r.version).is_none_or(std::cmp::Ordering::is_gt));
-        let mut wants = format!(">={}", r.version);
-        for version in ruled_out {
-            wants.push_str(&format!(", !={version}"));
-            if wants.len() > LONGEST_RANGE {
-                break;
-            }
-        }
+        let gaps = file.exclude.contains(name) || shared.is_some_and(|s| s.excluded.contains(name));
         found.push(Package {
             name: name.to_string(),
             // What is built of a replaced one is another version.
@@ -384,7 +368,7 @@ fn project(
                     kind,
                     requirement: by_folder
                         .is_none()
-                        .then(|| plain_range(&wants, LONGEST_RANGE))
+                        .then(|| super::requirement(&go_requirement(&r.version, gaps)))
                         .flatten(),
                 })
                 .into_iter()
