@@ -1790,6 +1790,45 @@ the watcher beside it stops at every terminal, and after five minutes another pr
 
 Not done: the UI script with the new ecosystems. No real Yarn or Python project was read, and no repository on the distro's own disk. No source was asked about a package of the new ecosystems. The budgets were not measured again.
 
+## Phase 4, milestone 6b: GitHub Actions and container images (2026-12-24)
+
+ADR-038: `steward repo` lists the actions that workflows and a repository's own actions use, and the images of Dockerfiles, Compose files, workflows and actions; what of the actions an online check may send; schema 16.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 640 passed, 4 ignored | pass: 640 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+What was compared, all offline:
+
+| Reader | Compared with | Result |
+|---|---|---|
+| Workflows | the parser of actionlint 1.7.12, on 585 workflow files that came with installed packages | the same actions and references in every file, 1,993 when each counts once in a file |
+| Dockerfiles | the lines `FROM`, `ARG` and `--from` of 21 files that came with installed packages, read by eye | the same 24 images; the one name without a default is counted as left out |
+| Compose files | `docker compose config --images` 5.4.0, on a made-up file | the same, but for the name of what a service builds and a host that can be private, which steward leaves out on purpose |
+
+19 made-up files of at most 1 MiB, each made to take long, were read in at most 0.6 s in a development build.
+
+What was tried with real repositories, with a temporary database and settings file: this one, another one of Rust, one with Go and npm, and one of Unity from Windows, and the one with Go once more as `/mnt/c/...` in the distro. Reading all five took 2.1 s in one run of a development build, and `git status` said the same before and after in each. A plain search of the
+files finds 5, 4, 18 and no actions in the four, each counted once for a file and a reference, and steward lists exactly those. It also lists five images, four in a Dockerfile and a Compose file of the one with Go, and one in a Compose file of the one of Unity,
+which are those the lines of the three files name, without the stages, the image a service builds and the host of a registry that can be private. The one of Unity no longer shows the 35 packages of Unity's cache as projects.
+Without the confirmation the list of a dry run held no action, and with it the 11 different ones of all repositories. No list was sent.
+
+The page and the commands say the same: a program built from the window's own model was compared with the commands on six databases, one of them with seven made-up repositories with actions and images, 782 comparisons, and none differed.
+
+114 new rules and 242 older ones on the files that changed most were each broken once in a copy of the sources, and a test failed for every one; so did 24 protections of the shell scripts, on Linux. Nine new rules were noticed by no test at first: seven have one now, one broke a condition that another one repeated, which is gone from the code, and one only raised a limit on memory, which changes no result. Two of the protections had no test at first either, and have one now.
+
+GitHub and OSV.dev were asked by hand about public actions only, to learn what they answer and to record fixtures. Asked about `tj-actions/changed-files`, OSV.dev answered "nothing" for every way to write a version, also for 45.0.7, which its own record covers, so steward asks by the name alone.
+
+Each part was reviewed in a fresh context before its push, and so were its fixes, but for two corrected texts. Among the worst findings were a folder named `action.yml` that hid an npm scope, a key of an override that took all memory, an old advisory record that decided "nothing listed", and a private host behind another one in the name of an image.
+
+Not done: the window was not opened, and no check with actions was sent. No real repository with `actions.lock` was read, and none on the distro's own disk. The budgets were not measured again.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

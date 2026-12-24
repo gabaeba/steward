@@ -3452,6 +3452,7 @@ fn github(t: &Temp) {
     t.write("repo/.github/workflows/actions.lock", MARKER);
     let own = "runs: {steps: [{uses: shown/c@v1}]}";
     t.write("repo/.github/actions/x/action.yml", own);
+    t.write("repo/.github/actions/y/action.yaml", own);
     t.write("repo/.github/actions/x/Dockerfile", "FROM shown:1\n");
     t.write("repo/.github/actions/x/y.Dockerfile", "FROM shown:2\n");
     for file in [
@@ -3489,7 +3490,7 @@ fn has_github(r: &Reading) {
         [
             "shown/a v1 Unnamed .github/workflows/a.yml:named there:-",
             "shown/b v1 Unnamed .github/workflows/b.yaml:named there:-",
-            "shown/c v1 Unnamed .github/actions/x/action.yml:named there:-",
+            "shown/c v1 Unnamed .github/actions/x/action.yml:named there:- .github/actions/y/action.yaml:named there:-",
         ]
     );
     assert_eq!(p.unread, [".github/workflows/actions.lock"]);
@@ -4325,6 +4326,21 @@ async fn adding_in_a_distro_gives_the_real_path() {
     }
 }
 
+/// The paths the real listing script names, in order.
+#[cfg(target_os = "linux")]
+async fn listed(e: &steward_discovery::exec::HostExec, args: &[&str]) -> Vec<String> {
+    let args = [&["-c", LIST_SCRIPT, "sh"], args].concat();
+    let out = e.run("/bin/sh", &args).await.unwrap();
+    assert!(out.success(), "{}", out.failure());
+    let text = out.stdout_text();
+    let entries = text.split_terminator('\0');
+    let mut paths: Vec<String> = entries
+        .map(|l| l.splitn(3, ' ').nth(2).unwrap().to_owned())
+        .collect();
+    paths.sort_unstable();
+    paths
+}
+
 /// The real scripts with the real `/bin/sh` and GNU find, on a temporary folder.
 #[cfg(target_os = "linux")]
 #[tokio::test]
@@ -4371,15 +4387,8 @@ async fn the_scripts_read_only_what_they_should() {
     let r = read_wsl(&e, &g.path(), &[]).await.unwrap();
     has_github(&r);
     assert_eq!(r, read_host(&g.path(), &[]).unwrap());
-    let args = ["-c", LIST_SCRIPT, "sh", &g.path()];
-    let listed = e.run("/bin/sh", &args).await.unwrap().stdout_text();
-    let mut listed: Vec<&str> = listed
-        .split_terminator('\0')
-        .map(|l| l.splitn(3, ' ').nth(2).unwrap())
-        .collect();
-    listed.sort_unstable();
     assert_eq!(
-        listed,
+        listed(&e, &[&g.path()]).await,
         [
             ".git",
             ".github",
@@ -4388,6 +4397,8 @@ async fn the_scripts_read_only_what_they_should() {
             ".github/actions/x/Dockerfile",
             ".github/actions/x/action.yml",
             ".github/actions/x/y.Dockerfile",
+            ".github/actions/y",
+            ".github/actions/y/action.yaml",
             ".github/workflows",
             ".github/workflows/a.yml",
             ".github/workflows/actions.lock",
@@ -4397,6 +4408,43 @@ async fn the_scripts_read_only_what_they_should() {
             "a",
         ]
     );
+
+    // Every name steward looks for is one the script lists.
+    let every = Temp::new();
+    every.write("repo/.git/config", "");
+    let names_of_files = [
+        ".git",
+        ".node-version",
+        ".nvmrc",
+        ".tool-versions",
+        "Cargo.lock",
+        "Cargo.toml",
+        "Dockerfile",
+        "action.yaml",
+        "action.yml",
+        "compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml",
+        "go.mod",
+        "go.work",
+        "package-lock.json",
+        "package.json",
+        "pnpm-lock.yaml",
+        "poetry.lock",
+        "pylock.toml",
+        "pyproject.toml",
+        "rust-toolchain",
+        "rust-toolchain.toml",
+        "uv.lock",
+        "uv.toml",
+        "x.Dockerfile",
+        "yarn.lock",
+    ];
+    for name in &names_of_files[1..] {
+        every.write(&format!("repo/{name}"), "");
+    }
+    assert_eq!(listed(&e, &[&every.path()]).await, names_of_files);
 
     let path = t.path();
     let r = read_wsl(&e, &path, &[]).await.unwrap();
@@ -4445,26 +4493,9 @@ async fn the_scripts_read_only_what_they_should() {
         t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
     }
     let withheld = ["client [X]*?".to_string()];
-    let args = [
-        "-c",
-        LIST_SCRIPT,
-        "sh",
-        &path,
-        "-ipath",
-        r"./client \[X]\*\?",
-        "-prune",
-        "-o",
-    ];
-    let out = e.run("/bin/sh", &args).await.unwrap();
-    assert!(out.success(), "{}", out.failure());
-    let text = out.stdout_text();
-    let mut listed: Vec<&str> = text
-        .split_terminator('\0')
-        .map(|l| l.splitn(3, ' ').nth(2).unwrap())
-        .collect();
-    listed.sort_unstable();
+    let args = [&path, "-ipath", r"./client \[X]\*\?", "-prune", "-o"];
     assert_eq!(
-        listed,
+        listed(&e, &args).await,
         [
             "-n $(x) 'q'",
             "-n $(x) 'q'/package.json",
