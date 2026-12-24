@@ -3289,15 +3289,19 @@ fn a_pyproject_that_was_not_read_could_have_named_another_index() {
     let alone = "lock-version = \"1.0\"\n[[packages]]\nname = \"a\"\nversion = \"1\"\nindex = \"https://pypi.org/simple\"\n";
     let r = parsed(&[("pylock.toml", alone)]);
     assert_eq!(r.projects[0].packages[0].origin, Origin::Unnamed);
-    // Windows opens this one for `pyproject.toml`, and macOS as a rule.
-    if cfg!(any(windows, target_os = "macos")) {
+    // Windows opens this one for `pyproject.toml`, macOS as a rule, and WSL on a drive of Windows.
+    for (nested, origin) in [(false, Origin::Unnamed), (true, Origin::Public)] {
         let t = Temp::new();
         t.write("repo/x/uv.lock", lock);
         t.write("repo/x/pyproject.toml", "");
-        t.write("repo/PyProject.toml", proxy);
+        t.write("repo/y/PyProject.toml", proxy);
+        if nested {
+            t.write("repo/y/.git/HEAD", "");
+        }
         let r = read_host(&t.path(), &[]).unwrap();
-        assert_eq!(r.projects[0].packages[0].origin, Origin::Unnamed);
-        assert!(left_out(&r)[0].starts_with("pyproject.toml: its name is written"));
+        assert_eq!(r.projects[0].packages[0].origin, origin);
+        let named = "y/pyproject.toml: its name is written with other capitals; steward reads it only when it is written like this";
+        assert_eq!(left_out(&r).contains(&named.to_string()), !nested);
     }
 }
 

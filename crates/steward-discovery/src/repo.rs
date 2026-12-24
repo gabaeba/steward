@@ -104,6 +104,13 @@ fn limit(name: &str) -> Option<u64> {
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
+/// The listed name that this one differs from only in capitals. Windows and macOS open the file for it all the same, and
+/// WSL on a drive of Windows. Not of a file with versions of tools: it proves nothing about a package.
+fn other_case(name: &str) -> Option<&'static str> {
+    let same = |n: &&str| *n != name && n.eq_ignore_ascii_case(name) && !is_version_file(n);
+    FILES.iter().map(|(n, _)| *n).find(same)
+}
+
 /// Whether a file with this name says nothing but versions of tools. What is wrong with one is told in its
 /// [`Demand`] and never as left out: a file that was left out can have named an npm scope.
 fn is_version_file(name: &str) -> bool {
@@ -548,19 +555,6 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
         for e in names.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(kind) = e.file_type() else { continue };
-            // Where the case of a name does not matter, tools open `Cargo.TOML` too.
-            let other_case = |(n, _): &&(&str, u64)| {
-                cfg!(any(windows, target_os = "macos"))
-                    && !kind.is_dir()
-                    && *n != name
-                    && n.eq_ignore_ascii_case(&name)
-                    && !is_version_file(n)
-            };
-            if let Some((n, _)) = FILES.iter().find(other_case) {
-                out.notes
-                    .push(LeftOut::new(format!("{prefix}{n}"), OTHER_CASE));
-                continue;
-            }
             let path = format!("{prefix}{name}");
             if is_git(&name) {
                 git = true;
@@ -570,7 +564,9 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
                     size: 0,
                 });
             // A folder can be called `rust-toolchain`, and is one like any other.
-            } else if limit(&name).is_some() && !(kind.is_dir() && is_version_file(&name)) {
+            } else if limit(&name).is_some() && !(kind.is_dir() && is_version_file(&name))
+                || !kind.is_dir() && other_case(&name).is_some()
+            {
                 let meta = e.metadata().ok().filter(on_this_disk);
                 out.entries.push(Entry {
                     path,
@@ -684,7 +680,12 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     let levels = |path: &str| path.matches('/').count();
     let (mut files, mut versions) = (Vec::new(), Vec::new());
     for e in good {
-        let Some(limit) = limit(file_name(&e.path)) else {
+        let name = file_name(&e.path);
+        let Some(limit) = limit(name) else {
+            if let Some(n) = other_case(name).filter(|_| !hidden(&e.path)) {
+                let file = format!("{}{n}", e.path.strip_suffix(name).unwrap_or_default());
+                out.left_out.push(LeftOut::new(file, OTHER_CASE));
+            }
             continue;
         };
         if e.kind == Kind::Git || hidden(&e.path) {
@@ -821,11 +822,11 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -iname .git -printf '%y %s %P\0' -prune \) -o \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \) -prune \) -o \
-  \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
-     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name yarn.lock \
-     -o -name go.mod -o -name go.work -o -name pyproject.toml -o -name uv.lock \
-     -o -name poetry.lock -o -name pylock.toml -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
-     -o -name .tool-versions \) \
+  \( \( -type d -o -iname Cargo.toml -o -iname Cargo.lock -o -iname package.json \
+     -o -iname package-lock.json -o -iname pnpm-lock.yaml -o -iname yarn.lock \
+     -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock \
+     -o -iname poetry.lock -o -iname pylock.toml -o -iname rust-toolchain.toml -o -iname rust-toolchain -o -iname .nvmrc -o -iname .node-version \
+     -o -iname .tool-versions \) \
      -printf '%y %s %P\0' \)
 "#
 );
@@ -1340,11 +1341,11 @@ mod names {
     /// The names stand twice, and a file only one of the two knows would be read in one place and not in the other.
     #[test]
     fn a_distro_lists_the_files_that_may_be_opened() {
-        let mut listed: Vec<&str> = LIST_SCRIPT
-            .split("-name ")
+        let (_, files) = LIST_SCRIPT.rsplit_once("-type d ").unwrap();
+        let mut listed: Vec<&str> = files
+            .split("-iname ")
             .skip(1)
             .filter_map(|rest| rest.split_whitespace().next())
-            .filter(|name| !name.starts_with('\''))
             .collect();
         listed.sort_unstable();
         let mut names = FILES.map(|(name, _)| name);
