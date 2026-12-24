@@ -721,13 +721,14 @@ mod tests {
             "{good}, {}",
             other(
                 r#", "public_npm_registry": true, "public_go_modules": true, "public_pypi": true,
-                    "public_scopes": ["@me", "@my.org-1", "github.com/me", "go.me.example"]"#
+                    "public_github_actions": true, "public_scopes": ["@me", "@my.org-1", "github.com/me", "go.me.example"]"#
             )
         ));
         let list = Repositories::load(&file).unwrap().list;
         assert!(!list[0].public_npm_registry && list[0].public_scopes.is_empty());
         assert!(!list[0].public_go_modules && list[1].public_go_modules);
         assert!(!list[0].public_pypi && list[1].public_pypi);
+        assert!(!list[0].public_github_actions && list[1].public_github_actions);
         assert!(list[1].public_npm_registry && list[1].frees("@Me") && !list[1].frees("@my"));
         assert!(list[1].frees("github.com/Me") && !list[1].frees("github.com/m"));
 

@@ -311,7 +311,7 @@ path` prints where it is.
 ## Registered repositories
 
 steward can list the packages your projects use, from the lock files and manifests of Cargo, npm, pnpm,
-Yarn, Go, uv and Poetry, and the actions their GitHub Actions workflows use. It reads only the repositories you register, offline, and runs and writes nothing in them.
+Yarn, Go, uv and Poetry, the actions their GitHub Actions workflows use, and the images of Dockerfiles and Compose files. It reads only the repositories you register, offline, and runs and writes nothing in them.
 `steward scan` leaves them out, and `steward check` too unless you [name one](#check-a-repository-online).
 
 ```bash
@@ -339,7 +339,7 @@ In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `pack
 `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`,
 `poetry.lock` and `pylock.toml`, and those that name the versions of tools:
 `rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. For GitHub Actions it opens `action.yml` and
-`action.yaml`, also below `.github/actions`, and the workflows in `.github/workflows`. It skips
+`action.yaml`, also below `.github/actions`, and the workflows in `.github/workflows`. For container images it opens `Dockerfile`, `*.Dockerfile`, `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`. It skips
 other hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, Unity's `Library/PackageCache`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3,
 `pnpm-lock.yaml` version 9, the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
@@ -358,6 +358,9 @@ GitHub's lock file `actions.lock` is named and not read.
 After an online check steward says which version a tag or a commit is, `v4 (v4.4.0)` or `commit 3d3c42e5aac5 (v7.0.1)`: the highest version GitHub's tags have on that commit. A branch is no version.
 The newest version, its date and the advisories follow, and "not known" where a source does not say it: where the repository has more than the 100 tags GitHub gives at once,
 where a version has no release, where `actions.lock` decides what a tag is, or where GitHub writes the name in another way than the file, since OSV.dev lists advisories only under the exact name.
+
+Images are the project `docker`: those of Dockerfiles and Compose files, and those workflows and actions run in. Each has its tag or digest, `latest` when there is none. They are only listed: no source is asked about them, and none is ever sent. An image of any registry but Docker Hub says "another registry". Its host stays in the name only for the well-known public ones
+(`ghcr.io`, `quay.io` and four more), since any other can be a private name. Of a variable the default in the file counts, `${TAG:-16}` or `ARG TAG=16`; without one the image is counted as left out. An `image` beside `build` in a Compose file names what is built and is not listed. Files under `include` and `extends` are not followed.
 
 `scan` keeps the last reading of each repository in the database. It ends with an error when a
 repository could not be read, after reading the others. From Windows it reads a repository in a WSL
@@ -466,6 +469,7 @@ says why:
 
 - every action of GitHub Actions, until you confirm with `steward repo add --public-github-actions` or in the file that they are public, since no file says it. Also then these stay:
   actions of the owner of your own Go modules, by the same rules as modules;
+- every container image: no source is asked about them;
 - packages from git, a local folder, a download address or another registry;
 - packages of a project without a lock file;
 - every package of a project with pnpm or with Yarn 2 or later, until you confirm with `steward repo add --public-npm-registry` or in the file

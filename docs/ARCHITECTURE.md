@@ -531,7 +531,7 @@ A reading (`repos::scan`, `steward repo scan`):
    place. What is wrong with one goes into its `Demand` and never into `left_out`, which is part of the printed
    list of an online check and decides `scopes_unknown`. With more than 400 of them none is read, because the
    nearest one counts. Those at a path that is not accepted are only counted: a cleaned path can be the one of
-   another file. A folder named `rust-toolchain` is searched like any other. The workflows and action files (`names_actions`) have limits of their own too, 400 files
+   another file. A folder named `rust-toolchain` is searched like any other. The workflows, action files, Dockerfiles and Compose files (`names_others`) have limits of their own too, 400 files
    and 4 MiB together. What is wrong with one is in `left_out`, under its own name and with reasons that `hides` does not take for a file with an owner.
 5. The reading. On the host `read_file` requires that the file's real path is its listed one, then
    reads at most the limit and one byte. In a distro `READ_SCRIPT` gets the paths as positional
@@ -540,7 +540,7 @@ A reading (`repos::scan`, `steward repo scan`):
 6. The parsers. `parse(files)` gives the projects and what was left out, from bytes alone.
    `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9 (its last YAML document), `yarn.lock` (`repo::yarn`: Yarn 1's own
    format line by line, formats 4 to 10 of the later ones as YAML), `uv.lock` 1, `poetry.lock` 1 and 2 and
-   `pylock.toml` 1 (`repo::python`), and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them), and workflows and action files (`repo::actions`, YAML with aliases: `yaml::documents`). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
+   `pylock.toml` 1 (`repo::python`), and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them), and workflows and action files (`repo::actions`, YAML with aliases: `yaml::documents`), which also give the images they name, and Dockerfiles and Compose files (`repo::docker`). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
    project without a lock file, and its packages have no version. The parsers run on a thread with a
    64 MiB stack: `toml` accepts about 6,600 levels from a few hundred bytes and reads and drops them
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
@@ -584,7 +584,7 @@ git, a download address, a local folder and "registry not known" are told apart,
 from a lock file is kept. Names must be ones the ecosystem accepts, versions of its scheme (`Manager::scheme`), requirements
 plain ranges.
 
-Where single files name the packages (`Manager::by_file`: GitHub Actions), there is one project in the top folder, its members are those files, `Use::kind` is `named`, and what a file names in the place of a version is
+Where single files name the packages (`Manager::by_file`: GitHub Actions and Docker), there is one project in the top folder, its members are those files, `Use::kind` is `named`, and what a file names in the place of a version is
 `Package::reference`. `Package::named` is the version or that, and tells the packages of one name apart. `Project::unread` then has GitHub's lock file when there is one.
 
 In a check an action's registry is GitHub (`parse::package_url` gives the address of its tags) and its `Item::version` the reference. `Run::tags` asks for the tags before OSV.dev is asked, in the session that asks for the releases at the end.
@@ -1208,7 +1208,7 @@ is refused. WAL journal, foreign keys on, deleted content overwritten
 | 13 | New table `config_snapshots (id, environment, path, taken_at, format, text, filter)`, indexed by `(environment, path, id)`: the snapshots of registered configuration files, `text` without what looked like a secret, `format` as JSON (`config::Format`), `filter` the filter it went through. The oldest over the limit are deleted when one is stored. |
 | 14 | New table `scan_history (id, environment_id, scan_id, started_at, day, sample)`, indexed by `(environment_id, day, id, scan_id)`, so that thinning reads only the rows it deletes: what is kept of each scan, `sample` as JSON (`history::Sample`), `day` the UTC day. No foreign key, since deleting scans must not reach it. A row stays while its scan does; then only the last one of each day does, for the newest 1,825 days of an environment. The migration fills it from the stored scans (`fill_history`), without steward's version, hardware and registration, which they do not say, and leaves out one that is damaged. It reads them before its transaction, since SQLite writes nothing more in one that met a damaged page, and starts again when a scan was stored meanwhile. |
 | 15 | No change of a table. Stored readings can name managers an earlier steward cannot read, which now refuses the file. A reading without `reader` was made before that and counts as outdated (`Reading::outdated`) |
-| 16 | No change of a table, for the same reason: stored readings can name GitHub Actions |
+| 16 | No change of a table, for the same reason: stored readings can name GitHub Actions and Docker |
 
 ## Environments
 

@@ -57,7 +57,9 @@ impl Reading {
             Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => {
                 self.scopes_unknown
             }
-            Manager::Cargo | Manager::Uv | Manager::Poetry | Manager::Python => false,
+            Manager::Cargo | Manager::Uv | Manager::Poetry | Manager::Python | Manager::Docker => {
+                false
+            }
         }
     }
 
@@ -175,6 +177,8 @@ pub enum Manager {
     Python,
     /// The actions and reusable workflows that GitHub Actions' workflows, and a repository's own actions, use.
     GithubActions,
+    /// The images that Dockerfiles, Compose files, workflows and a repository's own actions ask for.
+    Docker,
 }
 
 impl Manager {
@@ -189,12 +193,13 @@ impl Manager {
             Self::Poetry => "poetry",
             Self::Python => "python",
             Self::GithubActions => "github-actions",
+            Self::Docker => "docker",
         }
     }
 
     /// Whether single files name its packages, and no folder asks for them: a project's members are then files.
     pub fn by_file(self) -> bool {
-        self == Self::GithubActions
+        matches!(self, Self::GithubActions | Self::Docker)
     }
 
     /// How the versions of its packages compare.
@@ -202,7 +207,7 @@ impl Manager {
         match self {
             Self::Cargo | Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => Scheme::Semver,
             Self::Go => Scheme::Go,
-            Self::GithubActions => Scheme::Tag,
+            Self::GithubActions | Self::Docker => Scheme::Tag,
             Self::Uv | Self::Poetry | Self::Python => Scheme::Pep440,
         }
     }
@@ -217,7 +222,7 @@ impl Manager {
                 let (owner, _) = name.split_once('/')?;
                 Some(format!("github.com/{owner}").into())
             }
-            Self::Cargo | Self::Uv | Self::Poetry | Self::Python => None,
+            Self::Cargo | Self::Uv | Self::Poetry | Self::Python | Self::Docker => None,
         }
     }
 }
@@ -261,21 +266,27 @@ impl Project {
             (Some(l), Manager::Go) => format!("{} (go {})", l.file, l.version),
             (Some(l), _) => format!("{} (format {})", l.file, l.version),
             (None, Manager::GithubActions) => "what its workflows and own actions use".into(),
+            (None, Manager::Docker) => {
+                "what its Dockerfiles, Compose files and workflows use".into()
+            }
             (None, _) => "no lock file read: only what the manifests declare".into(),
         }
     }
 
-    /// `782 packages, 66 direct`, `5 actions in 3 files`.
+    /// `782 packages, 66 direct`, `5 actions in 3 files`, `1 image in 1 file`.
     pub fn counted(&self) -> String {
         let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
         let n = self.packages.len();
-        match self.manager {
-            Manager::GithubActions => {
-                let files = plural(self.members.len(), "file");
-                format!("{} in {files}", plural(n, "action"))
-            }
-            _ => format!("{}, {} direct", plural(n, "package"), self.direct()),
-        }
+        let what = match self.manager {
+            Manager::GithubActions => "action",
+            Manager::Docker => "image",
+            _ => return format!("{}, {} direct", plural(n, "package"), self.direct()),
+        };
+        format!(
+            "{} in {}",
+            plural(n, what),
+            plural(self.members.len(), "file")
+        )
     }
 
     /// How many packages its members ask for themselves.
@@ -342,7 +353,7 @@ pub struct Lock {
 pub struct Package {
     pub name: String,
     pub version: Option<String>,
-    /// What the file names in the place of a version: a tag, a branch or a commit. None of them is one.
+    /// What the file names in the place of a version: a tag, a branch, a commit or a digest. None of them is one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<String>,
     pub origin: Origin,
@@ -374,6 +385,9 @@ impl Package {
                 0 => format!("in {first}"),
                 n => format!("in {first} and {n} more"),
             });
+            if self.origin != Origin::Unnamed {
+                about.push(self.origin.text().into());
+            }
             about.extend(self.own(manager, own_scopes).map(String::from));
             return about;
         }
@@ -411,11 +425,15 @@ impl Package {
     }
 }
 
-/// A commit cut to what people compare: `commit 3d3c42e5aac5`. Anything else as it is.
+/// A commit or a digest cut to what people compare: `commit 3d3c42e5aac5`, `16@sha256:6ff07edce877`. Anything else as it is.
 pub fn short(named: &str) -> String {
-    match is_commit(named) {
-        true => format!("commit {}", &named[..12]),
-        false => named.to_string(),
+    if is_commit(named) {
+        return format!("commit {}", &named[..12]);
+    }
+    let is_hash = |h: &str| h.len() >= 32 && h.bytes().all(|b| b.is_ascii_hexdigit());
+    match named.rsplit_once(':').filter(|(_, hash)| is_hash(hash)) {
+        Some((before, hash)) => format!("{before}:{}", &hash[..12]),
+        None => named.to_string(),
     }
 }
 

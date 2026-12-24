@@ -234,6 +234,8 @@ pub mod ecosystem {
     pub const CHOCOLATEY: &str = "chocolatey";
     /// Actions and reusable workflows of GitHub Actions, only in repositories. The package id is `owner/repository`.
     pub const GITHUB_ACTIONS: &str = "github-actions";
+    /// Container images, only in repositories. No source is asked about them.
+    pub const DOCKER: &str = "docker";
 }
 
 /// A newer version the environment's package manager already knows about, read from its

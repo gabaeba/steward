@@ -250,7 +250,7 @@ CREATE INDEX scan_history_by_environment ON scan_history (environment_id, day, i
     // it now says so (ADR-037). The stored ones stay, since they say which npm scopes are private, and the lack of
     // `Reading::reader` marks them.
     "",
-    // v16 (Phase 4, milestone 6b): no change of a table, for the same reason: readings can name GitHub Actions (ADR-038).
+    // v16 (Phase 4, milestone 6b): no change of a table, for the same reason: readings can name GitHub Actions and Docker (ADR-038).
     "",
 ];
 

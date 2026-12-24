@@ -16,6 +16,7 @@ use crate::windows::strip_verbatim;
 mod actions;
 mod cargo;
 mod demands;
+mod docker;
 mod go;
 mod npm;
 mod pnpm;
@@ -23,9 +24,9 @@ mod python;
 mod yaml;
 mod yarn;
 
-/// The only files steward opens in a repository, with the most it reads of each, besides workflows ([`limit`]). The scripts
-/// below name them too.
-const FILES: [(&str, u64); 19] = [
+/// The only files steward opens in a repository, with the most it reads of each, besides workflows and `*.Dockerfile`
+/// ([`limit`]). The scripts below name them too.
+const FILES: [(&str, u64); 24] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
@@ -40,6 +41,11 @@ const FILES: [(&str, u64); 19] = [
     ("pylock.toml", LOCK),
     (actions::ACTION[0], MANIFEST),
     (actions::ACTION[1], MANIFEST),
+    (docker::DOCKERFILE, MANIFEST),
+    (docker::COMPOSE[0], MANIFEST),
+    (docker::COMPOSE[1], MANIFEST),
+    (docker::COMPOSE[2], MANIFEST),
+    (docker::COMPOSE[3], MANIFEST),
     (demands::FILES[0], VERSION_FILE),
     (demands::FILES[1], VERSION_FILE),
     (demands::FILES[2], VERSION_FILE),
@@ -69,7 +75,7 @@ const MAX_TOTAL: u64 = 24 * MIB;
 /// a file with packages.
 const MAX_VERSION_FILES: usize = 400;
 const MAX_VERSION_TOTAL: u64 = MIB;
-/// So do the files that name actions.
+/// So do the files that name actions and images.
 const MAX_NAMING_FILES: usize = 400;
 const MAX_NAMING_TOTAL: u64 = 4 * MIB;
 /// The paths of one call of [`READ_SCRIPT`], in characters: Windows allows 32,767 for the whole
@@ -102,8 +108,7 @@ const NOT_OPENED: &str =
     "it can name another index for uv; steward does not open it, since it can hold passwords";
 const PINS_ACTIONS: &str = "GitHub's lock file: it pins the tags in the workflows to commits, and steward does not read it";
 const ODD_NAME: &str = "a name steward does not accept";
-const NAMING_LIMIT: &str =
-    "the first of those over the limits for workflows and actions, 400 files and 4 MiB together";
+const NAMING_LIMIT: &str = "the first of those over the limits for workflows, actions and container files, 400 files and 4 MiB together";
 const OTHER_CASE: &str =
     "its name is written with other capitals; steward reads it only when it is written like this";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
@@ -114,13 +119,17 @@ const ODD_ENTRIES: &str =
     "entries left out for a name, a version or a folder steward does not accept";
 
 /// The most steward reads of the file at `path`. `None`: it is never opened. Of `.github` only the workflows and the
-/// repository's own actions are.
+/// repository's own actions with their Dockerfiles are.
 fn limit(path: &str) -> Option<u64> {
+    let name = file_name(path);
     if in_github(path) {
-        let own = path.starts_with(".github/actions/") && names_actions(path);
+        let own = actions::ACTION.contains(&name) || docker::is_dockerfile(path);
+        let own = own && path.starts_with(".github/actions/");
         return (own || actions::is_workflow(path)).then_some(MANIFEST);
     }
-    let name = file_name(path);
+    if docker::is_dockerfile(path) {
+        return Some(MANIFEST);
+    }
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
@@ -129,16 +138,18 @@ fn in_github(path: &str) -> bool {
     path == ".github" || path.starts_with(".github/")
 }
 
-/// Whether a folder of this name is one like any other: it can be called `rust-toolchain` or `action.yml`. A folder with
+/// Whether a folder of this name is one like any other: it can be called `rust-toolchain` or `Dockerfile`. A folder with
 /// the name of a file that names packages is named as left out instead, since that file can be missing for it.
 fn can_be_folder(path: &str) -> bool {
-    is_version_file(file_name(path)) || names_actions(path)
+    is_version_file(file_name(path)) || names_others(path)
 }
 
-/// Whether the file only says which actions are used. It names no package and no owner of the repository's own, so what is
-/// wrong with it never holds back a package.
-fn names_actions(path: &str) -> bool {
-    actions::is_workflow(path) || actions::ACTION.contains(&file_name(path))
+/// Whether the file only says which actions and images are used. It names no package and no owner of the repository's own, so
+/// what is wrong with it never holds back a package.
+fn names_others(path: &str) -> bool {
+    let name = file_name(path);
+    let of_docker = docker::is_dockerfile(path) || docker::COMPOSE.contains(&name);
+    actions::is_workflow(path) || actions::ACTION.contains(&name) || of_docker
 }
 
 /// A file that is named as left out and never opened: the name to tell, and why. `uv.toml` can set another index and hold
@@ -721,7 +732,9 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         } else if e.kind != Kind::Git && is_version_file(name) {
             odd.push(e.path.as_str());
         // Also in other capitals, since nothing is read of either.
-        } else if e.kind != Kind::Git && names_actions(&e.path.to_ascii_lowercase()) {
+        } else if e.kind != Kind::Git
+            && (names_others(&e.path) || only_named(&e.path).is_some_and(|(n, _)| names_others(n)))
+        {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_NAME));
         } else if e.kind != Kind::Git && (limit(&e.path).is_some() || only_named(&e.path).is_some())
         {
@@ -774,7 +787,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         } else {
             let list = if is_version {
                 &mut versions
-            } else if names_actions(&e.path) {
+            } else if names_others(&e.path) {
                 &mut naming
             } else {
                 &mut files
@@ -811,6 +824,10 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             out.files.push((path, size));
         }
     }
+    // Workflows and actions first: they can be asked about, and a repository can have hundreds of Dockerfiles.
+    naming.sort_by_key(|(path, _)| {
+        !(actions::is_workflow(path) || actions::ACTION.contains(&file_name(path)))
+    });
     let mut total = 0;
     let mut fits = |(_, size): &(String, u64)| {
         total += size;
@@ -914,7 +931,8 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
      ! -path ./.github/actions ! -path './.github/actions/*' -prune \) -o \
   \( -path './.github/workflows/*' \( \( -name '*.yml' -o -name '*.yaml' -o -name actions.lock \) \
      -printf '%y %s %P\0' -prune -o -type d -prune -o -true \) \) -o \
-  \( -path './.github/actions/*' ! -type d ! -iname action.yml ! -iname action.yaml \) -o \
+  \( -path './.github/actions/*' ! -type d ! -iname action.yml ! -iname action.yaml ! -iname Dockerfile \
+     ! -name '*.Dockerfile' \) -o \
   \( -type d \( -name '.*' ! -path ./.github -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \
      -o -ipath '*/Library/PackageCache' \) -prune \) -o \
@@ -922,6 +940,8 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
      -o -iname package-lock.json -o -iname pnpm-lock.yaml -o -iname yarn.lock \
      -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock -o -iname uv.toml \
      -o -iname poetry.lock -o -iname pylock.toml -o -iname action.yml -o -iname action.yaml \
+     -o -iname Dockerfile -o -name '*.Dockerfile' -o -iname compose.yaml -o -iname compose.yml \
+     -o -iname docker-compose.yaml -o -iname docker-compose.yml \
      -o -iname rust-toolchain.toml -o -iname rust-toolchain -o -iname .nvmrc -o -iname .node-version \
      -o -iname .tool-versions \) \
      -printf '%y %s %P\0' \)
@@ -1202,7 +1222,8 @@ fn parse_here(files: &[(String, Vec<u8>)], beside: Beside) -> Reading {
     npm::manifests(&manifests, &covered, &mut out);
     go::modules(files, &mut out);
     python::projects(files, &mut out);
-    actions::project(files, beside.actions_locked, &mut out);
+    let images = actions::project(files, beside.actions_locked, &mut out);
+    docker::project(files, images, &mut out);
     out.demands.extend(demands::version_files(files));
     demands::settle(&mut out.demands);
     out.complete();
@@ -1418,6 +1439,7 @@ fn manifest(manager: Manager) -> &'static str {
         Manager::Go => "go.mod",
         Manager::Uv | Manager::Poetry | Manager::Python => "pyproject.toml",
         Manager::GithubActions => actions::ACTION[0],
+        Manager::Docker => docker::DOCKERFILE,
     }
 }
 
@@ -1436,6 +1458,10 @@ fn valid_name(manager: Manager, name: &str) -> bool {
             // As the reader writes them (PEP 503).
             (Manager::Uv | Manager::Poetry | Manager::Python, _) => chars(name, "-"),
             (Manager::Go, _) => name.split('/').all(|e| chars(e, "-_.~")),
+            (Manager::Docker, _) => {
+                let lower = |e: &str| !e.contains(|c: char| c.is_ascii_uppercase());
+                name.split('/').all(|e| chars(e, "-_.") && lower(e))
+            }
             // An organization's own workflows are in its repository `.github`.
             (Manager::GithubActions, _) => {
                 name.split_once('/').is_some_and(|(owner, repository)| {

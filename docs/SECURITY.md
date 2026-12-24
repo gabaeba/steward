@@ -233,8 +233,8 @@ What is read:
 - In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`,
   `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`, `poetry.lock` and
   `pylock.toml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
-  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. So are `action.yml` and `action.yaml`, and the workflows of GitHub Actions: `*.yml` and `*.yaml` directly in
-  `.github/workflows` at the top of the repository. Of `.github` steward looks at nothing else but the action files below `.github/actions`. All other hidden folders, `node_modules`, `site-packages`,
+  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. So are `action.yml` and `action.yaml`, `Dockerfile` and `*.Dockerfile`, `compose.yaml`, `compose.yml`, `docker-compose.yaml` and `docker-compose.yml`, and the workflows of GitHub Actions: `*.yml` and `*.yaml` directly in
+  `.github/workflows` at the top of the repository. Of `.github` steward looks at nothing else but the action files and Dockerfiles below `.github/actions`. All other hidden folders, `node_modules`, `site-packages`,
   `target`, `vendor`, `dist`, Unity's `Library/PackageCache` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
   folder is left alone.
@@ -246,10 +246,10 @@ A hostile file cannot end steward or fill the memory: sizes, counts and names ar
 over a limit is left out by name.
 
 What is stored, in the local database and in an export: the repository's path, and of its last reading
-the project folders, the package names, versions and requirements, for an action the tag, branch or commit its file names and that file, a word for where each package
+the project folders, the package names, versions and requirements, for an action or an image the tag, branch, commit or digest its file names and that file, a word for where each package
 came from, the npm scopes and owners of Go modules of the repository's own packages and whether there can be more, whether a lock file
 covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
-leads out of the repository. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
+leads out of the repository. The name of an image keeps its registry only when that is one of six anybody can use, since another host can be a private name; one with anything else in it that looks like a host is only counted. Nothing else of a Compose file is kept, which often holds passwords. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
 
 Of what the repository asks for (`rust-version`, `engines`, `packageManager` and the files with versions of
 tools) steward keeps the file, the tool and a version, a range or a name from a fixed list such as `stable` or
@@ -305,6 +305,7 @@ What is sent (ADR-032):
 - No action of GitHub Actions without `"public_github_actions": true` in the repository's entry, because no file says whether one is public. With it the name `owner/repository` goes to api.github.com, which is asked for its tags and
   releases, and then to OSV.dev, but only when GitHub answered without an account under exactly that name. Never the tag, branch or commit that is used, the path of the action, or the file.
 - No action of the owner of the repository's own Go modules, or of those of another registered repository (`github.com/me` for `me/tool`), by the same rules as a module.
+- Nothing about a container image. steward asks no source about them, and no file says whether one is public.
 - Never the repository's name, path, address, project folders or requirements.
 
 Everything that stays is in the printed list with its reason. Entries with a name or version that is not valid, and

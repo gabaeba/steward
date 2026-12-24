@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
-use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, is_commit, short};
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, short};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
@@ -68,7 +68,7 @@ pub(crate) struct Locked {
     pub name: String,
     /// For an action the reference its file names.
     pub version: String,
-    /// A lock file steward did not read decides which commit that is.
+    /// A lock file steward did not read decides which commit a tag or a branch is.
     pub pinned_elsewhere: bool,
     /// Empty: only another package needs it.
     pub used_by: Vec<Use>,
@@ -257,7 +257,10 @@ fn sendable(
     opts: &CheckOptions,
 ) -> Result<Locked, String> {
     let Some(source) = registry(project.manager).1 else {
-        return Err("no source is asked about it".into());
+        return Err(
+            "an image: no file says whether one is public, and steward asks no source about them"
+                .into(),
+        );
     };
     match package.origin {
         Origin::Public | Origin::Unnamed => {}
@@ -334,9 +337,7 @@ fn sendable(
         manager: project.manager,
         name: package.name.clone(),
         version: version.to_string(),
-        pinned_elsewhere: project.manager.by_file()
-            && !project.unread.is_empty()
-            && !is_commit(version),
+        pinned_elsewhere: project.manager.by_file() && !project.unread.is_empty(),
         used_by: package.used_by.clone(),
     })
 }
@@ -351,6 +352,8 @@ fn confirmation(
         Manager::Cargo | Manager::Npm | Manager::YarnClassic | Manager::Uv | Manager::Python => {
             return None;
         }
+        // Nothing would make one be sent: [`registry`] has no source for them.
+        Manager::Docker => return None,
         Manager::GithubActions => (
             entry.public_github_actions,
             "not known to be public: no file says it, and \"public_github_actions\": true in the repository's \
@@ -428,6 +431,7 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Option<Source>) {
         Manager::Go => (ecosystem::GO, Some(Source::GoProxy)),
         Manager::Uv | Manager::Poetry | Manager::Python => (ecosystem::PYPI, Some(Source::PyPi)),
         Manager::GithubActions => (ecosystem::GITHUB_ACTIONS, Some(Source::GitHub)),
+        Manager::Docker => (ecosystem::DOCKER, None),
     }
 }
 
@@ -531,7 +535,9 @@ pub(crate) fn newest_allowed(
         Manager::Go => Range::go,
         Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
         // It names one version: [`crate::workflows::stands_for`].
-        Manager::GithubActions => return Err("a reference is no range".into()),
+        Manager::GithubActions | Manager::Docker => {
+            return Err("a reference is no range".into());
+        }
     };
     let mut ranges = Vec::new();
     for u in used_by {

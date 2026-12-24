@@ -2568,6 +2568,10 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             vec![package("marker-poetry", "1.0.0", Unnamed, "^1.0")],
         ),
         actions(&["marker/unconfirmed"]),
+        Project {
+            manager: Manager::Docker,
+            ..actions(&["marker/image"])
+        },
         declared,
         beside,
         nested,
@@ -3690,14 +3694,25 @@ fn without_github_no_action_is_asked_about() {
         ..options()
     };
     let net = Net::new(recorded);
-    let named = r.choose(&store, &["mine"], &opts);
-    let p = plan_with(&store, &[], named, &opts, net.now_ms()).unwrap();
+    assert_no_action(&mut store, &r, &opts, &net);
+    // The same when it answered before: what its tags said is then not used, so nothing of OSV.dev's would be.
+    r.settings(json!({ "exclude": ["@acme/*"] }));
+    check_repos(&mut store, &[], &r, &["mine"], &net);
+    assert!(format!("{:?}", net.take()).contains("checkout"));
+    r.settings(json!({ "exclude": ["@acme/*"], "disabled_sources": ["github"] }));
+    net.clock.fetch_add(2 * HOUR, Ordering::SeqCst);
+    assert_no_action(&mut store, &r, &opts, &net);
+}
+
+fn assert_no_action(store: &mut Store, r: &Registered, opts: &CheckOptions, net: &Net) {
+    let named = r.choose(store, &["mine"], opts);
+    let p = plan_with(store, &[], named, opts, net.now_ms()).unwrap();
     let names: BTreeSet<(String, String)> = names_listed(&p);
     assert!(
         !names.iter().any(|(_, n)| n == "actions/checkout"),
         "{names:?}"
     );
-    let report = run(&mut store, &p, &opts, &net, &GO).unwrap();
+    let report = run(store, &p, opts, net, &GO).unwrap();
     assert!(!format!("{:?}", net.take()).contains("checkout"));
     let why = missing(&report.dependencies[0]);
     assert!(why.iter().any(|(_, w)| w.contains("turned off")), "{why:?}");
@@ -3759,6 +3774,34 @@ fn an_advisory_read_by_an_earlier_steward_is_read_again_for_an_action() {
         (&None, &None)
     );
     assert_eq!(j.verdict.label, Some(Label::InsufficientInformation));
+}
+
+/// There is no source for images, so nothing about one is ever sent, whatever its name and whatever the entry confirms.
+#[test]
+fn no_image_is_ever_sent() {
+    let hash = "a".repeat(64);
+    let docker = format!(
+        "ARG BASE=marker/default:1\nFROM $BASE\nFROM marker:1\nFROM docker.io/marker/x\nFROM ghcr.io/marker/x:1\n\
+         FROM registry.marker.example/x:1\nFROM marker@sha256:{hash}\nCOPY --from=marker/copy x y\n"
+    );
+    let ci = "jobs: {a: {container: marker/c, services: {s: {image: marker/s}}, steps: [{uses: 'docker://marker/d'}]}}";
+    let files = [
+        ("Dockerfile", docker.as_str()),
+        ("x/api.Dockerfile", &docker),
+        ("compose.yaml", "services: {a: {image: marker/x}}"),
+        (
+            "action.yml",
+            "runs: {using: docker, image: 'docker://marker/y'}",
+        ),
+        (".github/workflows/ci.yml", ci),
+    ];
+    let all = json!({
+        "public_npm_registry": true, "public_go_modules": true, "public_pypi": true,
+        "public_github_actions": true, "public_scopes": ["github.com/marker", "@marker"],
+    });
+    for more in [json!({}), all] {
+        assert_eq!(would_send(&files, &more, &[]), [""; 0]);
+    }
 }
 
 /// (package, version) of every question to OSV.dev.
@@ -3940,6 +3983,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("marker-yarn-address", "\"public_npm_registry\": true"),
         ("marker-poetry", "\"public_pypi\": true"),
         ("marker/unconfirmed", "\"public_github_actions\": true"),
+        ("marker/image", "no source about them"),
         ("marker-index", "from another registry"),
         ("marker-form", "registry not known"),
         ("Marker_Name", "not a name its registry could have"),

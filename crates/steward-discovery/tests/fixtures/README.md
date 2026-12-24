@@ -74,6 +74,7 @@ generated in the documented format, because no such system was available.
 | `repo/pyproject.toml.txt` | synthesized: the `pyproject.toml` of that workspace |
 | `repo/poetry.lock.txt` | synthesized after Poetry's own test fixtures (lock version 2.1): packages without a source, one from another index, Git, an address and a folder, with a token in three of them |
 | `repo/workflow.yml` | synthesized: a workflow with every form of `uses` in GitHub's documentation (2026-12-24), images, an alias of a step, and texts that only look like an action |
+| `repo/Dockerfile.txt` | synthesized: a Dockerfile with every way BuildKit lets one name an image, and a heredoc |
 | `repo/go.mod.txt` | synthesized: `go.mod` with every form in Go's reference: a deprecation, blocks, quoted strings, exclusions, tools, a version without a module file, comments that only look like `// indirect`, replacements by a module, a version, a folder inside and one outside, a retraction |
 | `repo/cargo-v4.lock.txt` | synthesized: `Cargo.lock` version 4 of a workspace: crates.io by both its sources, a private registry and a git source with a token, a source that only starts like crates.io, a path outside, one crate in two versions |
 | `repo/cargo-v3.lock.txt` | synthesized: version 3 with one crate at the same version from git and from crates.io |

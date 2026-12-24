@@ -1676,12 +1676,30 @@ fn the_actions_that_workflows_and_own_actions_use() {
         (".github/workflows/ci.yml", &ci),
         (".github/actions/setup/action.yml", setup),
         ("tool/action.yaml", docker),
+        (
+            "other/action.yml",
+            "runs: {using: docker, image: 'docker://shown/action:1'}",
+        ),
         // The same name anywhere else is no workflow.
         ("docs/ci.yml", &ci),
     ]);
-    let [p] = &r.projects[..] else {
+    let [images, p] = &r.projects[..] else {
         panic!("{:?}", r.projects)
     };
+    // What a job runs in, beside it, and as a step. What is only known when it runs is counted.
+    assert_eq!(images.manager, Manager::Docker);
+    let ci = ".github/workflows/ci.yml:named there:-";
+    let digest = "sha256:6ff07edce8775d0f64be7aba9197229407301bddf2054d62c27b541a6238a181";
+    assert_eq!(
+        lines(images),
+        [
+            format!("alpine 3.21 Unnamed {ci}"),
+            format!("ghcr.io/shown/tool {digest} Registry {ci}"),
+            format!("node 24 Unnamed {ci}"),
+            format!("postgres 16-alpine Unnamed {ci}"),
+            "shown/action 1 Unnamed other/action.yml:named there:-".into(),
+        ]
+    );
     assert_eq!((p.manager, p.dir.as_str()), (Manager::GithubActions, "."));
     assert_eq!(p.counted(), "6 actions in 2 files");
     let commit = "3d3c42e5aac5ba805825da76410c181273ba90b1";
@@ -1713,9 +1731,241 @@ fn the_actions_that_workflows_and_own_actions_use() {
     );
     // Inputs, scripts, comments, images and what is only known when it runs.
     let json = serde_json::to_string(&r).unwrap();
-    for text in ["marker", "v7.0.1", "alpine", "matrix", "node:24", "sha256"] {
+    for text in ["marker", "v7.0.1", "matrix", "docker:"] {
         assert!(!json.contains(text), "{text} in {json}");
     }
+}
+
+/// Each image a file asks for, one after another, as `name reference Origin`, and what was left out of it.
+fn images(file: &str, text: &str) -> (Vec<String>, Vec<String>) {
+    let r = parsed(&[(file, text)]);
+    let all = r.projects.iter().flat_map(|p| &p.packages);
+    let all = all.map(|p| {
+        let reference = p.reference.as_deref().unwrap();
+        format!("{} {reference} {:?}", p.name, p.origin)
+    });
+    (all.collect(), left_out(&r))
+}
+
+const NOT_KNOWN: &str = "images left out, for a name that is only known when it is built or runs, or that steward does not accept";
+
+/// As BuildKit's parser and Docker's reference have it.
+#[test]
+fn the_images_a_dockerfile_asks_for() {
+    let hash = "a".repeat(64);
+    let of = |text: &str| images("Dockerfile", text);
+    let good = |text: &str, want: &[&str]| {
+        assert_eq!(
+            of(text),
+            (want.iter().map(|w| w.to_string()).collect(), vec![]),
+            "{text}"
+        );
+    };
+    good("FROM alpine", &["alpine latest Unnamed"]);
+    good(
+        "\u{feff}from --platform=$BUILDPLATFORM alpine:3.21 as Base\nFROM bAsE\nFROM scratch\n",
+        &["alpine 3.21 Unnamed"],
+    );
+    good(
+        &format!("FROM docker.io/library/alpine:3@sha256:{hash}\n"),
+        &[&format!("alpine 3@sha256:{hash} Unnamed")],
+    );
+    // Arguments before the first FROM with their defaults, also one from another.
+    good(
+        "ARG V=1.27 X\nARG \"T=${V}-alpine\" # no comment\nFROM golang:${T} AS build\nARG V=9\nFROM node:${W:-24}\nFROM a:${V:+set}\nFROM b:${W:+set}1\nFROM c:$V\n",
+        &[
+            "a set Unnamed",
+            "b 1 Unnamed",
+            "c 1.27 Unnamed",
+            "golang 1.27-alpine Unnamed",
+            "node 24 Unnamed",
+        ],
+    );
+    // Other stages by name and number, images, and the one that reads the file.
+    good(
+        "# syntax=docker/dockerfile:1\n# escape=`\n\n# syntax=docker/no:1\nFROM a:1 AS one\nFROM b:1\nCOPY --chown=x --from=ONE /x /y\n\
+         COPY --from=0 /x /y\nCOPY --from=c:1 /x /y\nCOPY --from=7 x y\nCOPY --from=later x y\nCOPY --from=scratch x y\nRUN --mount=type=bind,from=d:1,target=/x --mount=type=cache,target=/y true --from=no:1\n\
+         RUN \"--mount=type=bind,from=no:1\" true\nRUN --mount=\"type=bind,from=f:1\" true\nFROM b:1 AS LATER\nONBUILD COPY --from=e:1 x y\nRUN echo `\n  # FROM no:2\n\n  FROM no:3\n",
+        &[
+            "a 1 Unnamed",
+            "b 1 Unnamed",
+            "c 1 Unnamed",
+            "d 1 Unnamed",
+            "docker/dockerfile 1 Unnamed",
+            "e 1 Unnamed",
+            "f 1 Unnamed",
+        ],
+    );
+    // The text of a heredoc is no instruction, and what only looks like the start of one begins none.
+    good(
+        "FROM a:1\nRUN <<EOF cat <<-\"END OF IT\" > x\nFROM no:1\nEOF\nFROM no:2\n\tEND OF IT\nFROM b:1\n\
+         RUN cat <<< x && echo $((1<<2)) \"a <<NO b\"\nFROM c:1\nLABEL a=<<NO\nFROM d:1\n",
+        &["a 1 Unnamed", "b 1 Unnamed", "c 1 Unnamed", "d 1 Unnamed"],
+    );
+    good(
+        "FROM a:1\nRUN cat <<\\EOF\nFROM no:1\nEOF\n",
+        &["a 1 Unnamed"],
+    );
+    good(
+        "FROM a:1\nRUN echo \\\\\nFROM b:1\n",
+        &["a 1 Unnamed", "b 1 Unnamed"],
+    );
+    // What is only known when it is built.
+    let grown: String = (1..30)
+        .map(|n| format!("ARG A{n}=$A{0}$A{0}\n", n - 1))
+        .collect();
+    let deep = format!("{}x{}", "${A:-".repeat(30), "}".repeat(30));
+    for text in [
+        "ARG BASE\nFROM $BASE\n".to_string(),
+        "FROM a$BASE\n".into(),
+        "FROM ${{ vars.REGISTRY }}/a:1\n".into(),
+        "FROM a:${V}\n".into(),
+        "FROM a:${V\n".into(),
+        "FROM a:${V#x}\n".into(),
+        "FROM a:${V:?needed}\n".into(),
+        "FROM Upper\n".into(),
+        "FROM a:1:2\n".into(),
+        "FROM a@sha256:12\n".into(),
+        "FROM https://x/y\n".into(),
+        format!("ARG A0=xx\n{grown}FROM $A29\n"),
+        format!("FROM {deep}\n"),
+    ] {
+        let (found, left) = of(&text);
+        assert_eq!(
+            (found.len(), left),
+            (0, vec![format!("Dockerfile: {NOT_KNOWN}: 1")]),
+            "{text}"
+        );
+    }
+    let (found, left) = of("FROM a:1\nCOPY --from=$REG/x:1 x y\n");
+    assert_eq!((found.concat(), left.len()), ("a 1 Unnamed".into(), 1));
+    for (text, why) in [
+        ("", "it has no FROM"),
+        ("RUN echo hunter2\n", "it has no FROM"),
+        ("FROM\n", "a FROM names nothing"),
+        (
+            "FROM a\nRUN <<EOF\nhunter2\n",
+            "a heredoc stays open (line 2)",
+        ),
+        (
+            "# escape=x\nFROM a\n",
+            "an escape Docker does not know (line 1)",
+        ),
+    ] {
+        assert_eq!(
+            of(text),
+            (vec![], vec![format!("Dockerfile: no Dockerfile: {why}")])
+        );
+    }
+}
+
+/// A host can be a private name, so only those anybody can use are kept.
+#[test]
+fn the_name_of_an_image_keeps_no_private_host() {
+    let of = |image: &str| {
+        images("a/x.Dockerfile", &format!("FROM {image}\n"))
+            .0
+            .concat()
+    };
+    for (image, want) in [
+        ("a/b/c:1", "a/b/c 1 Unnamed"),
+        ("library/redis", "redis latest Unnamed"),
+        ("index.docker.io/me/x:1", "me/x 1 Unnamed"),
+        ("ghcr.io/me/x:1", "ghcr.io/me/x 1 Registry"),
+        ("GHCR.io/me/x:1", "ghcr.io/me/x 1 Registry"),
+        (
+            "mcr.microsoft.com/dotnet/sdk:10.0",
+            "mcr.microsoft.com/dotnet/sdk 10.0 Registry",
+        ),
+        (
+            "registry.hunter2.example:5000/team/x:1",
+            "team/x 1 Registry",
+        ),
+        ("hunter2:5000/x", "x latest Registry"),
+        ("localhost/x:1", "x 1 Registry"),
+        ("Hunter2/x:1", "x 1 Registry"),
+        ("me:hunter2@host.example/x:1", ""),
+        ("ghcr.io.hunter2.example/x:1", "x 1 Registry"),
+        ("[2001:db8::1]:5000/x:1", "x 1 Registry"),
+        ("registry.hunter2.example:5000", ""),
+        ("docker.io/registry.hunter2.example/x:1", ""),
+        ("ghcr.io/registry.hunter2.example/x:1", ""),
+        ("registry.hunter2.example/registry.hunter2.example/x:1", ""),
+        ("harbor.example/proxy/registry.hunter2.example/x:1", ""),
+        ("ghcr.io/me/registry.hunter2.example/x", ""),
+        ("library/registry.hunter2.example/x", ""),
+        ("me/registry.hunter2.example", ""),
+        ("$HUNTER2/x:1", ""),
+        ("-hunter2.example/x:1", ""),
+        ("hunter2:port/x:1", ""),
+    ] {
+        assert_eq!(of(image), want, "{image}");
+        assert!(!of(image).to_lowercase().contains("hunter2"));
+    }
+}
+
+#[test]
+fn the_images_a_compose_file_asks_for() {
+    let text = "x-base: &base\n  image: base:1\n  environment: { PASSWORD: hunter2 }\nname: ${X}\nservices:\n  a:\n    <<: *base\n  \
+                b:\n    <<: [{ command: x }, *base]\n    image: ${REG:-quay.io}/b:${TAG:-${NO-2}}\n  c:\n    image: mine:1\n    \
+                build:\n      context: .\n      additional_contexts:\n        base: docker-image://ctx:1\n        other: ../x\n  \
+                d:\n    build:\n      additional_contexts: [x=docker-image://list:1, y=./y]\n      dockerfile_inline: |\n        \
+                ARG V=3\n        FROM inline:$${V}\n  e:\n    build: .\n    image: hunter2/built:1\n  \
+                f: { image: \"${NEEDED:?no}\" }\n  g: { image: \"$UNSET\" }\n  h: { image: \"a$$b\" }\n  \
+                i: { build: { dockerfile_inline: \"FROM x:$TAG\" } }\n  <<: { j: { image: merged:1 } }\n  k: { command: x }\n\
+                volumes: { image: hunter2 }\n";
+    let (found, left) = images("docker-compose.yml", text);
+    assert_eq!(
+        found,
+        [
+            "base 1 Unnamed",
+            "ctx 1 Unnamed",
+            "inline 3 Unnamed",
+            "list 1 Unnamed",
+            "merged 1 Unnamed",
+            "quay.io/b 2 Registry",
+        ]
+    );
+    assert_eq!(left, [format!("docker-compose.yml: {NOT_KNOWN}: 4")]);
+    // A few lines that make 200,000 images: refused before anything is kept, here and in a workflow.
+    let many = format!("x: &d \"{}\"\nservices:\n", "FROM a\\n".repeat(1_000));
+    let services: String = (0..200)
+        .map(|n| format!("  s{n}: {{build: {{dockerfile_inline: *d}}}}\n"))
+        .collect();
+    let (found, left) = images("compose.yaml", &(many + &services));
+    assert!(
+        found.is_empty() && left[0].contains("more than 100000 dependencies"),
+        "{left:?}"
+    );
+    let services: String = (0..1_000).map(|n| format!("s{n}: a, ")).collect();
+    let jobs: String = (0..110)
+        .map(|n| format!("  j{n}: {{services: *s}}\n"))
+        .collect();
+    let many = format!("jobs:\n  a: {{services: &s {{{services}}}}}\n{jobs}");
+    let (found, left) = images(".github/workflows/a.yml", &many);
+    assert!(
+        found.is_empty() && left[0].contains("more than 100000 dependencies"),
+        "{left:?}"
+    );
+    assert_eq!(images("compose.yaml", ""), (vec![], vec![]));
+    assert_eq!(images("compose.yaml", "services: {}\n"), (vec![], vec![]));
+    let why = |text: &str| images("compose.yaml", text).1.concat();
+    assert_eq!(
+        why("hunter2\n"),
+        "compose.yaml: no Compose file: it is no mapping"
+    );
+    assert_eq!(
+        why("a: !reset null\n"),
+        "compose.yaml: not valid YAML (line 1): steward reads no tag"
+    );
+    // What is wrong with one holds no package back.
+    let r = parsed(&[
+        ("compose.yml", "a: ["),
+        ("Dockerfile", "x"),
+        ("package.json", r#"{"name": "@acme/x"}"#),
+    ]);
+    assert!(r.left_out.len() == 2 && !r.scopes_unknown && !r.module_owners_unknown);
+    assert!(!r.left_out.iter().any(hides_demands));
 }
 
 /// Nothing that is wrong with such a file says anything about a package, so none is held back for it.
@@ -2054,6 +2304,8 @@ fn damaged_files_never_panic() {
         (".tool-versions", "tool-versions.txt"),
         (".github/workflows/a.yml", "workflow.yml"),
         ("action.yml", "workflow.yml"),
+        ("Dockerfile", "Dockerfile.txt"),
+        ("compose.yaml", "workflow.yml"),
     ] {
         let whole = fixture(name).into_bytes();
         let step = whole.len() / 120 + 1;
@@ -2854,8 +3106,18 @@ fn only_listed_names_at_plain_paths_are_selected() {
         ".github/workflows/action.yml/a.yml",
         ".github/actions/a.yml",
         ".github/actions/x/package.json",
+        ".github/actions/x/compose.yaml",
+        ".github/Dockerfile",
+        ".github/workflows/Dockerfile",
         ".github/actions/x/node_modules/y/action.yml",
         ".github/actions/.x/action.yml",
+        "dockerfile",
+        "x.dockerfile",
+        ".Dockerfile",
+        "Dockerfile.dev",
+        "Containerfile",
+        "compose.override.yaml",
+        "vendor/x/Dockerfile",
         ".github/actions-old/action.yml",
         ".GitHub/workflows/a.yml",
         "a/.github/workflows/a.yml",
@@ -2882,18 +3144,26 @@ fn only_listed_names_at_plain_paths_are_selected() {
         assert_eq!(selected(&[entry(path, Kind::File, 1)]), [""; 0], "{path:?}");
     }
     let good = [
+        ".github/actions/a/Dockerfile",
         ".github/actions/a/b/action.yaml",
         ".github/actions/action.yml",
         ".github/workflows/a b.yaml",
         ".github/workflows/action.yml",
         "Cargo.lock",
         "Cargo.toml",
+        "Dockerfile",
         "Library/x/package.json",
         "PackageCache/x/package.json",
+        "a/Dockerfile",
         "a/action.yml",
+        "a/api.Dockerfile",
         "a/b/package-lock.json",
         "a/package.json",
         "action.yaml",
+        "compose.yaml",
+        "compose.yml",
+        "docker-compose.yaml",
+        "docker-compose.yml",
         "go.mod",
         "go.work",
         "poetry.lock",
@@ -2917,7 +3187,7 @@ fn only_listed_names_at_plain_paths_are_selected() {
 #[test]
 fn files_that_name_actions_have_limits_of_their_own() {
     const MIB: u64 = 1024 * 1024;
-    let over = "the first of those over the limits for workflows and actions, 400 files and 4 MiB together";
+    let over = "the first of those over the limits for workflows, actions and container files, 400 files and 4 MiB together";
     let why = |entries: &[Entry]| -> Vec<String> {
         let all = selection(entries).left_out.into_iter();
         all.map(|l| format!("{}: {}", l.file, l.why)).collect()
@@ -2935,6 +3205,16 @@ fn files_that_name_actions_have_limits_of_their_own() {
         why(&many),
         [format!(".github/workflows/400.yml: {over}: 300")]
     );
+    // However many container files there are nearer the top.
+    let mut many: Vec<Entry> = (0..400)
+        .map(|n| entry(&format!("{n:03}/Dockerfile"), Kind::File, 1))
+        .collect();
+    many.push(workflow(1, 1));
+    many.push(entry("a/b/c/action.yml", Kind::File, 1));
+    let files = selected(&many);
+    assert!(files.len() == 400 && files.contains(&"a/b/c/action.yml".to_string()));
+    assert_eq!(files[0], ".github/workflows/001.yml");
+    assert_eq!(why(&many), [format!("398/Dockerfile: {over}: 2")]);
     let large: Vec<Entry> = (0..5).map(|n| workflow(n, MIB)).collect();
     assert_eq!(
         why(&large),
@@ -2948,6 +3228,9 @@ fn files_that_name_actions_have_limits_of_their_own() {
             entry(".github/workflows/big.yml", Kind::File, MIB + 1),
             entry(".github/workflows/f.yml", Kind::Other, 0),
             entry("a:b/Action.yml", Kind::File, 1),
+            entry("a:b/Dockerfile", Kind::File, 1),
+            entry("a:c/dockerfile", Kind::File, 1),
+            entry("a:c/x.Dockerfile", Kind::File, 1),
             entry("x/actions.lock", Kind::File, 1),
             entry("x/Action.yml", Kind::File, 1),
         ]),
@@ -2958,6 +3241,9 @@ fn files_that_name_actions_have_limits_of_their_own() {
             ".github/workflows/big.yml: larger than 1 MiB",
             ".github/workflows/f.yml: not a regular file on this disk",
             "a:b/Action.yml: a name steward does not accept",
+            "a:b/Dockerfile: a name steward does not accept",
+            "a:c/dockerfile: a name steward does not accept",
+            "a:c/x.Dockerfile: a name steward does not accept",
             "x/action.yml: its name is written with other capitals; steward reads it only when it is written like this",
         ]
     );
@@ -3166,6 +3452,8 @@ fn github(t: &Temp) {
     t.write("repo/.github/workflows/actions.lock", MARKER);
     let own = "runs: {steps: [{uses: shown/c@v1}]}";
     t.write("repo/.github/actions/x/action.yml", own);
+    t.write("repo/.github/actions/x/Dockerfile", "FROM shown:1\n");
+    t.write("repo/.github/actions/x/y.Dockerfile", "FROM shown:2\n");
     for file in [
         "x.yml",
         "package.json",
@@ -3176,12 +3464,16 @@ fn github(t: &Temp) {
         "workflows/dir.yml/a.yml",
         "actions/x/package.json",
         "actions/x/a.yml",
+        "actions/x/compose.yaml",
+        "Dockerfile",
         "actions/x/node_modules/y/action.yml",
         "actions/.x/action.yml",
     ] {
         t.write(&format!("repo/.github/{file}"), &workflow(MARKER));
     }
     t.write("repo/a/.github/workflows/a.yml", &workflow(MARKER));
+    // Not even looked into, so it is no other repository to tell of.
+    t.write("repo/.github/other/.git/config", MARKER);
 }
 
 /// What `github` gives: the workflow that is damaged is named, and holds nothing back.
@@ -3201,6 +3493,18 @@ fn has_github(r: &Reading) {
         ]
     );
     assert_eq!(p.unread, [".github/workflows/actions.lock"]);
+    let images = r
+        .projects
+        .iter()
+        .find(|p| p.manager == Manager::Docker)
+        .unwrap();
+    assert_eq!(
+        lines(images),
+        [
+            "shown 1 Unnamed .github/actions/x/Dockerfile:named there:-",
+            "shown 2 Unnamed .github/actions/x/y.Dockerfile:named there:-",
+        ]
+    );
     let left: Vec<String> = left_out(r)
         .into_iter()
         .filter(|l| l.starts_with(".github"))
@@ -3222,6 +3526,18 @@ fn of_github_only_workflows_and_own_actions_are_read() {
     t.write("repo/.git/config", "");
     github(&t);
     has_github(&read_host(&t.path(), &[]).unwrap());
+    // Whatever was selected, one file is refused by itself.
+    for file in [
+        "workflows/sub/a.yml",
+        "package.json",
+        "other/action.yml",
+        "actions/x/a.yml",
+    ] {
+        assert!(
+            read_file(&t.root(), &format!(".github/{file}")).is_err(),
+            "{file}"
+        );
+    }
 
     // A link in the way is not followed.
     let t = Temp::new();
@@ -4036,6 +4352,10 @@ async fn the_scripts_read_only_what_they_should() {
     t.write("repo/a/go.mod", "module a.example/x\ngo 1.26\n");
     t.write("repo/go.work", "use ./a\n");
     t.write("repo/go.sum", MARKER);
+    t.write("repo/a/Dockerfile", "FROM from-dockerfile");
+    t.write("repo/a/b.Dockerfile", "FROM from-dockerfile:2");
+    t.write("repo/a/x.dockerfile", MARKER);
+    t.write("repo/a/compose.yml", "services: {a: {image: from-compose}}");
     t.write("outside/rust-toolchain", "1.0.0");
     link_folder(&t.0.join("outside"), &t.root().join("linked"));
     std::fs::create_dir(t.root().join("inside")).unwrap();
@@ -4065,7 +4385,9 @@ async fn the_scripts_read_only_what_they_should() {
             ".github",
             ".github/actions",
             ".github/actions/x",
+            ".github/actions/x/Dockerfile",
             ".github/actions/x/action.yml",
+            ".github/actions/x/y.Dockerfile",
             ".github/workflows",
             ".github/workflows/a.yml",
             ".github/workflows/actions.lock",
@@ -4078,7 +4400,14 @@ async fn the_scripts_read_only_what_they_should() {
 
     let path = t.path();
     let r = read_wsl(&e, &path, &[]).await.unwrap();
-    assert_eq!(names(&r), ["oddly-named", "shown"]);
+    let all = [
+        "oddly-named",
+        "from-compose",
+        "from-dockerfile",
+        "from-dockerfile",
+        "shown",
+    ];
+    assert_eq!(names(&r), all);
     assert_eq!(
         left_out(&r),
         [
@@ -4146,6 +4475,9 @@ async fn the_scripts_read_only_what_they_should() {
             "Sub",
             "Sub/.Git",
             "a",
+            "a/Dockerfile",
+            "a/b.Dockerfile",
+            "a/compose.yml",
             "a/go.mod",
             "a/rust-toolchain",
             "client xyz",

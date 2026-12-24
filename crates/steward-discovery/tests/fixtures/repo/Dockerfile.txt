@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1
+# Every way a Dockerfile names an image, and what only looks like one.
+ARG GO_VERSION=1.27
+ARG BASE="alpine:3.21"
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS build
+WORKDIR /src
+COPY . .
+RUN --mount=type=cache,target=/root/.cache \
+    --mount=type=bind,from=busybox:1.37,target=/tools \
+    # a comment inside
+    go build -o /out/app .
+RUN <<EOF
+FROM marker:1
+EOF
+FROM ${BASE}
+COPY --from=build /out/app /app
+COPY --from=nginx:1.29 /etc/nginx/nginx.conf /etc/
+ENTRYPOINT ["/app"]

@@ -15,7 +15,7 @@ use steward_app::settings::{Settings, UpdateSettings};
 use steward_app::updates::{self, Judged, RepositoryUpdates, Rest};
 use steward_core::Finding;
 use steward_core::evidence::Facts;
-use steward_core::repo::{Manager, Package, Project, Reading, Show, Use, alike, places};
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Show, Use, alike, places};
 use steward_store::{Store, StoredReading};
 
 use super::{Selection, ago, attention_counts, capitalized, plural, utc};
@@ -289,8 +289,9 @@ impl Row {
             ),
             State::NeverRead => (
                 "Not read yet",
-                "Read opens the manifests, the lock files, the files that name versions of tools and the \
-                 workflows and actions of GitHub Actions in this folder, and nothing else. It is offline, runs nothing and changes nothing there."
+                "Read opens the manifests, the lock files, the files that name versions of tools, the \
+                 workflows and actions of GitHub Actions, Dockerfiles and Compose files in this folder, and \
+                 nothing else. It is offline, runs nothing and changes nothing there."
                     .into(),
             ),
             State::Failed(why) => ("What is stored of it cannot be shown", why.clone()),
@@ -462,6 +463,9 @@ pub fn package_facts(o: &Opened, project: &Project, p: &Package) -> Vec<Known> {
     let members: Vec<String> = p.used_by.iter().map(used).collect();
     let mut from = match project.manager {
         Manager::GithubActions => "GitHub; no file says whether it is public".into(),
+        Manager::Docker if p.origin == Origin::Unnamed => {
+            "Docker Hub, or a mirror the Docker service has in its place".into()
+        }
         _ => capitalized(p.origin.text()),
     };
     if let Some(own) = p.own(project.manager, &o.read.reading.own_scopes) {
@@ -681,7 +685,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use steward_core::evidence::{Advisory, Evidence, EvidenceKind, Release, Releases, Subject};
-    use steward_core::repo::{Demand, DemandKind, LeftOut, Lock, Origin, Use, UseKind};
+    use steward_core::repo::{Demand, DemandKind, LeftOut, Lock, Use, UseKind};
     use steward_core::{
         Capability, CapabilityStatus, Component, ComponentKind, Environment, Machine, ScanReport,
         ToolSearch,
@@ -1516,6 +1520,43 @@ mod tests {
         let facts = package_facts(&o, project, &project.packages[0]);
         let version = &facts.iter().find(|(w, _, _)| *w == "Version").unwrap().1;
         assert_eq!(version, "Not known; the file names v5");
+    }
+
+    /// An image has a tag or a digest, and no source is ever asked about it.
+    #[test]
+    fn images_say_where_they_are_from_and_that_they_stay() {
+        let mut s = Setup::new();
+        let hash = "6ff07edce8775d0f64be7aba9197229407301bddf2054d62c27b541a6238a181";
+        let file = format!("FROM golang:1.27@sha256:{hash}\nFROM quay.io/a/b\n");
+        let files = [("srv/Dockerfile".to_string(), file.into_bytes())];
+        s.add(
+            "srv",
+            "host",
+            personal(),
+            Some(steward_discovery::repo::parse(&files)),
+        );
+        let o = s.load(Some("srv")).opened.unwrap();
+        let project = &o.read.reading.projects[0];
+        assert_eq!(
+            project_about(project),
+            "docker · what its Dockerfiles, Compose files and workflows use · 2 images in 1 file"
+        );
+        let [go, other] = &project.packages[..] else {
+            panic!("{project:?}")
+        };
+        assert_eq!(version(go), "1.27@sha256:6ff07edce877");
+        assert_eq!(version(other), "latest");
+        let about = |p: &Package| p.about(project.manager, &[]).join("; ");
+        assert_eq!(about(go), "in srv/Dockerfile");
+        assert_eq!(about(other), "in srv/Dockerfile; another registry");
+        let of = |p: &Package, what: &str| {
+            let facts = package_facts(&o, project, p);
+            facts.iter().find(|(w, _, _)| *w == what).unwrap().1.clone()
+        };
+        assert!(of(go, "Version").ends_with(&format!("the file names 1.27@sha256:{hash}")));
+        assert!(of(go, "From").starts_with("Docker Hub, or a mirror"));
+        assert_eq!(of(other, "From"), "Another registry");
+        assert!(of(go, "Online check").contains("steward asks no source about them"));
     }
 
     /// Two Python tools in one folder, and what each says about where a package is from.

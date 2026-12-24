@@ -25,7 +25,7 @@ jobs:
       - uses: ./.github/actions/setup
       - uses: $/.github/actions/other
       - uses: docker://alpine:3.21
-      - uses: docker://ghcr.io/marker/tool@sha256:6ff07edce8775d0f64be7aba9197229407301bddf2054d62c27b541a6238a181
+      - uses: docker://ghcr.io/shown/tool@sha256:6ff07edce8775d0f64be7aba9197229407301bddf2054d62c27b541a6238a181
       - run: |
           uses: marker/in-a-script@v1
   test:
