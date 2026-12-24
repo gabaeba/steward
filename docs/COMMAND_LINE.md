@@ -464,7 +464,8 @@ says why:
 - npm packages in the scope of your own packages (`@me/app` keeps `@me/lib` here), also of another registered
   repository, unless `--public-scope @me` or the file says that the scope is public;
 - npm packages in any scope, when one of your own could be hidden: a `package.json` or a lock file of npm, pnpm or Yarn could
-  not be read, a line of Yarn 1's lock file is asked for by nobody steward read, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
+  not be read, a line of Yarn 1's lock file is asked for by nobody steward read,
+  Yarn's lock file names a folder whose package can have another name, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
   npm's; `public_scopes` can name the public ones, such as `@types`;
 - every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not, unless
   `public_scopes` names its owner;

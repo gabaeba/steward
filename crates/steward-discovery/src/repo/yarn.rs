@@ -31,6 +31,8 @@ enum LockFile<'a> {
 struct Entry<'a> {
     /// What it was asked for as, `name@range`.
     patterns: Vec<String>,
+    /// Its real name, where the pattern has another one: a local folder's, for example.
+    name: Option<String>,
     version: Option<String>,
     resolved: Option<String>,
     /// `name@range` of what it needs.
@@ -56,11 +58,14 @@ fn lock_file(text: &str) -> Result<LockFile<'_>, String> {
     let version = file.get("__metadata").and_then(|m| m.get("version"));
     match version.and_then(Value::as_str) {
         // Yarn 6 writes JSON, which is YAML too, with another shape and a higher number.
-        Some(v) if matches!(v.parse(), Ok(4..=10)) => {
-            too_many_packages(file.len())?;
-            Ok(LockFile::Later(v.to_string(), file))
-        }
-        v => Err(unknown_version(v, READS)),
+        Some(v) => match v.parse::<u8>() {
+            Ok(n @ 4..=10) => {
+                too_many_packages(file.len())?;
+                Ok(LockFile::Later(n.to_string(), file))
+            }
+            _ => Err(unknown_version(Some(v), READS)),
+        },
+        None => Err(unknown_version(None, READS)),
     }
 }
 
@@ -100,6 +105,7 @@ fn classic(text: &str) -> Result<Vec<Entry<'_>>, String> {
                 }
                 let (name, value) = field(content).ok_or_else(bad)?;
                 match name.as_str() {
+                    "name" => entry.name = Some(value),
                     "version" => entry.version = Some(value),
                     "resolved" => entry.resolved = Some(value),
                     _ => {}
@@ -168,46 +174,71 @@ fn classic_origin(entry: &Entry) -> Option<(String, Origin)> {
             origin = from;
         }
     }
+    let name = entry.name.as_deref().unwrap_or(name);
     // Only where the project asks a registry does the address say which one it was. An offline mirror
     // writes the name of a file.
     if origin == Origin::Unnamed
         && let Some(address) = entry.resolved.as_deref().filter(|a| a.contains("://"))
     {
-        origin = npm::address_origin(address, name, &HOSTS);
+        origin = asked_origin(address, name);
     }
     Some((name.to_string(), origin))
 }
 
+/// Where a package is from that was asked of a registry, by its address. A host that is not npm's is another
+/// registry, whatever its addresses look like.
+fn asked_origin(address: &str, name: &str) -> Origin {
+    match npm::address_origin(address, name, &HOSTS) {
+        Origin::Url if !HOSTS.contains(&host(address)) => Origin::Registry,
+        origin => origin,
+    }
+}
+
+fn host(address: &str) -> &str {
+    let rest = address.split_once("://").map_or(address, |(_, r)| r);
+    rest.split('/').next().unwrap_or(rest)
+}
+
+/// What all packages of one registry have in common, for [`npm::foreign_scopes`].
+fn registry(address: &str, name: &str) -> String {
+    match npm::address_origin(address, name, &HOSTS) {
+        Origin::Registry => npm::registry_of(address, name),
+        _ => host(address).to_string(),
+    }
+}
+
 /// The folders of the project's own packages: that of the lock file, and those of its workspaces.
-fn classic_members(dir: &str, manifests: &Manifests) -> Vec<String> {
+fn classic_members(
+    dir: &str,
+    manifests: &Manifests,
+    uses: &mut Uses,
+) -> Result<Vec<String>, String> {
     let Some(top) = manifests.get(dir) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let workspaces = top.get("workspaces");
     let globs = workspaces.and_then(|w| w.get("packages")).or(workspaces);
-    let globs: Vec<&str> = globs
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
-    let below = manifests.keys().filter(|d| {
-        let path = match dir {
-            "." => Some(**d),
-            dir => d.strip_prefix(dir).and_then(|d| d.strip_prefix('/')),
-        };
-        path.is_some_and(|path| {
-            let hit = |glob: &str| {
-                let glob = glob.trim_start_matches("./").trim_end_matches('/');
-                matches(&glob.split('/').collect::<Vec<_>>(), path)
-            };
-            let not = |glob: &&&str| glob.strip_prefix('!').is_some_and(hit);
-            globs.iter().any(|g| hit(g)) && !globs.iter().any(|g| not(&g))
-        })
+    let globs = globs.and_then(Value::as_array).into_iter().flatten();
+    // Each is a pattern of its own: Yarn 1 has none that leaves out.
+    let globs = globs.filter_map(Value::as_str).map(|glob| {
+        let glob = glob.trim_start_matches("./").trim_end_matches('/');
+        glob.split('/').collect::<Vec<_>>()
     });
-    let mut out: Vec<String> = below.map(|d| d.to_string()).collect();
+    let globs: Vec<Vec<&str>> = globs.collect();
+    let below: Vec<(&str, &str)> = manifests
+        .keys()
+        .filter_map(|d| match dir {
+            "." => Some((*d, *d)),
+            dir => Some((*d, d.strip_prefix(dir)?.strip_prefix('/')?)),
+        })
+        .collect();
+    uses.count(globs.len().saturating_mul(below.len()))?;
+    let own = below
+        .into_iter()
+        .filter(|(_, path)| globs.iter().any(|g| matches(g, path)));
+    let mut out: Vec<String> = own.map(|(d, _)| d.to_string()).collect();
     out.push(dir.to_string());
-    out
+    Ok(out)
 }
 
 /// Whether a workspace's pattern means the folder `path`: `*` for a part or some of its characters, `**` for any
@@ -287,9 +318,9 @@ fn classic_project(
             used_by: Vec::new(),
         });
     }
-    let members = classic_members(dir, manifests);
-    let needs = entries.iter().flat_map(|e| &e.needs);
-    let mut asked: HashSet<String> = needs.cloned().collect();
+    let members = classic_members(dir, manifests, uses)?;
+    // What the members ask for, and then what each of those needs.
+    let mut asked: Vec<String> = Vec::new();
     for member in &members {
         let Some(manifest) = manifests.get(member.as_str()) else {
             continue;
@@ -308,13 +339,31 @@ fn classic_project(
                         requirement: requirement(range),
                     });
                 }
-                asked.insert(pattern);
+                asked.push(pattern);
+            }
+        }
+    }
+    let mut entry_of: HashMap<&str, usize> = HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        entry_of.extend(entry.patterns.iter().map(|p| (p.as_str(), i)));
+    }
+    let mut needs: Vec<&[String]> = entries.iter().map(|e| &e.needs[..]).collect();
+    let mut reached: HashSet<&str> = asked.iter().map(String::as_str).collect();
+    let mut open: Vec<&str> = reached.iter().copied().collect();
+    while let Some(pattern) = open.pop() {
+        let Some(&i) = entry_of.get(pattern) else {
+            continue;
+        };
+        // Once for each entry, however many patterns lead to it.
+        for need in std::mem::take(&mut needs[i]) {
+            if reached.insert(need) {
+                open.push(need);
             }
         }
     }
     // The file does not name its members. One that was not read shows by what only it asks for.
     let mut patterns = entries.iter().flat_map(|e| &e.patterns);
-    let others = bad > 0 || patterns.any(|p| !asked.contains(p));
+    let others = bad > 0 || patterns.any(|p| !reached.contains(p.as_str()));
     let local = found.iter().any(|p| p.origin == Origin::Path);
     let project = Project {
         manager: Manager::YarnClassic,
@@ -379,11 +428,10 @@ fn resolved(resolution: &str) -> Option<Resolved> {
                 .find_map(|b| b.strip_prefix("__archiveUrl="))
                 .map(decoded)
                 .unwrap_or_default();
-            match npm::address_origin(&address, name, &HOSTS) {
-                Origin::Registry => of(
-                    From::Registry(npm::registry_of(&address, name)),
-                    Some(version),
-                ),
+            match asked_origin(&address, name) {
+                Origin::Registry if !address.is_empty() => {
+                    of(From::Registry(registry(&address, name)), Some(version))
+                }
                 // An address steward cannot place says nothing for the package.
                 _ => of(From::Package(Origin::Url), Some(version)),
             }
@@ -425,6 +473,8 @@ fn later_project(
     let dir = dir_of(path);
     let (mut found, mut members, mut bad, mut outside) = (Vec::new(), Vec::new(), 0, false);
     let mut at: HashMap<&str, Target> = HashMap::new();
+    // By name alone. `None`: there are several.
+    let mut only: HashMap<&str, Option<usize>> = HashMap::new();
     for (key, entry) in file.iter().filter(|(key, _)| *key != "__metadata") {
         let Some(what) = entry_resolution(entry) else {
             bad += 1;
@@ -443,7 +493,11 @@ fn later_project(
             From::Registry(_) => Origin::Registry,
             From::Package(origin) => origin,
         };
-        at.extend(descriptors.map(|d| (d, Target::Package(found.len()))));
+        for d in descriptors {
+            at.insert(d, Target::Package(found.len()));
+            let one = only.entry(split(d).0).or_insert(Some(found.len()));
+            *one = one.filter(|i| *i == found.len());
+        }
         let own = entry.get("version").and_then(Value::as_str);
         found.push(Package {
             name: what.name,
@@ -460,10 +514,15 @@ fn later_project(
             // Up to format 6 the keys have `npm:` and what a package needs has not.
             let target = at.get(format!("{name}@{range}").as_str());
             let target = target.or_else(|| at.get(format!("{name}@npm:{range}").as_str()));
-            let Some(Target::Package(i)) = target else {
-                continue;
+            // `resolutions`, a catalog and a folder a path starts from change the key. When the name has one entry
+            // only, it is that one: everything a member asks for has one.
+            let i = match target {
+                Some(Target::Package(i)) => Some(*i),
+                Some(Target::Member) => None,
+                None => only.get(name.as_str()).copied().flatten(),
             };
-            found[*i].used_by.push(Use {
+            let Some(i) = i else { continue };
+            found[i].used_by.push(Use {
                 member: member.clone(),
                 kind: kind(manifests, member, name),
                 requirement: requirement(range.strip_prefix("npm:").unwrap_or(range)),
@@ -522,10 +581,20 @@ pub fn locks(
                 let packages = entries.iter().filter_map(|entry| {
                     let (name, origin) = classic_origin(entry)?;
                     let address = entry.resolved.clone().unwrap_or_default();
-                    let registry = npm::registry_of(&address, &name);
+                    let registry = registry(&address, &name);
                     Some((name, origin, registry))
                 });
                 keep_scopes(packages.collect(), out);
+                // What the project calls a local folder is a name of its own too.
+                for entry in entries.iter().filter(|e| e.name.is_some()) {
+                    let local = classic_origin(entry).is_some_and(|(_, o)| o == Origin::Path);
+                    let names = entry.patterns.iter().filter(|_| local);
+                    let scopes = names.filter_map(|p| scope(split(p).0));
+                    out.scopes.extend(scopes.map(str::to_lowercase));
+                }
+                // Yarn 1 does not look at what a link leads to, so its real name is not here.
+                let link = |p: &String| split(p).1.starts_with("link:");
+                out.scopes_unknown |= entries.iter().flat_map(|e| &e.patterns).any(link);
                 let mut unread = false;
                 covered.extend(out.attempt(path, |uses| {
                     let (found, others) = classic_project(path, &entries, manifests, uses)?;
@@ -546,7 +615,11 @@ pub fn locks(
                             packages.push((what.name, Origin::Path, String::new()))
                         }
                         From::Registry(r) => packages.push((what.name, Origin::Registry, r)),
-                        From::Package(o) => packages.push((what.name, o, String::new())),
+                        From::Package(o) => {
+                            // The folder's own package can have another name than the project gives it.
+                            out.scopes_unknown |= o == Origin::Path;
+                            packages.push((what.name, o, String::new()));
+                        }
                     }
                 }
                 keep_scopes(packages, out);

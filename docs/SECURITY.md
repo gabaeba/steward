@@ -290,7 +290,7 @@ What is sent (ADR-032):
   owners and does not say so. An owner that `"public_scopes"` of the checked repository names is the exception. The list names the command that reads the other one again.
 - No npm package in a scope that is the repository's own, or the own one of another registered repository steward has
   read, unless `"public_scopes"` in the entry of the repository that is checked, or of the one that owns the
-  scope, names it. The scope of a package from a local folder or another registry counts as own, except where that
+  scope, names it. The scope of a package from a local folder or another registry counts as own, also the one only a lock file of Yarn names, except where that
   registry stands in for npm's own by serving packages without a scope too.
 - No npm package in any scope when steward found a file that could name an own one and did not read it, unless
   `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a folder that pnpm's lock file lists and steward did not read, a line in Yarn 1's lock file that nobody steward read asks for, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For

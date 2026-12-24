@@ -550,7 +550,7 @@ pub(crate) fn latest_can_be_excluded(
         matches!(range, Some(Range::Go { gaps: false, .. }))
     };
     (manager == Manager::Go && newer && !used_by.iter().all(plain)).then_some(
-        "a go.mod of the project excludes some versions of it, and steward does not know which are left",
+        "a go.mod of the project can exclude some versions of it, and steward does not know which",
     )
 }
 
@@ -656,7 +656,7 @@ mod tests {
             let excluded = uses(&[">=v1.2.0", requirement]);
             let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.2.0", &excluded);
             assert!(
-                got.is_err_and(|e| e.contains("excludes some versions")),
+                got.is_err_and(|e| e.contains("can exclude some versions")),
                 "{requirement}"
             );
         }

@@ -633,7 +633,7 @@ fn a_pnpm_lock_with_two_documents() {
 }
 
 const YARN_TOP: &str = r#"{"name": "@acme/app", "private": true,
-    "workspaces": {"packages": ["packages/*", "!packages/old"], "nohoist": ["**/x"]},
+    "workspaces": {"packages": ["packages/web", "./packages/ol*/", "!packages/web"], "nohoist": ["**/x"]},
     "dependencies": {"lodash": "^4.17.0", "left-pad2": "npm:left-pad@1.1.0", "@acme/priv": "^1.0.0",
         "gitdep": "git+https://hunter2@git.acme.example/gitdep.git#main", "hub": "acme/hub",
         "tarred": "https://hunter2:x@acme.example/tarred.tgz?token=hunter2", "mine": "file:../mine",
@@ -662,7 +662,8 @@ fn a_lock_file_of_yarn_1_package_by_package() {
         (p.manager, p.lock_text()),
         (Manager::YarnClassic, "yarn.lock (format 1)".into())
     );
-    assert_eq!(p.members, [".", "packages/web"]);
+    // Yarn 1 has no pattern that leaves out.
+    assert_eq!(p.members, [".", "packages/old", "packages/web"]);
     assert_eq!(
         lines(p),
         [
@@ -690,12 +691,7 @@ fn a_lock_file_of_yarn_1_package_by_package() {
         p.covers_others,
         "what the local folder needs is in the file too"
     );
-    // What a workspace's pattern leaves out is a project of its own.
-    assert_eq!(
-        (r.projects[1].dir.as_str(), r.projects[1].manager),
-        ("packages/old", Manager::Npm)
-    );
-    assert_eq!(r.projects.len(), 2);
+    assert_eq!(r.projects.len(), 1);
     assert_eq!(left_out(&r), [""; 0]);
     assert_eq!(r.own_scopes, ["@acme", "@ghub"]);
     assert!(
@@ -760,6 +756,11 @@ fn a_member_yarn_1_does_not_name_shows_by_what_it_asks_for() {
         assert_eq!(p.covers_others, !complete, "{keys} {folder:?}");
         assert_eq!(r.scopes_unknown, !complete, "{keys} {folder:?}");
     }
+    // Two that need each other, and nobody else asks for them.
+    let circle = "# yarn lockfile v1\n\na@^1:\n  version \"1.0.0\"\n\nx@^1:\n  version \"1.0.0\"\n  dependencies:\n    \
+                  y \"^1\"\n\ny@^1:\n  version \"1.0.0\"\n  dependencies:\n    x \"^1\"\n";
+    let r = parsed(&[("yarn.lock", circle), ("package.json", top)]);
+    assert!(r.projects[0].covers_others && r.scopes_unknown);
     // Not even the lock file's own package.json.
     let r = parsed(&[("yarn.lock", &lock("a@^1"))]);
     assert!(r.projects[0].covers_others && r.projects[0].members.is_empty());
@@ -788,7 +789,7 @@ fn a_lock_file_of_yarn_4_package_by_package() {
         [
             "@corp/ui 2.1.0 Registry .:normal:^2.0.0",
             "@types/node 22.1.0 Unnamed .:dev:^22.0.0",
-            "beside 0.1.0 Path",
+            "beside 0.1.0 Path packages/lib:normal:-",
             "esbuild-wasm 0.23.0 Unnamed .:optional:-",
             // The patched one and the one it patches are one package.
             "got 11.8.2 Unnamed .:dev:-",
@@ -802,7 +803,8 @@ fn a_lock_file_of_yarn_4_package_by_package() {
     assert!(p.covers_others, "the folder beside the repository");
     assert_eq!(p.unread, [""; 0]);
     assert_eq!(r.own_scopes, ["@acme", "@corp"]);
-    assert!(!r.scopes_unknown);
+    // The package in that folder can have another name than the project gives it.
+    assert!(r.scopes_unknown);
     assert_eq!((r.projects.len(), left_out(&r)), (1, vec![]));
     let json = serde_json::to_string(&r).unwrap();
     for bad in ["hunter2", "://", "acme.example", "github", "1111", "../"] {
@@ -818,6 +820,103 @@ fn a_lock_file_of_yarn_4_package_by_package() {
     let r = parsed(&[("x/yarn.lock", old), ("x/package.json", "{}")]);
     assert_eq!(lines(&r.projects[0]), ["a 1.2.0 Unnamed x:normal:^1.0.0"]);
     assert!(!r.projects[0].covers_others);
+}
+
+/// The names and scopes a lock file of Yarn 1 gives away about folders and other registries.
+#[test]
+fn scopes_only_a_lock_file_of_yarn_1_knows() {
+    let read = |entries: &str, wants: &str| {
+        let lock = format!("# yarn lockfile v1\n\n{entries}");
+        parsed(&[
+            ("yarn.lock", &lock),
+            (
+                "package.json",
+                &format!(r#"{{"dependencies": {{{wants}}}}}"#),
+            ),
+        ])
+    };
+    // The folder's own name, and the one the project gives it.
+    let mine = "\"@app/mine@file:../mine\":\n  name \"@acme/mine\"\n  version \"0.0.0\"\n";
+    let r = read(mine, r#""@app/mine": "file:../mine""#);
+    assert_eq!(r.own_scopes, ["@acme", "@app"]);
+    assert_eq!(lines(&r.projects[0]), ["@acme/mine 0.0.0 Path .:normal:-"]);
+    assert!(!r.scopes_unknown);
+    // Yarn 1 does not look at what a link leads to.
+    let link = "\"mine@link:../mine\":\n  version \"0.0.0\"\n  uid \"\"\n";
+    assert!(read(link, r#""mine": "link:../mine""#).scopes_unknown);
+    // Another registry, whatever its addresses look like. One that serves names without a scope too stands in for npm's.
+    let entry = |name: &str, address: &str| {
+        format!("\"{name}@^1\":\n  version \"1.0.0\"\n  resolved \"{address}\"\n\n")
+    };
+    let odd = entry(
+        "@corp/ui",
+        "https://files.acme.example/ui.tgz?token=hunter2",
+    );
+    let r = read(&odd, r#""@corp/ui": "^1""#);
+    assert_eq!(
+        (&r.own_scopes[..], r.scopes_unknown),
+        (&["@corp".to_string()][..], false)
+    );
+    assert_eq!(
+        lines(&r.projects[0]),
+        ["@corp/ui 1.0.0 Registry .:normal:^1"]
+    );
+    let both = odd + &entry("plain", "https://files.acme.example/plain.tgz");
+    let r = read(&both, r#""@corp/ui": "^1", "plain": "^1""#);
+    assert!(r.own_scopes.is_empty() && r.scopes_unknown);
+    // One entry for two packages is nothing Yarn writes.
+    let two = "a@^1, b@^1:\n  version \"1.0.0\"\n  resolved \"https://registry.yarnpkg.com/a/-/a-1.0.0.tgz\"\n";
+    let r = read(two, r#""a": "^1", "b": "^1""#);
+    assert!(r.projects[0].packages.is_empty() && r.projects[0].covers_others);
+    assert!(r.scopes_unknown && left_out(&r)[0].ends_with("does not accept: 1"));
+}
+
+/// A key of Yarn 2 and later can differ from what the member writes. The package is a direct one all the same.
+#[test]
+fn a_direct_package_of_yarn_4_is_found_under_a_changed_key() {
+    let lock = |needs: &str, entries: &[(&str, &str)]| {
+        let entries: String = entries
+            .iter()
+            .map(|(k, r)| format!("\"{k}\":\n  version: 1.0.0\n  resolution: \"{r}\"\n\n"))
+            .collect();
+        format!(
+            "__metadata:\n  version: 008\n\n{entries}\"app@workspace:.\":\n  version: 0.0.0-use.local\n  \
+             resolution: \"app@workspace:.\"\n  dependencies:\n    {needs}\n"
+        )
+    };
+    let direct = |needs: &str, entries: &[(&str, &str)]| -> Vec<String> {
+        let r = parsed(&[("yarn.lock", &lock(needs, entries)), ("package.json", "{}")]);
+        assert_eq!(
+            r.projects[0].lock.as_ref().unwrap().version,
+            "8",
+            "as a number"
+        );
+        let used = r.projects[0]
+            .packages
+            .iter()
+            .filter(|p| !p.used_by.is_empty());
+        used.map(|p| format!("{} {}", p.name, p.version.as_deref().unwrap()))
+            .collect()
+    };
+    // `resolutions`, a patch in the project's folder, a catalog.
+    for (needs, key, resolution) in [
+        ("got: \"npm:^11\"", "got@npm:11.8.0", "got@npm:11.8.0"),
+        (
+            "got: \"patch:got@npm%3A11.8.2#./got.patch\"",
+            "got@patch:got@npm%3A11.8.2#./got.patch::locator=app%40workspace%3A.",
+            "got@patch:got@npm%3A11.8.2#./got.patch::version=11.8.2&hash=1&locator=app%40workspace%3A.",
+        ),
+        ("got: \"catalog:\"", "got@npm:^11", "got@npm:11.8.0"),
+    ] {
+        assert_eq!(direct(needs, &[(key, resolution)]).len(), 1, "{needs}");
+    }
+    // With two of the name nobody can say which.
+    let two = [
+        ("got@npm:11.8.0", "got@npm:11.8.0"),
+        ("got@npm:^10", "got@npm:10.0.0"),
+    ];
+    assert_eq!(direct("got: \"npm:^11\"", &two), [""; 0]);
+    assert_eq!(direct("got: \"npm:^10\"", &two), ["got 10.0.0"]);
 }
 
 /// Only `npm:` with a version and nothing behind it is a package of the registry that is set.
@@ -1482,6 +1581,31 @@ fn hostile_sizes_are_bounded() {
     ]);
     assert_eq!((left_out(&r), r.projects[0].packages.len()), (vec![], 1));
     assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    // An entry with many patterns and many needs, and many workspace patterns for many folders.
+    let needs: String = (0..100_000).map(|i| format!("    a \"{i}\"\n")).collect();
+    let yarn = format!(
+        "# yarn lockfile v1\n{}:\n  version \"1.0.0\"\n  dependencies:\n{needs}",
+        patterns.join(", ")
+    );
+    let started = std::time::Instant::now();
+    let r = read(&[
+        ("yarn.lock", &yarn),
+        ("package.json", r#"{"dependencies": {"a": "0"}}"#),
+    ]);
+    assert!(!r.projects[0].covers_others, "each asks for the next");
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let top = format!(r#"{{"workspaces": [{}"a"]}}"#, "\"a\",".repeat(2_000));
+    let paths: Vec<String> = (0..60).map(|i| format!("w{i}/package.json")).collect();
+    let mut files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "{}")).collect();
+    files.extend([
+        ("yarn.lock", "# yarn lockfile v1\n"),
+        ("package.json", &top),
+    ]);
+    let r = read(&files);
+    assert_eq!(
+        left_out(&r),
+        ["yarn.lock: more than 100000 dependencies declared in one repository"]
+    );
     let keys: Vec<String> = (0..100).map(|i| format!("a@npm:^1.0.{i}")).collect();
     let yarn = format!(
         "__metadata:\n  version: 8\n\n? \"{}\"\n: version: 1.1.0\n  resolution: \"a@npm:1.1.0\"\n",

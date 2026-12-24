@@ -2931,6 +2931,18 @@ fn a_package_of_yarn_1_is_sent_only_by_its_address() {
         &[],
     );
     assert_eq!(sent, good);
+    // A private name only the lock file knows, from a folder beside the repository.
+    let hidden = format!(
+        "# yarn lockfile v1\n\n{}\n\"mine@file:../mine\":\n  name \"@acme2/mine\"\n  version \"0.0.0\"\n",
+        entry("@acme2/ui@^1", &yarn("@acme2/ui"))
+    );
+    let top = r#"{"dependencies": {"mine": "file:../mine", "@acme2/ui": "^1"}}"#;
+    let sent = would_send(
+        &[("yarn.lock", &hidden), ("package.json", top)],
+        &json!({}),
+        &[],
+    );
+    assert_eq!(sent, [""; 0]);
     // What only a member steward did not read asks for, or a folder beside the repository.
     let stray = format!(
         "# yarn lockfile v1\n\n{}\n{}",
@@ -3447,7 +3459,8 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
     // This project excludes versions, and the only one the proxy names can be one of them.
     let pinned = dependency(&r, "golang.org/x/tools/gopls", "pinned");
     assert_eq!(versions(pinned), (None, None, v("v0.25.0")));
-    let why = "a go.mod of the project excludes some versions of it, and steward does not know which are left";
+    let why =
+        "a go.mod of the project can exclude some versions of it, and steward does not know which";
     assert_eq!(missing(pinned), [(Topic::Versions, why)]);
     // npm does not have it: that is not "up to date".
     let gone = dependency(&r, "@me/public", ".");
