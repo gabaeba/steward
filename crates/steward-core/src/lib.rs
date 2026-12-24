@@ -13,6 +13,7 @@ pub mod linediff;
 pub mod project;
 pub mod range;
 pub mod repo;
+pub mod specifiers;
 pub mod text;
 pub mod version;
 pub mod wslconf;

@@ -69,6 +69,10 @@ pub struct Repository {
     /// their lock files do not say. Without it an online check sends no name from them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_npm_registry: bool,
+    /// Only for a personal one: its Poetry projects use PyPI, which their lock file does not say. Without it an
+    /// online check sends no name from them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_pypi: bool,
     /// Only for a personal one: the modules its Go projects require are public, which no file of Go's says. Without
     /// it an online check sends no name of one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -105,6 +109,9 @@ impl Repository {
         }
         if self.public_npm_registry {
             out.push_str(", uses npm's public registry");
+        }
+        if self.public_pypi {
+            out.push_str(", uses PyPI");
         }
         if self.public_go_modules {
             out.push_str(", uses public Go modules");
@@ -183,12 +190,13 @@ impl Repository {
         }
         if self.kind == Kind::Professional
             && (self.public_npm_registry
+                || self.public_pypi
                 || self.public_go_modules
                 || !self.public_scopes.is_empty())
         {
             bail!(
-                "public_npm_registry, public_go_modules and public_scopes are only for a personal \
-                 repository; nothing about a professional one is ever sent"
+                "public_npm_registry, public_pypi, public_go_modules and public_scopes are only for a \
+                 personal repository; nothing about a professional one is ever sent"
             );
         }
         for (n, s) in self.public_scopes.iter().enumerate() {
@@ -358,6 +366,7 @@ impl Repositories {
             kind: Kind::Personal,
             read_offline: false,
             public_npm_registry: false,
+            public_pypi: false,
             public_go_modules: false,
             public_scopes: Vec::new(),
         };
@@ -702,13 +711,14 @@ mod tests {
         write(&format!(
             "{good}, {}",
             other(
-                r#", "public_npm_registry": true, "public_go_modules": true,
+                r#", "public_npm_registry": true, "public_go_modules": true, "public_pypi": true,
                     "public_scopes": ["@me", "@my.org-1", "github.com/me", "go.me.example"]"#
             )
         ));
         let list = Repositories::load(&file).unwrap().list;
         assert!(!list[0].public_npm_registry && list[0].public_scopes.is_empty());
         assert!(!list[0].public_go_modules && list[1].public_go_modules);
+        assert!(!list[0].public_pypi && list[1].public_pypi);
         assert!(list[1].public_npm_registry && list[1].frees("@Me") && !list[1].frees("@my"));
         assert!(list[1].frees("github.com/Me") && !list[1].frees("github.com/m"));
 
@@ -751,6 +761,10 @@ mod tests {
             ),
             (
                 with(r#""read_offline": true"#, r#""public_go_modules": true"#),
+                "only for a personal repository",
+            ),
+            (
+                with(r#""read_offline": true"#, r#""public_pypi": true"#),
                 "only for a personal repository",
             ),
             (
@@ -1021,6 +1035,7 @@ mod tests {
             kind,
             read_offline: false,
             public_npm_registry: false,
+            public_pypi: false,
             public_go_modules: false,
             public_scopes: Vec::new(),
         }

@@ -164,6 +164,10 @@ pub enum Manager {
     /// Yarn 1, whose lock file has other contents: it says where each package is from.
     YarnClassic,
     Go,
+    Uv,
+    Poetry,
+    /// The files every Python tool reads: `pylock.toml`, and `pyproject.toml` without a lock file.
+    Python,
 }
 
 impl Manager {
@@ -174,6 +178,9 @@ impl Manager {
             Self::Pnpm => "pnpm",
             Self::Yarn | Self::YarnClassic => "yarn",
             Self::Go => "go",
+            Self::Uv => "uv",
+            Self::Poetry => "poetry",
+            Self::Python => "python",
         }
     }
 
@@ -182,6 +189,7 @@ impl Manager {
         match self {
             Self::Cargo | Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => Scheme::Semver,
             Self::Go => Scheme::Go,
+            Self::Uv | Self::Poetry | Self::Python => Scheme::Pep440,
         }
     }
 
@@ -190,7 +198,7 @@ impl Manager {
         match self {
             Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => scope(name),
             Self::Go => module_owner(name),
-            Self::Cargo => None,
+            Self::Cargo | Self::Uv | Self::Poetry | Self::Python => None,
         }
     }
 }

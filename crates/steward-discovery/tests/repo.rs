@@ -632,6 +632,390 @@ fn a_pnpm_lock_with_two_documents() {
     holds_no_address(&r);
 }
 
+const PYPROJECT_LIB: &str = "[project]\nname = \"demo-lib\"\ndependencies = [\"certifi\"]\n";
+
+#[test]
+fn a_lock_file_of_uv_package_by_package() {
+    let (lock, top) = (fixture("uv.lock.txt"), fixture("pyproject.toml.txt"));
+    let files = [
+        ("uv.lock", lock.as_str()),
+        ("pyproject.toml", &top),
+        ("packages/lib/pyproject.toml", PYPROJECT_LIB),
+    ];
+    let r = parsed(&files);
+    let p = &r.projects[0];
+    assert_eq!(
+        (p.manager, p.lock_text()),
+        (Manager::Uv, "uv.lock (format 1)".into())
+    );
+    assert_eq!(p.members, [".", "packages/lib"]);
+    assert_eq!(
+        lines(p),
+        [
+            "acme-secret 1.2.0 Registry .:normal:>=1",
+            "certifi 2026.1.4 Public packages/lib:normal:*",
+            "gitdep 1.0.0 Git .:normal:-",
+            // Each version of a fork has the requirement that allows it.
+            "numpy 2.0.2 Public .:normal:<2.1",
+            "numpy 2.3.5 Public .:normal:>=2.1",
+            "orjson 3.11.5 Public .:optional:~=3.10",
+            "pysocks 1.7.1 Public",
+            "pytest 8.4.2 Public .:dev:>=8,!=8.1.0",
+            "requests 2.32.5 Public .:normal:>=2.31,<3",
+            "ruff 0.14.10 Public .:dev:==0.14.*",
+            "tarred 1.0.0 Url .:normal:-",
+            "typing-extensions 4.15.0 Public .:normal:*",
+        ]
+    );
+    assert!(!p.covers_others && p.unread.is_empty());
+    assert_eq!((r.projects.len(), left_out(&r)), (1, vec![]));
+    assert!(r.own_scopes.is_empty() && !r.scopes_unknown);
+    holds_no_address(&r);
+    let r = parsed(&files[..2]);
+    assert_eq!(r.projects[0].unread, ["packages/lib"]);
+}
+
+/// What uv writes for folders and files, recorded for the first five.
+#[test]
+fn folders_in_a_lock_file_of_uv() {
+    let one = |name: &str, source: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\nsource = {{ {source} }}\n")
+    };
+    let read = |source: &str| {
+        let lock = format!(
+            "version = 1\n{}{}",
+            one("app", "virtual = \".\""),
+            one("x", source)
+        );
+        parsed(&[
+            ("a/uv.lock", &lock),
+            ("a/pyproject.toml", ""),
+            ("a/lib/pyproject.toml", ""),
+        ])
+    };
+    for (source, members, covers, unread) in [
+        ("editable = \"lib\"", &["a", "a/lib"][..], false, &[][..]),
+        ("directory = \"lib\"", &["a", "a/lib"], false, &[]),
+        (
+            "virtual = \"other\"",
+            &["a", "a/other"],
+            false,
+            &["a/other"],
+        ),
+        ("editable = \"../lib\"", &["a", "lib"], false, &["lib"]),
+        ("editable = \"../../beside\"", &["a"], true, &[]),
+        ("directory = \"/abs\"", &["a"], true, &[]),
+        ("directory = \"C:\\\\x\"", &["a"], true, &[]),
+        ("path = \"x-1.0.0.whl\"", &["a"], true, &[]),
+    ] {
+        let r = read(source);
+        let p = &r.projects[0];
+        assert_eq!(p.members, members, "{source}");
+        assert_eq!(p.covers_others, covers, "{source}");
+        assert_eq!(p.unread, unread, "{source}");
+        let outside: &[&str] = if covers { &["x 1.0.0 Path"] } else { &[] };
+        assert_eq!(lines(p), outside, "{source}");
+        assert!(!format!("{r:?}").contains("beside"));
+    }
+}
+
+/// uv names the index of every package, and only its own way to write PyPI counts.
+#[test]
+fn only_pypi_with_files_of_pypi_is_public_in_a_lock_file_of_uv() {
+    let good = "sdist = { url = \"https://files.pythonhosted.org/packages/x-1.tar.gz\" }";
+    for (source, files, origin) in [
+        (
+            "registry = \"https://pypi.org/simple\"",
+            good,
+            Origin::Public,
+        ),
+        ("registry = \"https://pypi.org/simple\"", "", Origin::Public),
+        (
+            "registry = \"https://pypi.org/simple/\"",
+            good,
+            Origin::Registry,
+        ),
+        (
+            "registry = \"http://pypi.org/simple\"",
+            good,
+            Origin::Registry,
+        ),
+        (
+            "registry = \"https://pypi.org.acme.example/simple\"",
+            good,
+            Origin::Registry,
+        ),
+        ("registry = \"../wheels\"", "", Origin::Registry),
+        ("registry = 1", good, Origin::Registry),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "wheels = [{ url = \"https://files.pythonhosted.org/x.whl\" }, { url = \"https://acme.example/x.whl\" }]",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "sdist = { url = \"https://files.pythonhosted.org.acme.example/x.tar.gz\" }",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "sdist = { path = \"x.tar.gz\" }",
+            Origin::Url,
+        ),
+        ("git = \"https://a.example/x?rev=1#1\"", "", Origin::Git),
+        (
+            "url = \"https://files.pythonhosted.org/x.whl\"",
+            good,
+            Origin::Url,
+        ),
+        ("something = \"new\"", good, Origin::Unnamed),
+    ] {
+        let lock = format!(
+            "version = 1\n[[package]]\nname = \"x\"\nversion = \"1.0.0\"\nsource = {{ {source} }}\n{files}\n"
+        );
+        let r = parsed(&[("uv.lock", &lock)]);
+        assert_eq!(r.projects[0].packages[0].origin, origin, "{source} {files}");
+        // An index the project puts in the place of PyPI answers under its name.
+        if origin == Origin::Public {
+            let proxy =
+                "[[tool.uv.proxy-index]]\nname = \"m\"\nproxy-for = \"https://pypi.org/simple\"\n";
+            let r = parsed(&[("uv.lock", &lock), ("pyproject.toml", proxy)]);
+            assert_eq!(r.projects[0].packages[0].origin, Origin::Unnamed);
+        }
+    }
+}
+
+#[test]
+fn a_lock_file_of_poetry_package_by_package() {
+    let lock = fixture("poetry.lock.txt");
+    let top = r#"
+[project]
+name = "app"
+dependencies = ["Typing.Extensions (>=4.1)", "tarred @ https://hunter2@acme.example/tarred.tar.gz"]
+[project.optional-dependencies]
+web = ["requests (>=2.31,<3)"]
+[tool.poetry.dependencies]
+python = "^3.9"
+Jinja2 = "^3.1"
+acme_secret = { version = "^1.2", source = "acme" }
+beside = { path = "../../beside", develop = true }
+gitdep = { git = "https://x:hunter2@git.acme.example/gitdep.git" }
+[tool.poetry.group.dev.dependencies]
+pytest = [{ version = "~8.4", python = ">=3.10" }, { version = "8.3.*", python = "<3.10" }]
+"#;
+    let r = parsed(&[("a/b/poetry.lock", &lock), ("a/b/pyproject.toml", top)]);
+    let p = &r.projects[0];
+    assert_eq!(
+        (p.manager, p.lock_text()),
+        (Manager::Poetry, "a/b/poetry.lock (format 2.1)".into())
+    );
+    assert_eq!(p.members, ["a/b"]);
+    assert_eq!(
+        lines(p),
+        [
+            "acme-secret 1.2.0 Registry a/b:normal:^1.2",
+            "beside 0.1.0 Path a/b:normal:-",
+            "certifi 2026.1.4 Unnamed",
+            "gitdep 1.0.0 Git a/b:normal:-",
+            "jinja2 3.1.6 Unnamed a/b:normal:^3.1",
+            "pytest 8.4.2 Unnamed a/b:dev:~8.4",
+            "requests 2.32.5 Unnamed a/b:optional:>=2.31,<3",
+            "tarred 1.0.0 Url a/b:normal:-",
+            "typing-extensions 4.15.0 Unnamed a/b:normal:>=4.1",
+        ]
+    );
+    // `../../beside` is at the top of the repository.
+    assert_eq!(
+        (p.covers_others, &p.unread[..]),
+        (false, &["beside".to_string()][..])
+    );
+    holds_no_address(&r);
+
+    let r = parsed(&[("poetry.lock", &lock)]);
+    let p = &r.projects[0];
+    assert!(p.covers_others && p.unread == ["."] && p.direct() == 0);
+    let note =
+        "poetry.lock: what the project asks for itself, since no pyproject.toml beside it was read";
+    assert_eq!(left_out(&r), [note]);
+    assert!(!r.scopes_unknown && !r.module_owners_unknown);
+}
+
+/// Recorded from uv, which can write the standard's format too.
+#[test]
+fn a_pylock_file_package_by_package() {
+    let (lock, top) = (fixture("pylock.toml.txt"), fixture("pyproject.toml.txt"));
+    let files = [
+        ("pylock.toml", lock.as_str()),
+        ("pyproject.toml", &top),
+        ("packages/lib/pyproject.toml", PYPROJECT_LIB),
+    ];
+    let r = parsed(&files);
+    let p = &r.projects[0];
+    assert_eq!(
+        (p.manager, p.lock_text()),
+        (Manager::Python, "pylock.toml (format 1.0)".into())
+    );
+    let all = lines(p);
+    assert_eq!(all.len(), 13);
+    for line in [
+        "acme-secret 1.2.0 Registry .:normal:>=1",
+        "certifi 2026.1.4 Public",
+        "demo-lib - Path .:normal:*",
+        "gitdep 1.0.0 Git .:normal:*",
+        "numpy 2.0.2 Public .:normal:<2.1",
+        "numpy 2.3.5 Public .:normal:>=2.1",
+        "ruff 0.14.10 Public .:dev:==0.14.*",
+        "tarred 1.0.0 Url .:normal:*",
+        "typing-extensions 4.15.0 Public .:normal:*",
+    ] {
+        assert!(all.contains(&line.to_string()), "{line}: {all:?}");
+    }
+    assert!(!p.covers_others && p.unread.is_empty());
+    holds_no_address(&r);
+    // The member is a project of its own then, since this file does not say what it asks for.
+    assert_eq!(
+        lines(&r.projects[1]),
+        ["certifi - Unnamed packages/lib:normal:*"]
+    );
+
+    for (fields, origin) in [
+        ("index = \"https://pypi.org/simple/\"", Origin::Public),
+        (
+            "index = \"https://pypi.org/simple\"\nwheels = [{ path = \"x.whl\" }]",
+            Origin::Url,
+        ),
+        ("index = \"https://pypi.org/simple//\"", Origin::Registry),
+        (
+            "index = \"https://test.pypi.org/simple/\"",
+            Origin::Registry,
+        ),
+        (
+            "wheels = [{ url = \"https://files.pythonhosted.org/x.whl\" }]",
+            Origin::Unnamed,
+        ),
+        (
+            "index = \"https://pypi.org/simple\"\nvcs = { type = \"git\" }",
+            Origin::Git,
+        ),
+        (
+            "index = \"https://pypi.org/simple\"\ndirectory = { path = \"x\" }",
+            Origin::Path,
+        ),
+        (
+            "index = \"https://pypi.org/simple\"\narchive = { url = \"https://a.example/x\" }",
+            Origin::Url,
+        ),
+        (
+            "index = \"https://pypi.org/simple\"\narchive = { path = \"x.zip\" }",
+            Origin::Path,
+        ),
+    ] {
+        let lock = format!(
+            "lock-version = \"1.0\"\n[[packages]]\nname = \"x\"\nversion = \"1\"\n{fields}\n[[packages]]\nname = \"me\"\ndirectory = {{ path = \".\" }}\n"
+        );
+        let r = parsed(&[("pylock.toml", &lock), ("pyproject.toml", "")]);
+        let all: Vec<_> = r.projects[0]
+            .packages
+            .iter()
+            .map(|p| (p.name.as_str(), p.origin))
+            .collect();
+        assert_eq!(all, [("x", origin)], "{fields}");
+        let other = matches!(origin, Origin::Path);
+        let p = &r.projects[0];
+        assert_eq!(p.covers_others || !p.unread.is_empty(), other, "{fields}");
+    }
+}
+
+/// What a `pyproject.toml` declares, without a lock file and as it counts for one.
+#[test]
+fn what_a_python_project_declares() {
+    let top = r#"
+[project]
+dependencies = [
+    "a", "B_b.C >= 1.0 , < 2 ; python_version < '3.9'", "d[x,y]==1.*", "e (~=1.4)", "f @ git+https://hunter2@x/f",
+    "g @ file:///home/hunter2/g", "h @ https://hunter2@acme.example/h.whl ; sys_platform == 'win32'", "i>=1,<2,!=1.5",
+    "", "@x", "j>=1 'hunter2'", 7,
+]
+[project.optional-dependencies]
+z = ["k<3"]
+[dependency-groups]
+dev = ["l", { include-group = "z" }]
+[tool.uv]
+dev-dependencies = ["m===1.0"]
+[tool.poetry.dependencies]
+python = "^3.9"
+n = "^1.2 || ^2"
+o = { version = "~1", optional = true }
+p = { url = "https://hunter2@acme.example/p.whl" }
+q = {}
+[tool.poetry.dev-dependencies]
+r = "*"
+"#;
+    let r = parsed(&[("pyproject.toml", top)]);
+    let p = &r.projects[0];
+    assert_eq!((p.manager, p.lock.is_none()), (Manager::Python, true));
+    assert_eq!(
+        lines(p),
+        [
+            "a - Unnamed .:normal:*",
+            "b-b-c - Unnamed .:normal:>= 1.0 , < 2",
+            "d - Unnamed .:normal:==1.*",
+            "e - Unnamed .:normal:~=1.4",
+            "f - Git .:normal:-",
+            "g - Path .:normal:-",
+            "h - Url .:normal:-",
+            "i - Unnamed .:normal:>=1,<2,!=1.5",
+            // What is no requirement is not kept.
+            "j - Unnamed .:normal:-",
+            "k - Unnamed .:optional:<3",
+            "l - Unnamed .:dev:*",
+            "m - Unnamed .:dev:===1.0",
+            "n - Unnamed .:normal:^1.2 || ^2",
+            "o - Unnamed .:optional:~1",
+            "p - Url .:normal:-",
+            "q - Unnamed .:normal:*",
+            "r - Unnamed .:dev:*",
+        ]
+    );
+    assert!(!serde_json::to_string(&r).unwrap().contains("hunter2"));
+    assert!(
+        parsed(&[("pyproject.toml", "[tool.black]\n")])
+            .projects
+            .is_empty()
+    );
+}
+
+/// Three lock files in one folder are three projects, each with its own packages.
+#[test]
+fn the_lock_files_of_several_python_tools_are_not_mixed() {
+    let uv = "version = 1\n[[package]]\nname = \"a\"\nversion = \"1.1\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+    let poetry =
+        "[[package]]\nname = \"a\"\nversion = \"1.2\"\n[metadata]\nlock-version = \"1.1\"\n";
+    let pylock = "lock-version = \"1.0\"\n[[packages]]\nname = \"a\"\nversion = \"1.3\"\n";
+    let r = parsed(&[
+        ("uv.lock", uv),
+        ("poetry.lock", poetry),
+        ("pylock.toml", pylock),
+        ("pyproject.toml", "[project]\ndependencies = [\"a>=1\"]\n"),
+    ]);
+    let all: Vec<_> = r.projects.iter().map(|p| (p.manager, lines(p))).collect();
+    assert_eq!(
+        all,
+        [
+            (
+                Manager::Poetry,
+                vec!["a 1.2 Unnamed .:normal:>=1".to_string()]
+            ),
+            (
+                Manager::Python,
+                vec!["a 1.3 Unnamed .:normal:>=1".to_string()]
+            ),
+            // uv writes down what a project asks for itself, and here it is not in its file.
+            (Manager::Uv, vec!["a 1.1 Public".to_string()]),
+        ]
+    );
+}
+
 const YARN_TOP: &str = r#"{"name": "@acme/app", "private": true,
     "workspaces": {"packages": ["packages/web", "./packages/ol*/", "!packages/web"], "nohoist": ["**/x"]},
     "dependencies": {"lodash": "^4.17.0", "left-pad2": "npm:left-pad@1.1.0", "@acme/priv": "^1.0.0",
@@ -1293,6 +1677,41 @@ fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
             pnpm(&format!("a: {deep}")),
             "not valid YAML (line 2)",
         ),
+        (
+            "uv.lock",
+            "version = 2\n".into(),
+            "lock file version 2, which steward does not read (it reads 1)",
+        ),
+        (
+            "uv.lock",
+            "version = 1\npackage = \"hunter2\"\n".into(),
+            "package is not a list of tables",
+        ),
+        (
+            "uv.lock",
+            "version = 1\npackage = [\"hunter2\"]\n".into(),
+            "package is not a list of tables",
+        ),
+        (
+            "poetry.lock",
+            "[metadata]\nlock-version = \"3.0\"\n".into(),
+            "lock file version 3.0, which steward does not read (it reads 1 and 2)",
+        ),
+        (
+            "poetry.lock",
+            "[metadata]\nlock-version = \"hunter2\"\n".into(),
+            "a lock file without a version steward knows (it reads 1 and 2)",
+        ),
+        (
+            "pylock.toml",
+            "lock-version = \"2.0\"\n".into(),
+            "lock file version 2.0, which steward does not read (it reads 1)",
+        ),
+        (
+            "pyproject.toml",
+            "[project]\na = hunter2\n".into(),
+            "not valid TOML (line 2)",
+        ),
         ("go.mod", "go 1.26\n".into(), "no module is named"),
         (
             "go.mod",
@@ -1448,6 +1867,10 @@ fn damaged_files_never_panic() {
         ("package.json", "package-engines.json"),
         ("yarn.lock", "yarn-v1.lock.txt"),
         ("yarn.lock", "yarn-v8.yaml"),
+        ("uv.lock", "uv.lock.txt"),
+        ("poetry.lock", "poetry.lock.txt"),
+        ("pylock.toml", "pylock.toml.txt"),
+        ("pyproject.toml", "pyproject.toml.txt"),
         ("go.mod", "go.mod.txt"),
         ("go.work", "go.mod.txt"),
         (".nvmrc", "nvmrc-windows.txt"),
@@ -1598,6 +2021,30 @@ fn hostile_sizes_are_bounded() {
     assert_eq!(
         left_out(&r),
         ["package-lock.json: more than 100000 packages"]
+    );
+
+    // One package in many versions, asked for many times: each with every one of them.
+    let versions: String = (0..200)
+        .map(|i| format!("[[package]]\nname = \"a\"\nversion = \"1.{i}\"\n"))
+        .collect();
+    let lock = format!("{versions}[metadata]\nlock-version = \"2.1\"\n");
+    let top = format!(
+        "[project]\ndependencies = [{}]\n",
+        "\"a>=1\",".repeat(1_900)
+    );
+    let r = read(&[("poetry.lock", &lock), ("pyproject.toml", &top)]);
+    assert_eq!(
+        left_out(&r),
+        ["poetry.lock: more than 100000 dependencies declared in one repository"]
+    );
+    let top = format!(
+        "[project]\ndependencies = [{}]\n",
+        "\"a>=1\",".repeat(2_001)
+    );
+    let r = read(&[("pyproject.toml", &top)]);
+    assert_eq!(
+        left_out(&r),
+        ["pyproject.toml: more than 2000 dependencies declared"]
     );
 
     // One entry of Yarn's with a hundred thousand patterns, a workspace pattern that could go back and forth, and a
@@ -2187,6 +2634,10 @@ fn only_listed_names_at_plain_paths_are_selected() {
         ".yarnrc.yml",
         ".yarnrc",
         ".yarn/yarn.lock",
+        "uv.toml",
+        "requirements.txt",
+        "pylock.dev.toml",
+        "venv/Lib/site-packages/x/yarn.lock",
         ".nvmrc.bak",
         ".cache/.nvmrc",
         "node_modules/x/.tool-versions",
@@ -2211,6 +2662,10 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "a/package.json",
         "go.mod",
         "go.work",
+        "poetry.lock",
+        "pylock.toml",
+        "pyproject.toml",
+        "uv.lock",
         "w x/pnpm-lock.yaml",
         "x/.node-version",
         "x/.nvmrc",

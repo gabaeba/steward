@@ -538,7 +538,8 @@ A reading (`repos::scan`, `steward repo scan`):
    `<size>`, a NUL and the content. The answer is refused as a whole when its sizes do not add up.
 6. The parsers. `parse(files)` gives the projects and what was left out, from bytes alone.
    `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9 (its last YAML document), `yarn.lock` (`repo::yarn`: Yarn 1's own
-   format line by line, formats 4 to 10 of the later ones as YAML) and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
+   format line by line, formats 4 to 10 of the later ones as YAML), `uv.lock` 1, `poetry.lock` 1 and 2 and
+   `pylock.toml` 1 (`repo::python`), and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
    project without a lock file, and its packages have no version. The parsers run on a thread with a
    64 MiB stack: `toml` accepts about 6,600 levels from a few hundred bytes and reads and drops them
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
@@ -559,7 +560,7 @@ What may be sent (`steward_app::dependencies`):
    `Named` keeps the settings file, the entries and the options it was made from. `check::run` compares them with
    both files and with the options it is given before the first request (`Named::unchanged`).
 3. `sendable` goes through each package: origin, lock file, the confirmation where a manager's files cannot name the registry
-   (`confirmation`: pnpm, Yarn 2 and later, Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
+   (`confirmation`: pnpm, Yarn 2 and later, Poetry, Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
    repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
    reason it stays.
 4. The owners that are private in any allowed reading are private for all (`known_owners`), except those an entry's
@@ -572,11 +573,12 @@ there can be more npm scopes, because one of npm's, pnpm's or Yarn's files, a fo
 `Reading::module_owners_unknown`: the same for Go, from its own files, and when a `go.work` uses a folder whose `go.mod` was not read. `Reading::reader`: which reader made it; an older one can lack owners (`Reading::outdated`). `Project::covers_others`:
 for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
 the same name and version elsewhere); for npm, pnpm and Yarn a folder outside the repository, a package from a local
-folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
-Yarn 2 and later whose `package.json` was not read, and folders a `replace` names whose `go.mod` was not.
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Python a folder outside or a file as source, for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
+Yarn 2 and later whose `package.json` was not read, folders in Python's lock files whose `pyproject.toml` was not, and folders a `replace` names whose `go.mod` was not.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of
-crates.io's two sources, or an address on registry.npmjs.org, for Yarn 1 also on registry.yarnpkg.com, with this very name. Another registry,
+crates.io's two sources, or an address on registry.npmjs.org, for Yarn 1 also on registry.yarnpkg.com, with this very name, or PyPI's index with files on
+files.pythonhosted.org. Another registry,
 git, a download address, a local folder and "registry not known" are told apart, and no address, hash or path
 from a lock file is kept. Names must be ones the ecosystem accepts, versions of its scheme (`Manager::scheme`), requirements
 plain ranges.

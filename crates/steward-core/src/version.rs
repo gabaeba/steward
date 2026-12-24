@@ -231,11 +231,25 @@ fn parse_go(s: &str) -> Option<Semver<'_>> {
 
 /// An unbounded non-negative integer kept as digits without leading zeros.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Num(String);
+pub(crate) struct Num(String);
 
 impl Num {
-    fn new(digits: &str) -> Self {
+    pub(crate) fn new(digits: &str) -> Self {
         Self(digits.trim_start_matches('0').to_string())
+    }
+
+    pub(crate) fn is_zero(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The number after it. `None` for one no version has.
+    pub(crate) fn next(&self) -> Option<Self> {
+        let n: u64 = if self.is_zero() {
+            0
+        } else {
+            self.0.parse().ok()?
+        };
+        Some(Self(n.checked_add(1)?.to_string()))
     }
 }
 
@@ -252,8 +266,8 @@ impl PartialOrd for Num {
 }
 
 /// Variant order is the sort order (packaging's `_cmpkey`).
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Pre {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Pre {
     /// A dev release of a final version (`1.0.dev1`) sorts before its pre-releases.
     DevOfFinal,
     /// `a` = 0, `b` = 1, `rc` = 2.
@@ -261,28 +275,50 @@ enum Pre {
     Final,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Dev {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Dev {
     Number(Num),
     None,
 }
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum LocalPart {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LocalPart {
     Text(String),
     Number(Num),
 }
 
 /// Field order is the comparison order.
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Pep440 {
-    epoch: Num,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Pep440 {
+    pub epoch: Num,
     /// Trailing zeros removed, so `1.0` equals `1`.
-    release: Vec<Num>,
-    pre: Pre,
-    post: Option<Num>,
-    dev: Dev,
-    local: Option<Vec<LocalPart>>,
+    pub release: Vec<Num>,
+    pub pre: Pre,
+    pub post: Option<Num>,
+    pub dev: Dev,
+    pub local: Option<Vec<LocalPart>>,
+}
+
+impl Pep440 {
+    /// The final release with these numbers.
+    pub fn of(epoch: Num, release: &[Num]) -> Self {
+        let end = release.iter().rposition(|n| !n.is_zero());
+        Self {
+            epoch,
+            release: release[..end.map_or(0, |i| i + 1)].to_vec(),
+            pre: Pre::Final,
+            post: None,
+            dev: Dev::None,
+            local: None,
+        }
+    }
+
+    pub fn without_local(&self) -> Self {
+        Self {
+            local: None,
+            ..self.clone()
+        }
+    }
 }
 
 /// A byte cursor for the PEP 440 grammar (packaging's `VERSION_PATTERN`).
@@ -335,7 +371,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-fn parse_pep440(s: &str) -> Option<Pep440> {
+pub(crate) fn parse_pep440(s: &str) -> Option<Pep440> {
     let lower = s.trim().to_ascii_lowercase();
     let mut c = Cursor {
         s: lower.as_bytes(),

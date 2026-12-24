@@ -1173,6 +1173,7 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
             &["--professional", "--public-go-modules"],
             "only for a personal",
         ),
+        (&["--professional", "--public-pypi"], "only for a personal"),
     ] {
         let (ok, _, stderr) = steward(&db, &[&["repo", "add", mine_path], kinds].concat());
         assert!(!ok && stderr.contains(says), "{kinds:?}: {stderr}");
@@ -1186,6 +1187,7 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         "--personal",
         "--public-npm-registry",
         "--public-go-modules",
+        "--public-pypi",
         "--public-scope",
         "@me",
         "--public-scope",
@@ -1195,7 +1197,7 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
     assert!(
         ok && text.contains("run `steward repo scan mine`")
             && text.contains(
-                "personal, uses npm's public registry, uses public Go modules, public scopes @me \
+                "personal, uses npm's public registry, uses PyPI, uses public Go modules, public scopes @me \
                  github.com/me)"
             ),
         "{text}{stderr}"

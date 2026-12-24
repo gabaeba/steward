@@ -311,7 +311,7 @@ path` prints where it is.
 ## Registered repositories
 
 steward can list the packages your projects use, from the lock files and manifests of Cargo, npm, pnpm,
-Yarn and Go. It reads only the repositories you register, offline, and runs and writes nothing in them.
+Yarn, Go, uv and Poetry. It reads only the repositories you register, offline, and runs and writes nothing in them.
 `steward scan` leaves them out, and `steward check` too unless you [name one](#check-a-repository-online).
 
 ```bash
@@ -336,12 +336,13 @@ be in a lock file of the personal one, so steward then keeps only the packages t
 for themselves.
 
 In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `package.json`,
-`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod` and `go.work`, and those that name the versions of
-tools:
+`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`,
+`poetry.lock` and `pylock.toml`, and those that name the versions of tools:
 `rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
-hidden folders, `node_modules`, `target`, `vendor`, `dist`, folders of test data, links and other
+hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3,
-`pnpm-lock.yaml` version 9 and the `yarn.lock` of Yarn 1 to 4. It never opens `.yarnrc.yml`, which can hold a token. What it left out is listed with the reason. A project without a lock file
+`pnpm-lock.yaml` version 9 the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
+`requirements.txt`, are not read. It never opens `.yarnrc.yml`, which can hold a token. What it left out is listed with the reason. A project without a lock file
 shows what its manifest declares, without versions. For Go, `go.mod` is both: it names every module and its
 version. `go.sum` is not read, since it also lists versions that are not used.
 
@@ -354,7 +355,7 @@ repository could not be read, after reading the others. From Windows it reads a 
 distro only while the distro is running.
 
 A package's origin is shown when it is not the public registry: another registry, git, a download
-address, a local folder, or "registry not known", which is what most pnpm packages, the packages of Yarn 2 and later, every Go module and every
+address, a local folder, or "registry not known", which is what most pnpm packages, the packages of Yarn 2 and later and of Poetry, every Go module and every
 package of a project without a lock file get. A Go module that a `replace` line exchanges is shown as such, without a version.
 
 The registrations are in `repositories.json` beside the settings file, which you can also edit.
@@ -384,6 +385,7 @@ the `repo` commands, `--repo` and the export with an error that names the entry.
 | `kind` | `personal` or `professional` |
 | `read_offline` | `true` lets steward read a professional repository. Not allowed on a personal one |
 | `public_npm_registry` | `true` confirms that its projects with pnpm or with Yarn 2 or later use npm's public registry. Only on a personal one |
+| `public_pypi` | `true` confirms that its Poetry projects use PyPI. Only on a personal one |
 | `public_go_modules` | `true` confirms that the modules its Go projects require are public. Only on a personal one |
 | `public_scopes` | npm scopes and owners of Go modules whose packages are public, such as `["@me", "github.com/me"]` for its own. On a host that is not github.com, gitlab.com or bitbucket.org the owner is the host. Only on a personal one |
 
@@ -457,6 +459,8 @@ says why:
 - packages of a project without a lock file;
 - every package of a project with pnpm or with Yarn 2 or later, until you confirm with `steward repo add --public-npm-registry` or in the file
   that it uses npm's public registry, since their lock files do not say it;
+- every package of a Poetry project, until you confirm with `steward repo add --public-pypi` or in the file that it uses PyPI: `poetry.lock` names an index
+  only when it is another one. `uv.lock` and `pylock.toml` name it themselves, and there no confirmation makes up for it;
 - every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
   public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones
   (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules

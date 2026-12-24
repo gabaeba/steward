@@ -2389,7 +2389,7 @@ fn personal() -> Value {
 
 /// Six repositories. Everything called `marker` must stay here.
 fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
-    use Manager::{Cargo, Go, Npm, Pnpm, Yarn, YarnClassic};
+    use Manager::{Cargo, Go, Npm, Pnpm, Poetry, Python, Uv, Yarn, YarnClassic};
     use Origin::{Git, Path, Public, Registry, Replaced, Unnamed, Url};
     let mut r = Registered::new(dir);
     let mut declared = project(
@@ -2487,6 +2487,22 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
                 package("marker-yarn-address", "1.0.0", Public, "^1.0.0"),
             ],
         ),
+        project(
+            Uv,
+            "py",
+            vec![
+                package("requests", "2.31.0", Public, ">=2.31,<2.32"),
+                package("marker-index", "1.0.0", Registry, "*"),
+                package("marker-form", "1.0.0", Unnamed, "*"),
+                package("Marker_Name", "1.0.0", Public, "*"),
+                package("marker-scheme", "one", Public, "*"),
+            ],
+        ),
+        project(
+            Poetry,
+            "poetry",
+            vec![package("marker-poetry", "1.0.0", Unnamed, "^1.0")],
+        ),
         declared,
         beside,
         nested,
@@ -2497,6 +2513,7 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
         "kind": "personal",
         "public_npm_registry": true,
         "public_go_modules": true,
+        "public_pypi": true,
         "public_scopes": ["@me", "github.com/me"],
     });
     let site = vec![
@@ -2518,6 +2535,19 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             Npm,
             "old",
             vec![package("marker-bundled", "1.0.0", Unnamed, "^1.0.0")],
+        ),
+        project(
+            Poetry,
+            "sci",
+            vec![
+                package("requests", "2.31.0", Unnamed, "^2.31"),
+                package("marker-legacy", "1.0.0", Registry, "*"),
+            ],
+        ),
+        project(
+            Python,
+            "standard",
+            vec![package("marker-no-index", "1.0.0", Unnamed, "*")],
         ),
         project(
             YarnClassic,
@@ -3050,6 +3080,159 @@ fn a_package_of_yarn_4_is_sent_only_after_the_confirmation() {
     }
 }
 
+/// uv and `pylock.toml` name the index of a package, and only PyPI with files of PyPI is sent. Nothing makes up for
+/// another one (ADR-037).
+#[test]
+fn a_package_of_uv_is_sent_only_by_its_index() {
+    let entry = |name: &str, fields: &str| {
+        format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n{fields}\n")
+    };
+    let pypi = "source = { registry = \"https://pypi.org/simple\" }";
+    let lock = |extra: &str, wants: &str| {
+        format!(
+            "version = 1\n{}{}[[package]]\nname = \"app\"\nversion = \"1\"\nsource = {{ virtual = \".\" }}\n\
+             [package.metadata]\nrequires-dist = [{{ name = \"good\" }}{wants}]\n{extra}",
+            entry("good", pypi),
+            entry("deep", pypi)
+        )
+    };
+    let all = ["api.osv.dev deep", "api.osv.dev good", "pypi.org good"];
+    let confirmed = json!({ "public_pypi": true, "public_npm_registry": true });
+    let top = ("pyproject.toml", "");
+    for (fields, want) in [
+        (
+            "source = { registry = \"https://pypi.acme.example/simple\" }",
+            &all[..],
+        ),
+        ("source = { registry = \"../wheels\" }", &all),
+        ("source = { git = \"https://a.example/x#1\" }", &all),
+        ("source = { url = \"https://a.example/x.whl\" }", &all),
+        ("source = { new = \"form\" }", &all),
+        ("", &all),
+        (
+            "source = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://a.example/x.tar.gz\" }",
+            &all,
+        ),
+        // With one of these the others can be what it needs.
+        ("source = { path = \"x.whl\" }", &all[1..]),
+        ("source = { editable = \"../x\" }", &all[1..]),
+        ("source = { editable = \"x\" }", &all[1..]),
+        // The project itself.
+        ("source = { editable = \".\" }", &all),
+    ] {
+        let lock = lock(&entry("marker", fields), ", { name = \"marker\" }");
+        for more in [&json!({}), &confirmed] {
+            assert_eq!(
+                would_send(&[("uv.lock", &lock), top], more, &[]),
+                want,
+                "{fields}"
+            );
+        }
+    }
+    let plain = lock("", "");
+    let sent = |files: &[(&str, &str)]| would_send(files, &confirmed, &[]);
+    assert_eq!(sent(&[("uv.lock", &plain), top]), all);
+    // The project's own pyproject.toml was not read, or it puts another index in the place of PyPI.
+    assert_eq!(sent(&[("uv.lock", &plain)]), [""; 0]);
+    let proxy = "[[tool.uv.proxy-index]]\nurl = \"https://a.example\"\nproxy-for = \"https://pypi.org/simple\"\n";
+    assert_eq!(
+        sent(&[("uv.lock", &plain), ("pyproject.toml", proxy)]),
+        [""; 0]
+    );
+
+    let pylock = |fields: &str| {
+        format!(
+            "lock-version = \"1.0\"\n[[packages]]\nname = \"good\"\nversion = \"1.0.0\"\nindex = \"https://pypi.org/simple/\"\n\
+             [[packages]]\nname = \"marker\"\nversion = \"1.0.0\"\n{fields}\n"
+        )
+    };
+    let top = (
+        "pyproject.toml",
+        "[project]\ndependencies = [\"Good\", \"marker\"]\n",
+    );
+    for fields in [
+        "",
+        "wheels = [{ url = \"https://files.pythonhosted.org/x.whl\" }]",
+        "index = \"https://pypi.acme.example/simple\"",
+        "index = \"https://pypi.org/simple\"\nwheels = [{ url = \"https://a.example/x.whl\" }]",
+        "index = \"https://pypi.org/simple\"\nvcs = { type = \"git\", url = \"https://a.example/x\" }",
+        "index = \"https://pypi.org/simple\"\narchive = { url = \"https://a.example/x.zip\" }",
+        "index = \"https://pypi.org/simple\"\ndirectory = { path = \"../x\" }",
+    ] {
+        let lock = pylock(fields);
+        for more in [&json!({}), &confirmed] {
+            assert_eq!(
+                would_send(&[("pylock.toml", &lock), top], more, &[]),
+                all[1..],
+                "{fields}"
+            );
+        }
+    }
+    assert_eq!(
+        sent(&[("pylock.toml", &pylock(""))]),
+        [""; 0],
+        "without its pyproject.toml"
+    );
+}
+
+/// poetry.lock names an index only when it is not PyPI, so nothing is sent without the confirmation, and with it only
+/// what has no source.
+#[test]
+fn a_package_of_poetry_is_sent_only_after_the_confirmation() {
+    let lock = |source: &str| {
+        format!(
+            "[[package]]\nname = \"Good_One\"\nversion = \"1.0.0\"\n[[package]]\nname = \"deep\"\nversion = \"1.0.0\"\n\
+             [[package]]\nname = \"marker\"\nversion = \"1.0.0\"\n{source}\n[metadata]\nlock-version = \"2.1\"\n"
+        )
+    };
+    let top = (
+        "pyproject.toml",
+        "[tool.poetry.dependencies]\ngood-one = \"^1\"\nmarker = \"*\"\n",
+    );
+    let yes = json!({ "public_pypi": true });
+    let all = [
+        "api.osv.dev deep",
+        "api.osv.dev good-one",
+        "pypi.org good-one",
+    ];
+    let source =
+        |kind: &str, url: &str| format!("[package.source]\ntype = \"{kind}\"\nurl = \"{url}\"");
+    for (source, want) in [
+        (
+            source("legacy", "https://pypi.acme.example/simple"),
+            &all[..],
+        ),
+        // Named in this way it is an index somebody set up, whatever its address.
+        (source("legacy", "https://pypi.org/simple"), &all),
+        (source("git", "https://a.example/x.git"), &all),
+        (source("url", "https://a.example/x.whl"), &all),
+        (source("new", "x"), &all),
+        ("source = 1".into(), &all),
+        (source("directory", "../x"), &all[1..]),
+        (source("directory", "x"), &all[1..]),
+        (source("file", "x.whl"), &all[1..]),
+    ] {
+        let lock = lock(&source);
+        let files = [("poetry.lock", lock.as_str()), top];
+        assert_eq!(would_send(&files, &yes, &[]), want, "{source}");
+        for more in [
+            json!({}),
+            json!({ "public_npm_registry": true, "public_go_modules": true }),
+        ] {
+            assert_eq!(would_send(&files, &more, &[]), [""; 0], "{source}");
+        }
+    }
+    let plain = lock("");
+    let files = [("poetry.lock", plain.as_str()), top];
+    assert_eq!(would_send(&files, &json!({}), &[]), [""; 0]);
+    assert_eq!(would_send(&files, &yes, &[]).len(), all.len() + 2);
+    assert_eq!(
+        would_send(&files[..1], &yes, &[]),
+        [""; 0],
+        "without its pyproject.toml"
+    );
+}
+
 /// (package, version) of every question to OSV.dev.
 fn osv_versions(sent: &[Request]) -> Vec<(String, String)> {
     let bodies = sent.iter().filter_map(|r| r.body.as_deref());
@@ -3090,6 +3273,7 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
     };
     // Direct ones go to their registry, all of them to OSV.dev, and each is one question.
     assert_eq!(list("index.crates.io"), ["serde".into()].into());
+    assert_eq!(list("pypi.org"), ["requests".into()].into());
     assert_eq!(
         list("proxy.golang.org"),
         ["golang.org/x/tools/gopls".into()].into()
@@ -3113,6 +3297,7 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
             "lodash",
             "memchr",
             "ms",
+            "requests",
             "serde"
         ]
         .map(String::from)
@@ -3139,6 +3324,7 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
             named("golang.org/x/tools/gopls", "v0.25.0"),
             named("left-pad", "1.3.0"),
             named("lodash", "4.17.21"),
+            named("requests", "2.34.2"),
             named("serde", "1.0.230"),
         ]
     );
@@ -3207,6 +3393,11 @@ fn what_is_not_sent_is_listed_with_its_reason() {
             "lock file of Yarn 2 and later does not say it",
         ),
         ("marker-yarn-address", "\"public_npm_registry\": true"),
+        ("marker-poetry", "\"public_pypi\": true"),
+        ("marker-index", "from another registry"),
+        ("marker-form", "registry not known"),
+        ("Marker_Name", "not a name its registry could have"),
+        ("marker-scheme", "cannot be read"),
         ("@marker-own/ui", "own packages"),
         ("@marker-lib/secret", "own packages"),
         ("@marker-client/core", "own packages"),
@@ -3245,6 +3436,8 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("marker-bundled", "registry not known"),
         ("marker-mirrored", "registry not known"),
         ("marker-newer", "from another registry"),
+        ("marker-legacy", "from another registry"),
+        ("marker-no-index", "registry not known"),
         ("marker-other", "from another registry"),
         ("marker.example/folder", "from a local folder"),
         ("marker.example/forked", "from a module that replaces it"),
@@ -3278,7 +3471,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
     let now = text(&repos, 1_000);
     for says in [
         "from its reading of 1970-02-11T06:00:00Z (10 hours ago)",
-        "3 packages its projects ask for themselves, at their registry and OSV.dev; 3 others",
+        "4 packages its projects ask for themselves, at their registry and OSV.dev; 3 others",
         "Read the names below before they are sent.",
         "Not sent from app:\n",
         "\"public_npm_registry\": true",
@@ -3462,6 +3655,13 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
     let why =
         "a go.mod of the project can exclude some versions of it, and steward does not know which";
     assert_eq!(missing(pinned), [(Topic::Versions, why)]);
+    // Two requirements of Python's for one version.
+    let (old, any) = (
+        dependency(&r, "requests", "py"),
+        dependency(&r, "requests", "sci"),
+    );
+    assert_eq!(versions(old), (v("2.34.2"), v("2.31.0"), v("2.34.2")));
+    assert_eq!(versions(any), (v("2.34.2"), v("2.34.2"), v("2.34.2")));
     // npm does not have it: that is not "up to date".
     let gone = dependency(&r, "@me/public", ".");
     assert_eq!(
@@ -3497,11 +3697,13 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
             ("lodash", "web", Some(SecurityUpdateRecommended)),
             ("@openai/codex", "web", Some(WaitForFurtherValidation)),
             ("serde", "core", Some(SafeToUpdate)),
+            ("requests", "py", Some(SafeToUpdate)),
             ("serde", "beside", Some(SafeToUpdate)),
             ("lodash", "nested", Some(SecurityUpdateRecommended)),
             ("left-pad", ".", Some(SkipThisRelease)),
             ("lodash", ".", Some(SecurityUpdateRecommended)),
             ("@me/public", ".", Some(InsufficientInformation)),
+            ("requests", "sci", Some(SafeToUpdate)),
             ("left-pad", "older", Some(SkipThisRelease)),
             ("left-pad", "newer", Some(SkipThisRelease)),
             ("golang.org/x/tools/gopls", "tool", Some(UpdateWithCaution)),

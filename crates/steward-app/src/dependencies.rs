@@ -327,7 +327,9 @@ fn confirmation(
     manager: Manager,
 ) -> Option<std::result::Result<(), &'static str>> {
     let (confirmed, why) = match manager {
-        Manager::Cargo | Manager::Npm | Manager::YarnClassic => return None,
+        Manager::Cargo | Manager::Npm | Manager::YarnClassic | Manager::Uv | Manager::Python => {
+            return None;
+        }
         Manager::Pnpm => (
             entry.public_npm_registry,
             "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
@@ -338,6 +340,11 @@ fn confirmation(
             "registry not known: the lock file of Yarn 2 and later does not say it, and \
              \"public_npm_registry\": true in the repository's entry of repositories.json would confirm npm's \
              public one",
+        ),
+        Manager::Poetry => (
+            entry.public_pypi,
+            "index not known: poetry.lock names one only when it is not PyPI, or what stands in for it, and \
+             \"public_pypi\": true in the repository's entry of repositories.json would confirm PyPI",
         ),
         Manager::Go => (
             entry.public_go_modules,
@@ -393,6 +400,7 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
             (ecosystem::NPM, Source::Npm)
         }
         Manager::Go => (ecosystem::GO, Source::GoProxy),
+        Manager::Uv | Manager::Poetry | Manager::Python => (ecosystem::PYPI, Source::PyPi),
     }
 }
 
@@ -494,6 +502,7 @@ pub(crate) fn newest_allowed(
         Manager::Cargo => Range::cargo,
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
         Manager::Go => Range::go,
+        Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
     };
     let mut ranges = Vec::new();
     for u in used_by {
@@ -664,6 +673,21 @@ mod tests {
         let excluded = uses(&[">=v1.9.0, some excluded"]);
         let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.9.0", &excluded);
         assert_eq!(got.as_deref(), Ok("v1.9.0"), "nothing newer is offered");
+
+        // Python's versions and requirements are its own. uv and Poetry do not move to a yanked one.
+        let python = releases("2.4.0", &["2.4.0!", "2.3.post1", "2.3", "2.0", "1.9"]);
+        for (locked, requirement, want) in [
+            ("2.0", ">=2", "2.3.post1"),
+            ("2.0", "^2.0", "2.3.post1"),
+            ("2.0", "==2.*, !=2.3.post1", "2.3"),
+            ("1.9", "~=1.9", "1.9"),
+            ("1.9", "*", "2.3.post1"),
+        ] {
+            for manager in [Manager::Uv, Manager::Poetry, Manager::Python] {
+                let got = newest_allowed(&python, manager, locked, &uses(&[requirement]));
+                assert_eq!(got.as_deref(), Ok(want), "{locked} {requirement}");
+            }
+        }
 
         // With nothing else to install, one its source advises against.
         let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);

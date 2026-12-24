@@ -231,8 +231,9 @@ What is read:
   are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
   real path; a registered path that leads through a link is refused at every reading.
 - In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`,
-  `pnpm-lock.yaml`, `yarn.lock`, `go.mod` and `go.work` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
-  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`,
+  `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`, `poetry.lock` and
+  `pylock.toml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
+  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`, `site-packages`,
   `target`, `vendor`, `dist` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
   folder is left alone.
@@ -263,7 +264,7 @@ finding said: files of the repository, versions, and where a tool was found.
 An export leaves out a reading that `repositories.json` does not allow any more, with its marks, and stops when that file
 is invalid.
 
-A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm, Yarn 2 and later, Go),
+A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm, Yarn 2 and later, Poetry, Go),
 when the repository's entry confirms it. Whatever is unclear counts as private, and so does
 everything in a project without a usable lock file.
 
@@ -276,11 +277,13 @@ What is sent (ADR-032):
   inside a professional one. `repositories.json` decides at that moment: it is read when the list is made and
   again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
   the settings changed. The check itself compares them, whoever started it.
-- Names of direct packages to crates.io's index, the npm registry or the Go module proxy. Names and locked versions of the
+- Names of direct packages to crates.io's index, the npm registry, PyPI or the Go module proxy. Names and locked versions of the
   direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
   GitHub.
 - No name from a project with pnpm or with Yarn 2 or later without `"public_npm_registry": true` in the repository's entry, because their lock
   files do not say which registry was used. `.yarnrc.yml` would, and is never opened, since it can hold a token.
+- No name from a Poetry project without `"public_pypi": true` in the repository's entry, because poetry.lock names an index only when it is another one, and then none with
+  a source. From `uv.lock` and `pylock.toml` only packages whose index is `https://pypi.org/simple` and whose files are all on files.pythonhosted.org, and none when `pyproject.toml` sets a proxy index.
 - No Go module without `"public_go_modules": true` in the repository's entry, because no file of Go's says whether a module is public. With it
   still none that a `replace` line exchanges, for a folder or another module, and none in a repository with a `go.mod` or `go.work` that was not read, or whose
   `go.work` uses a folder that was not, unless `"public_scopes"` names the module's owner. What a `replace` line puts in the place of a module is not kept at all.
@@ -747,6 +750,8 @@ and cannot change a classification or start an action.
   reading, and `steward check --repo` lists and sends those that look public.
 - The other members of a personal repository can name a professional folder's package in their own
   manifests. That name stays, as a local folder's.
+- uv writes PyPI's addresses into `uv.lock` also when a proxy index answers in its place. steward sees one that `pyproject.toml` sets, and not one in `uv.toml`, which it does not open, or in the environment. A private
+  package only such a proxy has would look public. With `public_pypi` the same holds for whatever stands in for PyPI in a Poetry project.
 - With `public_npm_registry` a package of Yarn 2 or later is sent when it is asked of the registry that is set. When `.yarnrc.yml` sets another one for a
   scope and its addresses look like npm's, the lock file does not show it. Yarn 1's address can come from a registry that hands on npm's addresses, as with npm.
 - npm's documentation calls `registry.npmjs.org` in a lock file a stand-in for the registry that is

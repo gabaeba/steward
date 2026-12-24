@@ -1375,6 +1375,66 @@ mod tests {
         assert_eq!(of(&sys, "Asked for by"), "Only by other packages");
     }
 
+    /// Two Python tools in one folder, and what each says about where a package is from.
+    #[test]
+    fn python_packages_say_why_they_stay() {
+        let mut s = Setup::new();
+        let uv = "version = 1\n[[package]]\nname = \"requests\"\nversion = \"2.32.5\"\n\
+                  source = { registry = \"https://pypi.org/simple\" }\n[[package]]\nname = \"inner\"\n\
+                  version = \"1.0\"\nsource = { registry = \"https://pypi.acme.example/simple\" }\n";
+        let poetry = "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n\
+                      [metadata]\nlock-version = \"2.1\"\n";
+        let top = "[project]\ndependencies = [\"Requests>=2.31\"]\n";
+        let files = [
+            ("uv.lock", uv),
+            ("poetry.lock", poetry),
+            ("pyproject.toml", top),
+        ];
+        let files = files.map(|(f, t)| (f.to_string(), t.as_bytes().to_vec()));
+        s.add(
+            "sci",
+            "host",
+            personal(),
+            Some(steward_discovery::repo::parse(&files)),
+        );
+        let online = |s: &Setup, n: usize, name: &str| -> Option<String> {
+            let o = s.load(Some("sci")).opened.unwrap();
+            let project = &o.read.reading.projects[n];
+            let package = project.packages.iter().find(|p| p.name == name).unwrap();
+            let facts = package_facts(&o, project, package);
+            let found = facts
+                .into_iter()
+                .find(|(what, _, _)| *what == "Online check");
+            found.map(|(_, why, _)| why)
+        };
+        let about = |s: &Setup| -> Vec<String> {
+            let o = s.load(Some("sci")).opened.unwrap();
+            o.read.reading.projects.iter().map(project_about).collect()
+        };
+        assert_eq!(
+            about(&s),
+            [
+                "poetry · poetry.lock (format 2.1) · 1 package, 1 direct",
+                "uv · uv.lock (format 1) · 2 packages, 0 direct",
+            ]
+        );
+        assert!(
+            online(&s, 0, "requests")
+                .unwrap()
+                .contains("\"public_pypi\": true")
+        );
+        assert_eq!(online(&s, 1, "requests"), None);
+        assert!(
+            online(&s, 1, "inner")
+                .unwrap()
+                .ends_with("from another registry")
+        );
+        s.entries[0]["public_pypi"] = json!(true);
+        s.write();
+        assert_eq!(online(&s, 0, "requests"), None);
+        assert!(online(&s, 1, "inner").is_some());
+    }
+
     /// The list is the command's: one repository, no environment, the settings as their file has them.
     #[test]
     fn a_check_lists_one_personal_repository_and_nothing_else() {

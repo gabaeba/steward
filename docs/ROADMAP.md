@@ -396,7 +396,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | How a repository is registered | `steward repo add`, kept in its own strict file, `repositories.json` |
 | Personal or professional | Always said, no default |
 | A professional repository offline | Not read until `read_offline` allows it for that repository |
-| Names from projects whose files cannot name the registry: pnpm, Yarn 2 and later, Go | Sent only after confirming it per repository, for each ecosystem by itself (ADR-037) |
+| Names from projects whose files cannot name the registry: pnpm, Yarn 2 and later, Poetry, Go | Sent only after confirming it per repository, for each ecosystem by itself (ADR-037) |
 | What a check sends of a lock file | Direct public dependencies to their registry, all public ones to OSV.dev |
 | Files for configuration snapshots | Git, terminals and PowerShell, WSL, editors, shell startup files, macOS and Linux desktop, any other text file you register |
 | What a snapshot leaves out | In shell files every assigned value that is not known to be harmless, elsewhere what looks like a secret (ADR-035) |

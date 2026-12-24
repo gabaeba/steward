@@ -1546,7 +1546,7 @@ and says only what past scans already show.
 
 ## ADR-037: More ecosystems for registered repositories (Phase 4, milestone 6)
 
-Decided on 2026-12-24, before it was built. It completes ADR-031 and ADR-032 for Go and Yarn; GitHub Actions and Docker files are a milestone
+Decided on 2026-12-24, before it was built. It completes ADR-031 and ADR-032 for Go, Yarn and Python; GitHub Actions and Docker files are a milestone
 of their own, 6b, since they need rules of their own for what a version is. The rules of both records hold as they are: only registered folders and listed file names, nothing of a
 repository runs, no address and no token is stored, and only `dependencies::choose` decides what a check may send.
 
@@ -1578,4 +1578,13 @@ repository runs, no address and no token is stored, and only `dependencies::choo
 13. Yarn 1 does not write down which folders its lock file covers. steward takes them from `workspaces` in the `package.json` beside it, and follows what they and `resolutions` ask for through the lock file. When a line is not reached, somebody is missing:
     then the npm scopes are not all known, and what no member asks for stays (ADR-032 items 8 and 17).
     The scopes are not all known either when a lock file of Yarn names a folder whose package can have another name: a `link:` of Yarn 1, and any folder of Yarn 2 and later. Where a registry was asked and the address is not npm's, it is another registry and its scopes are private, whatever the address looks like.
-14. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.
+14. Of Python's files steward reads `uv.lock`, `poetry.lock` and `pylock.toml`, and `pyproject.toml` for what a project asks for itself, by the standard's tables, uv's and Poetry's. Not `Pipfile.lock`, `pdm.lock` and `requirements.txt`: the last one proves nothing, can hold
+    addresses with passwords, and includes other files. Only the exact name `pylock.toml` is read, not `pylock.<name>.toml`. Names are kept as PyPI compares them (`Typing_Extensions` is `typing-extensions`), in lock files and manifests alike, so that both mean the same package.
+15. `uv.lock` and `pylock.toml` are of the first kind. uv writes the index of every package, and only `https://pypi.org/simple` counts, together with files that are all on files.pythonhosted.org. `pylock.toml` may leave the index out, and then the package stays. This is strong evidence and no proof, as with npm (ADR-031 item 8):
+    uv writes PyPI's addresses also when a proxy index answers in its place. Where `pyproject.toml` sets one, nothing counts as public; in `uv.toml` or the environment it is not seen.
+16. `poetry.lock` is of the second kind. Poetry writes a source only for another index, so its silence means PyPI or what stands in for it. The confirmation is `"public_pypi": true`. With it a package without a source is sent, and one with any source stays, also when that source is PyPI's own address.
+17. Python has no scopes and no owners: nothing in a name says whose it is. A private package that was published nowhere has another index, a folder or an address in the lock file, and stays by that.
+18. Python's requirements are read by `core::specifiers`: PEP 440's specifiers and Poetry's `^`, `~`, `||` and a version alone, in about 200 lines instead of a crate. Neither kind is valid as the other. The specifiers were compared once with `packaging` 26.0, the reference: 896 requirements with 108 versions, no answer different. A pre-release counts only when the requirement names one. Where a lock file has a package in several versions for different
+    Pythons, each version gets the requirements that allow it.
+19. Folders named `site-packages` are skipped, as `node_modules` is: installed packages bring lock files of their own.
+20. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.

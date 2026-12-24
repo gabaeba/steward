@@ -2037,8 +2037,15 @@ pub fn update_control_name(j: &Judged) -> String {
             if d.project != "." {
                 place.push_str(&format!(", {}", d.project));
             }
-            // One folder can have the lock files of several managers of one registry.
-            if let Some(m @ (Manager::Pnpm | Manager::Yarn | Manager::YarnClassic)) = d.manager {
+            // One folder can have the lock files of several managers of one registry. The first is npm, or uv.
+            let named = [
+                Manager::Pnpm,
+                Manager::Yarn,
+                Manager::YarnClassic,
+                Manager::Poetry,
+                Manager::Python,
+            ];
+            if let Some(m) = d.manager.filter(|m| named.contains(m)) {
                 place.push_str(&format!(" ({})", m.as_str()));
             }
             place

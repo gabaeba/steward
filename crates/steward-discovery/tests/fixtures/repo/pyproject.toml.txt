@@ -1,0 +1,35 @@
+[project]
+name = "Demo_App"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+    "requests[socks]>=2.31,<3",
+    "Typing_Extensions",
+    "numpy<2.1; python_version < '3.10'",
+    "numpy>=2.1; python_version >= '3.10'",
+    "demo-lib",
+    "acme-secret>=1",
+    "gitdep",
+    "tarred",
+]
+
+[project.optional-dependencies]
+fast = ["orjson~=3.10"]
+
+[dependency-groups]
+dev = ["pytest!=8.1.0,>=8", { include-group = "lint" }]
+lint = ["ruff==0.14.*"]
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[[tool.uv.index]]
+name = "acme"
+url = "https://pypi.acme.example/simple"
+explicit = true
+
+[tool.uv.sources]
+demo-lib = { workspace = true }
+acme-secret = { index = "acme" }
+gitdep = { git = "https://git.acme.example/gitdep.git", tag = "v1" }
+tarred = { url = "https://acme.example/tarred-1.0.0.tar.gz" }

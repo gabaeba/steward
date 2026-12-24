@@ -1,7 +1,7 @@
-//! The version requirements of Cargo, npm and Go (ADR-032, ADR-037): only whether one allows a version. Which
-//! of two versions is newer stays [`crate::version::compare`]'s answer.
+//! The version requirements of Cargo, npm, Go and Python (ADR-032, ADR-037): only whether one allows a version.
+//! Which of two versions is newer stays [`crate::version::compare`]'s answer.
 //!
-//! Go's is a least version: a newer one of the same module path always fits. Cargo's are read by `semver`, the crate Cargo itself uses. npm's are translated into its
+//! Python's have a module of their own, [`crate::specifiers`]. //! Go's is a least version: a newer one of the same module path always fits. Cargo's are read by `semver`, the crate Cargo itself uses. npm's are translated into its
 //! comparators: the operators on a whole version mean the same, and so does the rule for pre-releases.
 //! A text that is no range (`latest`, an address) gives `None`: what it allows is not known.
 
@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 
 use semver::{Comparator, Op, Prerelease, Version, VersionReq};
 
+use crate::specifiers::Specifiers;
 use crate::version::{Scheme, compare};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,13 +17,21 @@ pub enum Range {
     /// Sets of comparators. A version is allowed when all of one set allow it.
     Semver(Vec<VersionReq>),
     /// This version of a Go module or a newer one. `gaps`: the project rules some of them out.
-    Go { least: String, gaps: bool },
+    Go {
+        least: String,
+        gaps: bool,
+    },
+    Python(Specifiers),
 }
 
 impl Range {
     /// <https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html>
     pub fn cargo(text: &str) -> Option<Self> {
         Some(Self::Semver(vec![VersionReq::parse(text).ok()?]))
+    }
+
+    pub fn python(text: &str) -> Option<Self> {
+        Specifiers::parse(text).map(Self::Python)
     }
 
     /// What a `require` line of `go.mod` means, as [`go_requirement`] writes it:
@@ -62,6 +71,7 @@ impl Range {
                 Ordering::Equal => Some(true),
                 Ordering::Greater => (!gaps).then_some(true),
             },
+            Self::Python(specifiers) => specifiers.allows(version),
         }
     }
 }

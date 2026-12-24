@@ -26,6 +26,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
   `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
   says they are public.
+- `steward repo` also reads Python projects: `uv.lock`, `poetry.lock`, `pylock.toml` and `pyproject.toml`. uv's file and the standard's say which index a package
+  is from. For Poetry `steward check --repo` needs a confirmation, `steward repo add --public-pypi`, since `poetry.lock` names an index only when it is not PyPI.
 - `steward repo` also reads the `yarn.lock` of Yarn 1 to 4. For Yarn 1 the addresses in it say what is public. For the later ones `steward check --repo` needs the
   same confirmation as for pnpm, `--public-npm-registry`: a repository that has it already is covered for Yarn too.
 - `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with

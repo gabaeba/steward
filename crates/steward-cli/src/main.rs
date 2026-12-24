@@ -261,7 +261,7 @@ enum Command {
     },
     /// Register repositories and show which packages they use.
     ///
-    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm, Yarn and Go in the folders you
+    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm, Yarn, Go and Python in the folders you
     /// register, and nothing else in them. It runs nothing from a repository, no package manager
     /// either, and writes nothing into it. `steward scan` leaves repositories out, and an online check
     /// asks about one only when `steward check --repo` names it. They are listed in
@@ -342,6 +342,10 @@ enum RepoCommand {
         /// online check sends no name from them, since their lock files do not say it. For a personal one.
         #[arg(long)]
         public_npm_registry: bool,
+        /// Confirm that its Poetry projects use PyPI. Without it an online check sends no name from them, since
+        /// poetry.lock names an index only when it is another one. For a personal one.
+        #[arg(long)]
+        public_pypi: bool,
         /// Confirm that the modules its Go projects require are public. Without it an online check sends no
         /// name of one, since no file of Go's says it. For a personal one.
         #[arg(long)]
@@ -1335,6 +1339,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             personal,
             read_offline,
             public_npm_registry,
+            public_pypi,
             public_go_modules,
             public_scopes,
             env,
@@ -1354,6 +1359,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
                 kind,
                 read_offline,
                 public_npm_registry,
+                public_pypi,
                 public_go_modules,
                 public_scopes,
             };

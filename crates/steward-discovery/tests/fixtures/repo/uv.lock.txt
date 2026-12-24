@@ -1,0 +1,186 @@
+version = 1
+revision = 5
+requires-python = ">=3.9"
+resolution-markers = [
+    "python_full_version >= '3.10'",
+    "python_full_version < '3.10'",
+]
+
+[manifest]
+members = [
+    "demo-app",
+    "demo-lib",
+]
+
+[[package]]
+name = "acme-secret"
+version = "1.2.0"
+source = { registry = "https://pypi.acme.example/simple" }
+sdist = { url = "https://pypi.acme.example/files/acme_secret-1.2.0.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000 }
+
+[[package]]
+name = "certifi"
+version = "2026.1.4"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/certifi-2026.1.4.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/certifi-2026.1.4-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "demo-app"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [
+    { name = "acme-secret" },
+    { name = "demo-lib" },
+    { name = "gitdep" },
+    { name = "numpy", version = "2.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.10'" },
+    { name = "numpy", version = "2.3.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.10'" },
+    { name = "requests", extra = ["socks"] },
+    { name = "tarred" },
+    { name = "typing-extensions" },
+]
+
+[package.optional-dependencies]
+fast = [
+    { name = "orjson" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+    { name = "ruff" },
+]
+lint = [
+    { name = "ruff" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "acme-secret", specifier = ">=1", index = "https://pypi.acme.example/simple" },
+    { name = "demo-lib", editable = "packages/lib" },
+    { name = "gitdep", git = "https://x:hunter2@git.acme.example/gitdep.git?tag=v1" },
+    { name = "numpy", marker = "python_full_version < '3.10'", specifier = "<2.1" },
+    { name = "numpy", marker = "python_full_version >= '3.10'", specifier = ">=2.1" },
+    { name = "orjson", marker = "extra == 'fast'", specifier = "~=3.10" },
+    { name = "requests", extras = ["socks"], specifier = ">=2.31,<3" },
+    { name = "tarred", url = "https://acme.example/tarred-1.0.0.tar.gz?token=hunter2" },
+    { name = "typing-extensions" },
+]
+provides-extras = ["fast"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "pytest", specifier = ">=8,!=8.1.0" },
+    { name = "ruff", specifier = "==0.14.*" },
+]
+lint = [{ name = "ruff", specifier = "==0.14.*" }]
+
+[[package]]
+name = "demo-lib"
+version = "0.2.0"
+source = { editable = "packages/lib" }
+dependencies = [
+    { name = "certifi" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "certifi" }]
+
+[[package]]
+name = "gitdep"
+version = "1.0.0"
+source = { git = "https://x:hunter2@git.acme.example/gitdep.git?tag=v1#5555555555555555555555555555555555555555" }
+
+[[package]]
+name = "numpy"
+version = "2.0.2"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version < '3.10'",
+]
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/numpy-2.0.2.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/numpy-2.0.2-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "numpy"
+version = "2.3.5"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version >= '3.10'",
+]
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/numpy-2.3.5.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/numpy-2.3.5-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "orjson"
+version = "3.11.5"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/orjson-3.11.5.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/orjson-3.11.5-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "pysocks"
+version = "1.7.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/pysocks-1.7.1.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/pysocks-1.7.1-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "pytest"
+version = "8.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/pytest-8.4.2.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/pytest-8.4.2-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "requests"
+version = "2.32.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/requests-2.32.5.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/requests-2.32.5-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[package.optional-dependencies]
+socks = [
+    { name = "pysocks" },
+]
+
+[[package]]
+name = "ruff"
+version = "0.14.10"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/ruff-0.14.10.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/ruff-0.14.10-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]
+
+[[package]]
+name = "tarred"
+version = "1.0.0"
+source = { url = "https://acme.example/tarred-1.0.0.tar.gz?token=hunter2" }
+sdist = { hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111" }
+
+[[package]]
+name = "typing-extensions"
+version = "4.15.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/11/22/333333333333333333333333333333333333333333333333333333333333/typing_extensions-4.15.0.tar.gz", hash = "sha256:1111111111111111111111111111111111111111111111111111111111111111", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/11/33/444444444444444444444444444444444444444444444444444444444444/typing_extensions-4.15.0-py3-none-any.whl", hash = "sha256:2222222222222222222222222222222222222222222222222222222222222222", size = 1000, upload-time = "2026-01-02T03:04:05.000Z" },
+]

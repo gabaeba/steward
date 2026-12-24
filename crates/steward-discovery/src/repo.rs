@@ -18,12 +18,13 @@ mod demands;
 mod go;
 mod npm;
 mod pnpm;
+mod python;
 mod yaml;
 mod yarn;
 
 /// The only files steward opens in a repository, with the most it reads of each. The scripts
 /// below name them too.
-const FILES: [(&str, u64); 13] = [
+const FILES: [(&str, u64); 17] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
@@ -32,6 +33,10 @@ const FILES: [(&str, u64); 13] = [
     ("yarn.lock", LOCK),
     ("go.mod", MANIFEST),
     ("go.work", MANIFEST),
+    ("pyproject.toml", MANIFEST),
+    ("uv.lock", LOCK),
+    ("poetry.lock", LOCK),
+    ("pylock.toml", LOCK),
     (demands::FILES[0], VERSION_FILE),
     (demands::FILES[1], VERSION_FILE),
     (demands::FILES[2], VERSION_FILE),
@@ -43,8 +48,9 @@ const MANIFEST: u64 = MIB;
 const LOCK: u64 = 8 * MIB;
 const VERSION_FILE: u64 = 64 * 1024;
 /// Folders that hold copies, build output and test data. Hidden folders are skipped too.
-const SKIPPED: [&str; 7] = [
+const SKIPPED: [&str; 8] = [
     "node_modules",
+    "site-packages",
     "target",
     "vendor",
     "dist",
@@ -796,10 +802,11 @@ pub const LIST_SCRIPT: &str = concat!(
 exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -iname .git -printf '%y %s %P\0' -prune \) -o \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
-     -o -iname fixtures -o -iname __fixtures__ -o -iname testdata \) -prune \) -o \
+     -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \) -prune \) -o \
   \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
      -o -name package-lock.json -o -name pnpm-lock.yaml -o -name yarn.lock \
-     -o -name go.mod -o -name go.work -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
+     -o -name go.mod -o -name go.work -o -name pyproject.toml -o -name uv.lock \
+     -o -name poetry.lock -o -name pylock.toml -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
      -o -name .tool-versions \) \
      -printf '%y %s %P\0' \)
 "#
@@ -1062,6 +1069,7 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
     yarn::locks(files, &by_folder, &mut covered, &mut out);
     npm::manifests(&manifests, &covered, &mut out);
     go::modules(files, &mut out);
+    python::projects(files, &mut out);
     out.demands.extend(demands::version_files(files));
     demands::settle(&mut out.demands);
     out.complete();
@@ -1271,6 +1279,7 @@ fn manifest(manager: Manager) -> &'static str {
         Manager::Cargo => "Cargo.toml",
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => "package.json",
         Manager::Go => "go.mod",
+        Manager::Uv | Manager::Poetry | Manager::Python => "pyproject.toml",
     }
 }
 
@@ -1286,6 +1295,8 @@ fn valid_name(manager: Manager, name: &str) -> bool {
     name.len() <= 214
         && match (manager, name.strip_prefix('@')) {
             (Manager::Cargo, _) => chars(name, "-_"),
+            // As the reader writes them (PEP 503).
+            (Manager::Uv | Manager::Poetry | Manager::Python, _) => chars(name, "-"),
             (Manager::Go, _) => name.split('/').all(|e| chars(e, "-_.~")),
             (_, Some(scoped)) => scoped
                 .split_once('/')
