@@ -8,71 +8,50 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
+steward now follows the repositories and configuration files you register, and shows how this
+computer's scans and disks changed over time.
+
 ### Added
 
-- `steward repo` registers repositories and lists the packages they use, from the lock files and
-  manifests of Cargo, npm and pnpm, with versions, requirements and where each package came from.
-  It is offline, runs nothing from a repository and writes nothing into it. You say for each one
-  whether it is personal or professional, and a professional one is not read unless you allow it.
-- `steward repo show` also lists the versions of tools a repository asks for: `rust-toolchain.toml`, `rust-version`,
-  `engines`, `packageManager`, `.nvmrc`, `.node-version` and `.tool-versions`. Read a repository again to see them.
-- `steward health --repo <name>` compares those versions with what the latest scan of the repository's own environment
-  found. A finding names the file, what it asks for and what is there, and can be marked as expected. Without a scan the
-  answer is "not known". It also says which other registered repositories pin other versions of a tool.
-- `steward repo show --duplicates` lists the packages a lock file has in several versions.
-- `steward data export` includes the last reading of each registered repository that may still be read.
-- `steward check --repo <name>` asks about the packages of a registered personal repository, after printing
-  every name it would send and what stays and why. Packages its projects ask for themselves go to their
-  registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
-  `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
-  says they are public.
-- `steward repo` also reads Python projects: `uv.lock`, `poetry.lock`, `pylock.toml` and `pyproject.toml`. uv's file names the index of a package and the standard's can. A package stays when it is missing, or when a `pyproject.toml` puts another index in the place of PyPI or was not read, or when there is a `uv.toml`, which steward does not open. For Poetry `steward check --repo` needs a confirmation, `steward repo add --public-pypi`, since `poetry.lock` names an index only when it is not PyPI.
-- `steward repo` also reads the `yarn.lock` of Yarn 1 to 4. For Yarn 1 the addresses in it say what is public. For the later ones `steward check --repo` needs the
-  same confirmation as for pnpm, `--public-npm-registry`: a repository that has it already is covered for Yarn too.
-- `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with
-  `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
-  `github.com/me`, stay unless `--public-scope` names it. Modules that a `replace` line of the same `go.mod` or its workspace names always stay.
-- `steward repo` also lists the actions and reusable workflows that a repository's GitHub Actions workflows, and its own actions, use: each with the tag, branch or commit
-  and the files that name it. Read a repository again to see them. `steward check --repo` asks about them after you confirm with `steward repo add --public-github-actions` or in the file that they are public.
-  Then `steward updates --repo` says which version a tag or a commit is, by GitHub's tags, which one is the newest, and which advisories cover it. `Library/PackageCache`, which Unity fills itself, is skipped.
-- `steward repo` also lists the container images that Dockerfiles, Compose files and GitHub Actions workflows use, with their tag or digest. No source is asked about them.
-- `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
-  of all, withdrawn locked versions (not for Go, whose proxy does not name them) and the advisories, also for packages only other packages need. They never
-  become updates steward runs.
-
-- A Repositories page in the window. It lists the registered repositories with what needs attention, and opens each with
-  its findings, the updates of its packages with reasons and sources, the packages no source is asked about and why, and a
-  list of all packages you can search. You can read a repository again, mark a finding as expected with Undo, and check
-  one personal repository online after seeing everything that would be sent. The Overview shows a row when a repository
-  has a finding. Adding and removing repositories stays in `steward repo`.
-- `steward file` keeps snapshots of configuration files you register one by one, for Git, terminals, shells, WSL, editors, the
-  desktop or any other text file, and shows what changed: against the file as it is now, or between two snapshots. It reads a
-  file only when you ask, never writes to one and never sends anything about one. What looks like a secret is left out before
-  anything is stored, and files that usually hold secrets are refused. `docs/SECURITY.md` says what the filter cannot recognize.
-- A Config files page in the window. It lists the registered files, compares them with their newest snapshots when you ask, takes new
-  snapshots, and shows what changed between two of them or since the last one, and the text of each. Adding and removing files stays in
-  `steward file`.
-- `steward performance` shows how scan times, free disk space, the size of WSL disk files and installed counts changed over time, from
-  the scans you make anyway. Each day counts once. With at least five days on each side it says when scans likely got slower or faster, also since a new
-  system version, and when a disk fills up at its pace. It says how many values it compared and why it left others out, and names no cause.
-  The values stay for up to 1,825 days with a scan, longer than the scans, and are part of `steward data export`.
-- A Performance page in the window. It shows what `steward performance` says for each environment, draws the days of a value as bars and lists every one of them.
-  The Overview names a likely regression and a disk that fills up, and answers "Has performance regressed?" again.
-- `history.snapshots_per_file` sets how many snapshots of a file are kept, 50 by default. `steward data export` includes the
-  snapshots of the files that are registered.
+- `steward repo` registers repositories and lists the packages they use, from the files of Cargo,
+  npm, pnpm, Yarn, Go and Python (uv, Poetry and `pylock.toml`). It works offline, runs nothing
+  from a repository and writes nothing into it, and reads a professional one only if you allow it.
+- It also lists the GitHub Actions, container images and tool versions a repository asks for, and
+  the packages locked in several versions.
+- `steward health --repo <name>` compares the tool versions a repository asks for with the latest
+  scan of its environment.
+- `steward check --repo <name>` asks online about the packages and actions of a personal
+  repository, after showing every name it would send. Names its files do not show to be public
+  are sent only after you confirm them, and nothing about a professional repository ever is.
+- `steward updates --repo` and `steward explain --repo` show the newest version a requirement
+  allows, the newest of all, withdrawn versions and advisories. steward never runs these updates.
+- `steward file` keeps snapshots of configuration files you register one by one and shows what
+  changed. It never writes to a file or sends anything about one, and leaves out what looks like
+  a secret.
+- `steward performance` shows how scan times, free disk space, the size of WSL disk files and
+  installed counts changed over the days, and says when scans likely got slower or a disk fills up.
+- The window has pages for repositories, configuration files and performance. The Overview names
+  repositories with a finding, likely slower scans and disks that fill up.
+- `steward data export` includes the readings of registered repositories, the snapshots of
+  registered files and the performance history.
+- The setting `history.snapshots_per_file` says how many snapshots of a file are kept, 50 by default.
 
 ### Changed
 
-- The database moves to schema 15; an older steward refuses the upgraded file. It keeps a few numbers of each scan, first of those that are stored already. It overwrites what is deleted from it instead
-  of only marking the space as free. The stored answers of the package
-  registries are deleted, so the next check asks them again.
-- Two Windows drives with the same size and the same free space both count for the warning about low free space, not only the first.
-- A scan of Linux, macOS or a WSL distro says in `steward capabilities` when the kernel version could not be read.
-- A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
-- `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
-- Repositories that were read by an earlier steward have to be read once more (`steward repo scan`). Until then no scoped npm package and no Go module is part of an online check of a repository, unless `public_scopes` names its owner.
-- `steward data delete` keeps `repositories.json` and `files.json` and says so.
-- On Windows `steward-gui` is a window program and no longer a console program, so Windows opens no terminal beside it.
+- The database moves to schema 16; an older steward refuses the upgraded file. The next online
+  check asks the package registries again.
+- What is deleted from the database is overwritten instead of only marked as free space.
+- On Windows the window no longer opens a terminal beside it.
+- Two Windows drives with the same size and free space both count for the warning about low free
+  space.
+- `steward health` no longer says "not on PATH" for a tool in a PATH folder written with a slash at
+  its end.
+- `steward capabilities` says when the kernel version of Linux, macOS or a WSL distro could not be
+  read.
+- A scan records which tools are on PATH and which did not answer, and the export includes it.
+- Deleting steward's data keeps the lists of registered repositories and files, and says so.
 
 ## [0.2.0] - 2026-12-22
 

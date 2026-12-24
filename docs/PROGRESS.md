@@ -1835,6 +1835,24 @@ connection. 35 of its checks failed, all of them about what the environment sele
 
 Not done: no real repository with `actions.lock` was read, and none on the distro's own disk. The budgets were not measured again.
 
+## Release 0.3.0 (2026-12-24)
+
+Prepared on 2026-12-24 with milestones 1 to 6b of Phase 4: the version was bumped with `xtask version` and its notes
+shortened. The database moves from schema 9 to 16.
+
+| Gate (on the 0.3.0 tree) | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 640 passed, 4 ignored | pass: 640 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
+No dependency update was taken. `inventory` 0.3.29 and the `wasm-bindgen` family were published the same day, and uuid 1.30,
+zbus 6.8 and skrifa 0.50 with read-fonts 0.47 stay back as before. No advisory applies to the versions in use.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

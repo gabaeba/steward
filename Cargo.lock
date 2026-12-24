@@ -4979,7 +4979,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "steward-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "directories",
@@ -5001,7 +5001,7 @@ dependencies = [
 
 [[package]]
 name = "steward-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5019,7 +5019,7 @@ dependencies = [
 
 [[package]]
 name = "steward-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "semver",
  "serde",
@@ -5028,7 +5028,7 @@ dependencies = [
 
 [[package]]
 name = "steward-discovery"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "futures-util",
  "plist",
@@ -5047,7 +5047,7 @@ dependencies = [
 
 [[package]]
 name = "steward-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -5066,7 +5066,7 @@ dependencies = [
 
 [[package]]
 name = "steward-online"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "quick-xml 0.42.0",
  "rustls",
@@ -5081,7 +5081,7 @@ dependencies = [
 
 [[package]]
 name = "steward-store"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -6823,7 +6823,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "steward-app",
  "steward-core",
