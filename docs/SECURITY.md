@@ -293,7 +293,7 @@ What is sent (ADR-032):
   scope, names it. The scope of a package from a local folder or another registry counts as own, also the one only a lock file of Yarn names, except where that
   registry stands in for npm's own by serving packages without a scope too.
 - No npm package in any scope when steward found a file that could name an own one and did not read it, unless
-  `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a folder that pnpm's lock file lists and steward did not read, a line in Yarn 1's lock file that nobody steward read asks for, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For
+  `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a folder that pnpm's lock file lists and steward did not read, a line in Yarn 1's lock file that nobody steward read asks for, a folder in Yarn's lock file whose package can have another name, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For
   the other registered repositories the list only names those whose scopes are not, or not all, known.
 - No package that only other packages need when the lock file also covers another folder or one that was not read: a
   path dependency on a folder beside it, another repository inside it, a local tarball. Such a folder can be a

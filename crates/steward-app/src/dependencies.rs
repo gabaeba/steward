@@ -271,8 +271,9 @@ fn sendable(
             _ => (
                 "in the npm scope of a registered repository's own packages, which counts as private \
                  unless \"public_scopes\" in this repository's entry names it",
-                "in an npm scope that can be the repository's own: not every file that names one was read, \
-                 or a registry stands in for npm's; \"public_scopes\" in this repository's entry can name it",
+                "in an npm scope that can be the repository's own: not every file that names one was read, a \
+                 lock file names a folder whose package can have another name, or a registry stands in for \
+                 npm's; \"public_scopes\" in this repository's entry can name it",
             ),
         };
         if owners.private.contains(&owner.to_lowercase()) {

@@ -848,6 +848,21 @@ fn scopes_only_a_lock_file_of_yarn_1_knows() {
     let entry = |name: &str, address: &str| {
         format!("\"{name}@^1\":\n  version \"1.0.0\"\n  resolved \"{address}\"\n\n")
     };
+    // `name` can be the alias of two names. The address and the pattern say what it is.
+    let alias = "\"ui@npm:@corp/ui@^1\", \"@corp/ui@^1\":\n  name ui\n  version \"1.0.0\"\n  \
+                 resolved \"https://npm.acme.example/@corp/ui/-/ui-1.0.0.tgz\"\n";
+    let r = read(alias, r#""ui": "npm:@corp/ui@^1", "@corp/ui": "^1""#);
+    assert_eq!(r.own_scopes, ["@corp"]);
+    let alias = "\"width-cjs@npm:width@^4.2.0\", width@^4.1.0:\n  name width-cjs\n  version \"4.2.3\"\n  \
+                 resolved \"https://registry.yarnpkg.com/width/-/width-4.2.3.tgz\"\n";
+    let r = read(
+        alias,
+        r#""width": "^4.1.0", "width-cjs": "npm:width@^4.2.0""#,
+    );
+    assert_eq!(
+        lines(&r.projects[0]),
+        ["width 4.2.3 Public .:normal:- .:normal:^4.1.0"]
+    );
     let odd = entry(
         "@corp/ui",
         "https://files.acme.example/ui.tgz?token=hunter2",
@@ -910,6 +925,26 @@ fn a_direct_package_of_yarn_4_is_found_under_a_changed_key() {
     ] {
         assert_eq!(direct(needs, &[(key, resolution)]).len(), 1, "{needs}");
     }
+    // The patched one and the one it patches are one package.
+    let patched = [
+        ("got@npm:11.8.2", "got@npm:11.8.2"),
+        (
+            "got@patch:got@npm%3A11.8.2#~/a.patch",
+            "got@patch:got@npm%3A11.8.2#~/a.patch::version=11.8.2&hash=1",
+        ),
+    ];
+    assert_eq!(direct("got: \"npm:^11\"", &patched), ["got 11.8.2"]);
+    // A workspace, or an entry steward cannot use, can be the one that is meant.
+    for other in ["got@workspace:packages/got", "got@npm:?"] {
+        let two = [("got@npm:2.0.0", "got@npm:2.0.0"), (other, other)];
+        assert_eq!(direct("got: \"npm:^1\"", &two), [""; 0], "{other}");
+    }
+    // The form of keys up to format 6, with two of the name.
+    let old = [
+        ("got@npm:^11.0.0", "got@npm:11.8.0"),
+        ("got@npm:^10.0.0", "got@npm:10.0.0"),
+    ];
+    assert_eq!(direct("got: ^10.0.0", &old), ["got 10.0.0"]);
     // With two of the name nobody can say which.
     let two = [
         ("got@npm:11.8.0", "got@npm:11.8.0"),
@@ -1594,7 +1629,19 @@ fn hostile_sizes_are_bounded() {
     ]);
     assert!(!r.projects[0].covers_others, "each asks for the next");
     assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
-    let top = format!(r#"{{"workspaces": [{}"a"]}}"#, "\"a\",".repeat(2_000));
+    // One pattern no folder can have, and many folders named one by one.
+    let one = format!(r#"{{"workspaces": ["{}a"]}}"#, "**/".repeat(300_000));
+    let named: Vec<String> = (0..500).map(|i| format!("\"w{i}\"")).collect();
+    let named = format!(r#"{{"workspaces": [{}]}}"#, named.join(","));
+    let paths: Vec<String> = (0..500).map(|i| format!("w{i}/package.json")).collect();
+    for (top, members) in [(&one, 1), (&named, 501)] {
+        let mut files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "{}")).collect();
+        files.extend([("yarn.lock", "# yarn lockfile v1\n"), ("package.json", top)]);
+        let started = std::time::Instant::now();
+        assert_eq!(read(&files).projects[0].members.len(), members);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
+    let top = format!(r#"{{"workspaces": [{}"a"]}}"#, "\"a*\",".repeat(2_000));
     let paths: Vec<String> = (0..60).map(|i| format!("w{i}/package.json")).collect();
     let mut files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "{}")).collect();
     files.extend([
@@ -2574,7 +2621,7 @@ async fn a_folder_that_may_not_be_read_is_not_entered_nor_trusted_to_be_left_out
         ]
     );
     // The folder can have any scope, and the others can use its packages.
-    assert!(r.scopes_unknown);
+    assert!(r.scopes_unknown && r.module_owners_unknown && !r.outdated());
 
     // Cargo's lists the folder's own package too, and nothing in it says whose the others are.
     let t = Temp::new();

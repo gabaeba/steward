@@ -11,8 +11,8 @@ use steward_core::version::{Scheme, compare};
 
 use super::npm::{self, Manifests};
 use super::{
-    Found, Parsed, Uses, dir_of, each, join, relative, requirement, too_many_packages,
-    unknown_version, yaml,
+    Found, MAX_PARTS, MAX_PATH, Parsed, Uses, dir_of, each, join, relative, requirement,
+    too_many_packages, unknown_version, yaml,
 };
 
 const READS: &str = "1 and 4 to 10, which Yarn 1 to 4 write";
@@ -31,7 +31,7 @@ enum LockFile<'a> {
 struct Entry<'a> {
     /// What it was asked for as, `name@range`.
     patterns: Vec<String>,
-    /// Its real name, where the pattern has another one: a local folder's, for example.
+    /// Its real name, or an alias. Yarn 1 writes one of an entry's names when they differ.
     name: Option<String>,
     version: Option<String>,
     resolved: Option<String>,
@@ -174,7 +174,9 @@ fn classic_origin(entry: &Entry) -> Option<(String, Origin)> {
             origin = from;
         }
     }
-    let name = entry.name.as_deref().unwrap_or(name);
+    // Of a registry's package the pattern has the real name, and this one can be an alias.
+    let own = entry.name.as_deref().filter(|_| origin != Origin::Unnamed);
+    let name = own.unwrap_or(name);
     // Only where the project asks a registry does the address say which one it was. An offline mirror
     // writes the name of a file.
     if origin == Origin::Unnamed
@@ -219,12 +221,13 @@ fn classic_members(
     let workspaces = top.get("workspaces");
     let globs = workspaces.and_then(|w| w.get("packages")).or(workspaces);
     let globs = globs.and_then(Value::as_array).into_iter().flatten();
-    // Each is a pattern of its own: Yarn 1 has none that leaves out.
-    let globs = globs.filter_map(Value::as_str).map(|glob| {
-        let glob = glob.trim_start_matches("./").trim_end_matches('/');
-        glob.split('/').collect::<Vec<_>>()
-    });
-    let globs: Vec<Vec<&str>> = globs.collect();
+    let globs = globs.filter_map(Value::as_str);
+    let globs = globs.map(|g| g.trim_start_matches("./").trim_end_matches('/'));
+    // Each is a pattern of its own: Yarn 1 has none that leaves out. One no folder can have is not looked at.
+    let short = |g: &&str| g.len() <= MAX_PATH && g.split('/').count() <= MAX_PARTS;
+    let (globs, exact): (Vec<&str>, Vec<&str>) = globs.filter(short).partition(|g| g.contains('*'));
+    let globs: Vec<Vec<&str>> = globs.iter().map(|g| g.split('/').collect()).collect();
+    let exact: HashSet<&str> = exact.into_iter().collect();
     let below: Vec<(&str, &str)> = manifests
         .keys()
         .filter_map(|d| match dir {
@@ -235,7 +238,7 @@ fn classic_members(
     uses.count(globs.len().saturating_mul(below.len()))?;
     let own = below
         .into_iter()
-        .filter(|(_, path)| globs.iter().any(|g| matches(g, path)));
+        .filter(|(_, path)| exact.contains(path) || globs.iter().any(|g| matches(g, path)));
     let mut out: Vec<String> = own.map(|(d, _)| d.to_string()).collect();
     out.push(dir.to_string());
     Ok(out)
@@ -473,38 +476,44 @@ fn later_project(
     let dir = dir_of(path);
     let (mut found, mut members, mut bad, mut outside) = (Vec::new(), Vec::new(), 0, false);
     let mut at: HashMap<&str, Target> = HashMap::new();
-    // By name alone. `None`: there are several.
+    // By name alone. `None`: there are several, or one that is no package.
     let mut only: HashMap<&str, Option<usize>> = HashMap::new();
     for (key, entry) in file.iter().filter(|(key, _)| *key != "__metadata") {
+        let descriptors = key.split(',').map(str::trim);
         let Some(what) = entry_resolution(entry) else {
             bad += 1;
+            only.extend(descriptors.map(|d| (split(d).0, None)));
             continue;
         };
-        let descriptors = key.split(',').map(str::trim);
         let origin = match what.from {
             From::Workspace(to) => {
                 match folder(dir, &to) {
                     Some(member) => members.push((member, entry)),
                     None => outside = true,
                 }
-                at.extend(descriptors.map(|d| (d, Target::Member)));
+                for d in descriptors {
+                    at.insert(d, Target::Member);
+                    only.insert(split(d).0, None);
+                }
                 continue;
             }
             From::Registry(_) => Origin::Registry,
             From::Package(origin) => origin,
         };
-        for d in descriptors {
-            at.insert(d, Target::Package(found.len()));
-            let one = only.entry(split(d).0).or_insert(Some(found.len()));
-            *one = one.filter(|i| *i == found.len());
-        }
         let own = entry.get("version").and_then(Value::as_str);
+        let this = found.len();
         found.push(Package {
             name: what.name,
             version: what.version.or(own.map(String::from)),
             origin,
             used_by: Vec::new(),
         });
+        for d in descriptors {
+            at.insert(d, Target::Package(this));
+            // A patched package has an entry for itself and one for the patch.
+            let one = only.entry(split(d).0).or_insert(Some(this));
+            *one = one.filter(|i| found[*i] == found[this]);
+        }
     }
     for (member, entry) in &members {
         let needs = entry.get("dependencies").and_then(Value::as_object);
@@ -585,13 +594,6 @@ pub fn locks(
                     Some((name, origin, registry))
                 });
                 keep_scopes(packages.collect(), out);
-                // What the project calls a local folder is a name of its own too.
-                for entry in entries.iter().filter(|e| e.name.is_some()) {
-                    let local = classic_origin(entry).is_some_and(|(_, o)| o == Origin::Path);
-                    let names = entry.patterns.iter().filter(|_| local);
-                    let scopes = names.filter_map(|p| scope(split(p).0));
-                    out.scopes.extend(scopes.map(str::to_lowercase));
-                }
                 // Yarn 1 does not look at what a link leads to, so its real name is not here.
                 let link = |p: &String| split(p).1.starts_with("link:");
                 out.scopes_unknown |= entries.iter().flat_map(|e| &e.patterns).any(link);
