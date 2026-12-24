@@ -841,6 +841,11 @@ fn scopes_only_a_lock_file_of_yarn_1_knows() {
     assert_eq!(r.own_scopes, ["@acme", "@app"]);
     assert_eq!(lines(&r.projects[0]), ["@acme/mine 0.0.0 Path .:normal:-"]);
     assert!(!r.scopes_unknown);
+    // Only `resolutions` puts the folder there, and no `package.json` names its scope.
+    let lock = format!("# yarn lockfile v1\n\n{mine}");
+    let top = r#"{"resolutions": {"@app/mine": "file:../mine"}}"#;
+    let r = parsed(&[("yarn.lock", &lock), ("package.json", top)]);
+    assert_eq!(r.own_scopes, ["@acme", "@app"]);
     // Yarn 1 does not look at what a link leads to.
     let link = "\"mine@link:../mine\":\n  version \"0.0.0\"\n  uid \"\"\n";
     assert!(read(link, r#""mine": "link:../mine""#).scopes_unknown);

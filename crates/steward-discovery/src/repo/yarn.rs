@@ -594,6 +594,14 @@ pub fn locks(
                     Some((name, origin, registry))
                 });
                 keep_scopes(packages.collect(), out);
+                // What the project calls a local folder is a name of its own too. Its `resolutions` can be the only
+                // place besides this one.
+                for entry in &entries {
+                    let local = classic_origin(entry).is_some_and(|(_, o)| o == Origin::Path);
+                    let names = entry.patterns.iter().filter(|_| local);
+                    let scopes = names.filter_map(|p| scope(split(p).0));
+                    out.scopes.extend(scopes.map(str::to_lowercase));
+                }
                 // Yarn 1 does not look at what a link leads to, so its real name is not here.
                 let link = |p: &String| split(p).1.starts_with("link:");
                 out.scopes_unknown |= entries.iter().flat_map(|e| &e.patterns).any(link);
