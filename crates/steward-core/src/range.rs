@@ -13,8 +13,8 @@ use crate::version::{Scheme, compare};
 pub enum Range {
     /// Sets of comparators. A version is allowed when all of one set allow it.
     Semver(Vec<VersionReq>),
-    /// This version of a Go module or a newer one.
-    Go(String),
+    /// This version of a Go module or a newer one, but none of the others.
+    Go(String, Vec<String>),
 }
 
 impl Range {
@@ -23,12 +23,14 @@ impl Range {
         Some(Self::Semver(vec![VersionReq::parse(text).ok()?]))
     }
 
-    /// `>=v1.2.3`, as steward writes what a `require` line of `go.mod` means:
+    /// `>=v1.2.3, !=v1.4.0`, as steward writes what the `require` and `exclude` lines of `go.mod` mean:
     /// <https://go.dev/ref/mod#minimal-version-selection>
     pub fn go(text: &str) -> Option<Self> {
-        let least = text.strip_prefix(">=")?;
-        compare(Scheme::Go, least, least)?;
-        Some(Self::Go(least.into()))
+        let known = |v: &str| compare(Scheme::Go, v, v).map(|_| v.to_string());
+        let mut parts = text.split(", ");
+        let least = known(parts.next()?.strip_prefix(">=")?)?;
+        let excluded = parts.map(|p| known(p.strip_prefix("!=")?));
+        Some(Self::Go(least, excluded.collect::<Option<_>>()?))
     }
 
     /// <https://github.com/npm/node-semver#ranges>
@@ -51,7 +53,10 @@ impl Range {
                 let version = Version::parse(version).ok()?;
                 Some(sets.iter().any(|set| set.matches(&version)))
             }
-            Self::Go(least) => Some(compare(Scheme::Go, version, least)?.is_ge()),
+            Self::Go(least, excluded) => {
+                let enough = compare(Scheme::Go, version, least)?.is_ge();
+                Some(enough && !excluded.iter().any(|e| e == version))
+            }
         }
     }
 }
@@ -342,9 +347,21 @@ mod tests {
                     &["v0.0.0-20250102030405-abcdefabcdef", "v0.1.0"],
                     &["v0.0.0-20230102030405-abcdefabcdef"],
                 ),
+                (
+                    ">=v1.2.0, !=v1.9.0, !=v1.9.1",
+                    &["v1.2.0", "v1.9.2"],
+                    &["v1.9.0", "v1.9.1", "v1.1.0"],
+                ),
             ],
         );
-        for text in ["v1.2.3", ">=1.2.3", ">=", "", ">=v1.2.3, <v2"] {
+        for text in [
+            "v1.2.3",
+            ">=1.2.3",
+            ">=",
+            "",
+            ">=v1.2.3, <v2",
+            ">=v1.2.3, !=1.3",
+        ] {
             assert_eq!(Range::go(text), None, "{text:?}");
         }
         let least = Range::go(">=v1.2.3").unwrap_or_else(|| panic!("a range"));

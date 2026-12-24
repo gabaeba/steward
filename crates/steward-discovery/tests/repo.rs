@@ -652,14 +652,14 @@ fn a_go_module_package_by_package() {
             "github.com/Azure/azure-sdk-for-go v68.0.0+incompatible Unnamed srv:normal:>=v68.0.0+incompatible",
             "github.com/beside/one - Path srv:normal:-",
             "github.com/demo/lib v1.4.0 Unnamed srv:normal:>=v1.4.0",
+            "github.com/early/one v1.0.0-rc.1 Unnamed srv:normal:>=v1.0.0-rc.1",
             // Another module is built in its place. That one's name is not kept.
             "github.com/forked/one - Replaced srv:normal:-",
             // Only another version of it is replaced.
             "github.com/forked/other v1.9.0 Unnamed srv:normal:>=v1.9.0",
             "github.com/inside/one - Path srv:normal:-",
             "github.com/quoted/one v1.2.3 Unnamed srv:normal:>=v1.2.3",
-            "github.com/raw/one v1.0.0-rc.1 Unnamed srv:normal:>=v1.0.0-rc.1",
-            "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0",
+            "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0, !=v0.55.0, !=v0.55.1",
             "golang.org/x/sys v0.40.0 Unnamed",
             "golang.org/x/text v0.33.0 Unnamed srv:normal:>=v0.33.0",
             "golang.org/x/tools v0.41.0 Unnamed srv:dev:>=v0.41.0",
@@ -675,7 +675,7 @@ fn a_go_module_package_by_package() {
         r.own_scopes,
         ["github.com/beside", "github.com/demo", "github.com/inside"]
     );
-    assert!(!r.scopes_unknown);
+    assert!(!r.module_owners_unknown && !r.scopes_unknown);
     assert_eq!(left_out(&r), [""; 0]);
     let json = serde_json::to_string(&r).unwrap();
     for bad in ["hunter2", "acme.example", "../"] {
@@ -706,7 +706,7 @@ fn an_older_go_mod_says_that_it_does_not_list_everything() {
         assert_eq!(r.projects[0].lock.as_ref().unwrap().version, version);
         let says: &[&str] = if complete { &[] } else { &[note] };
         assert_eq!(left_out(&r), says, "{go}");
-        assert!(!r.scopes_unknown, "the file itself was read");
+        assert!(!r.module_owners_unknown, "the file itself was read");
     }
 }
 
@@ -745,24 +745,28 @@ fn a_go_workspace_replaces_in_all_of_its_modules() {
         );
     }
     assert_eq!(origins(&r, "apart"), [Unnamed; 4]);
-    assert!(!r.scopes_unknown);
+    assert!(!r.module_owners_unknown);
     assert_eq!(r.own_scopes, ["b.example", "one.example", "two.example"]);
+    // Both can need what only the folder outside asks for.
+    let others =
+        |r: &Reading| -> Vec<bool> { r.projects.iter().map(|p| p.covers_others).collect() };
+    assert_eq!(others(&r), [false, true, true], "apart, one, two");
     let r = parsed(&files);
     assert_eq!(origins(&r, "one"), [Unnamed; 4]);
     assert_eq!(origins(&r, "two"), [Replaced, Unnamed, Unnamed, Unnamed]);
 
     // A folder that was not read can hold any of the required modules.
-    for folder in ["../out", "/abs", "C:\\x", "./gone", "./one/../../out"] {
+    for folder in ["../out", "/two", "C:\\x", "./gone", "./one/../../out"] {
         let work = format!(
             "go 1.26\nuse ./one\nuse \"{}\"\n",
             folder.replace('\\', "\\\\")
         );
         let r = parsed(&[&files[..], &[("go.work", &work)]].concat());
-        assert!(r.scopes_unknown, "{folder}");
+        assert!(r.module_owners_unknown && !r.scopes_unknown, "{folder}");
         assert!(!serde_json::to_string(&r).unwrap().contains("../"));
     }
     let r = parsed(&[&files[..], &[("go.work", "use ./one\nuse .\\two\n")]].concat());
-    assert!(!r.scopes_unknown, "Windows writes it so");
+    assert!(!r.module_owners_unknown, "Windows writes it so");
 }
 
 /// What names an owner and was not read, or names one steward cannot take.
@@ -776,12 +780,27 @@ fn an_owner_of_go_modules_that_is_not_known_is_said_to_be() {
         ("b/go.work", "use (\n"),
     ] {
         let r = parsed(&[("a/go.mod", ok), (file, text)]);
-        assert!(r.scopes_unknown, "{text}");
+        assert!(r.module_owners_unknown, "{text}");
         assert_eq!(r.own_scopes, ["github.com/me"], "{text}");
         assert!(!format!("{r:?}").contains("hunter2"));
     }
     let r = parsed(&[("a/go.mod", ok), ("b/go.mod", "module mytool\ngo 1.26\n")]);
-    assert!(!r.scopes_unknown, "it has no owner");
+    assert!(!r.module_owners_unknown, "it has no owner");
+}
+
+/// Lines Go takes, and what they mean.
+#[test]
+fn odd_lines_of_go_mod_are_read_as_go_does() {
+    let r = parsed(&[(
+        "go.mod",
+        "module m\ngo 1.26\nrequire ()\ntool ( )\nrequire a.example/x v1.0.0 //indirect\nrequire (\n\n// a\n\tb.example/y v1.0.0 //  indirect  \n) // end\n",
+    )]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let packages = lines(&r.projects[0]);
+    assert_eq!(
+        packages,
+        ["a.example/x v1.0.0 Unnamed", "b.example/y v1.0.0 Unnamed"]
+    );
 }
 
 /// Each names the file, the reason and at most a line, never what the file says there; the rest
@@ -892,12 +911,32 @@ fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
         ),
         (
             "go.mod",
+            "module x\ngo 1.26\nmodule hunter2\n".into(),
+            "not a file Go would read (line 3)",
+        ),
+        (
+            "go.mod",
+            "module x\n<<<<<<< hunter2\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\nrequire `hunter2` v1.0.0\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
             "module x\nrequire (\nhunter2 v1.0.0\n".into(),
             "not a file Go would read: a bracket stays open",
         ),
         (
             "go.work",
             "use a hunter2\n".into(),
+            "not a file Go would read (line 1)",
+        ),
+        (
+            "go.work",
+            "require hunter2 v1.0.0\n".into(),
             "not a file Go would read (line 1)",
         ),
     ] {
@@ -1103,10 +1142,15 @@ fn hostile_sizes_are_bounded() {
         ["package-lock.json: more than 100000 packages"]
     );
 
-    // A tool's path with a thousand folders, for each of many tools.
-    let tool = format!("tool x.example{}\n", "/a".repeat(1000)).repeat(400);
-    let r = read(&[("go.mod", &format!("module m\ngo 1.26\n{tool}"))]);
+    // A tool's path with half a million folders.
+    let tool = format!("tool x.example{}\n", "/a".repeat(500_000));
+    let started = std::time::Instant::now();
+    let r = read(&[(
+        "go.mod",
+        &format!("module m\ngo 1.26\nrequire a.example/x v1.0.0\n{tool}"),
+    )]);
     assert_eq!(left_out(&r), [""; 0]);
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     let lines = "require a.example/x v1.0.0\n".repeat(100_001);
     let r = read(&[("go.mod", &format!("module m\ngo 1.26\n{lines}"))]);
     assert_eq!(left_out(&r), ["go.mod: more than 100000 packages"]);
@@ -1692,16 +1736,16 @@ fn what_is_over_a_limit_is_left_out_and_named() {
             vec!["a/b/Cargo.lock: all files together are larger than 24 MiB".to_string()]
         )
     );
-    // 400 files; the lock file at the top is kept although it sorts last.
-    let mut many: Vec<Entry> = (0..400)
+    // 800 files; the lock file at the top is kept although it sorts last.
+    let mut many: Vec<Entry> = (0..800)
         .map(|i| entry(&format!("p/{i}/package.json"), Kind::File, 1))
         .collect();
     many.push(entry("pnpm-lock.yaml", Kind::File, 1));
     assert_eq!(
         why(&many),
         (
-            400,
-            vec![".: files over the limit of 400 in one repository: 1".to_string()]
+            800,
+            vec![".: files over the limit of 800 in one repository: 1".to_string()]
         )
     );
     assert!(selected(&many).contains(&"pnpm-lock.yaml".to_string()));

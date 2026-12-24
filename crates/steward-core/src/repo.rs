@@ -8,19 +8,58 @@ use serde::{Deserialize, Serialize};
 
 use crate::version::{Scheme, compare};
 
+/// Which reader makes a [`Reading`] today. Counts up when one learns to see owners the last one did not.
+pub const READER: u32 = 1;
+
 /// The last reading of one repository, stored as JSON.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
+    /// The [`READER`] that made it. 0: one from before there was a number. An older one can lack owners of the
+    /// repository's own packages without saying so.
+    #[serde(default)]
+    pub reader: u32,
     pub projects: Vec<Project>,
     pub left_out: Vec<LeftOut>,
     /// The owners ([`Manager::owner`]) of the repository's own packages, and of those from a local folder or
     /// another registry, in lower case: npm scopes, `@acme`, and owners of Go modules, `github.com/acme`. What
     /// they own can be private wherever it is used.
     pub own_scopes: Vec<String>,
-    /// Those may not be all: a file that could name one was not read.
+    /// The npm scopes among them may not be all: a file that could name one was not read.
     pub scopes_unknown: bool,
+    /// The same for the owners of Go modules.
+    #[serde(default)]
+    pub module_owners_unknown: bool,
     /// What its files ask for. `None`: read by a steward that did not look, so it is not known.
     pub demands: Option<Vec<Demand>>,
+}
+
+impl Default for Reading {
+    fn default() -> Self {
+        Self {
+            reader: READER,
+            projects: Vec::new(),
+            left_out: Vec::new(),
+            own_scopes: Vec::new(),
+            scopes_unknown: false,
+            module_owners_unknown: false,
+            demands: None,
+        }
+    }
+}
+
+impl Reading {
+    /// Whether there can be more owners of the kind this manager's packages have than it names.
+    pub fn owners_unknown(&self, manager: Manager) -> bool {
+        match manager {
+            Manager::Go => self.module_owners_unknown,
+            _ => self.scopes_unknown,
+        }
+    }
+
+    /// Whether a reader made it that did not look for every owner.
+    pub fn outdated(&self) -> bool {
+        self.reader < READER
+    }
 }
 
 /// The version of one tool that one file asks for.

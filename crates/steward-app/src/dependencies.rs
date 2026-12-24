@@ -123,7 +123,7 @@ pub fn choose(
     opts: &CheckOptions,
 ) -> Result<Named> {
     let repos = Repositories::load(&repos::path(config))?;
-    let (private, scopes_unknown) = private_scopes(&repos, store)?;
+    let owners = known_owners(&repos, store)?;
     let mut repositories: Vec<Chosen> = Vec::new();
     for name in names {
         let entry = repos.find(name)?;
@@ -146,7 +146,7 @@ pub fn choose(
                 )
             })?;
             chosen.read_at_ms = Some(stored.read_at_ms);
-            (chosen.packages, chosen.stays) = sorted_out(entry, &stored.reading, &private, opts);
+            (chosen.packages, chosen.stays) = sorted_out(entry, &stored.reading, &owners, opts);
         }
         repositories.push(chosen);
     }
@@ -185,7 +185,7 @@ pub fn choose(
             opts: opts.clone(),
         }),
         repositories,
-        scopes_unknown,
+        scopes_unknown: owners.not_all_known,
     })
 }
 
@@ -205,13 +205,14 @@ struct Stays {
 fn sorted_out(
     entry: &Repository,
     reading: &Reading,
-    private: &HashSet<String>,
+    owners: &Owners,
     opts: &CheckOptions,
 ) -> (Vec<Locked>, Vec<Stays>) {
     let (mut packages, mut stays) = (Vec::new(), Vec::new());
     for p in &reading.projects {
         for package in &p.packages {
-            match sendable(entry, p, package, private, reading.scopes_unknown, opts) {
+            let unknown = reading.owners_unknown(p.manager);
+            match sendable(entry, p, package, owners, unknown, opts) {
                 Ok(locked) => packages.push(locked),
                 Err(why) => stays.push(Stays {
                     why,
@@ -238,8 +239,8 @@ fn sendable(
     entry: &Repository,
     project: &Project,
     package: &Package,
-    private: &HashSet<String>,
-    scopes_unknown: bool,
+    owners: &Owners,
+    owners_unknown: bool,
     opts: &CheckOptions,
 ) -> Result<Locked, String> {
     let (_, source) = registry(project.manager);
@@ -274,11 +275,18 @@ fn sendable(
                  or a registry stands in for npm's; \"public_scopes\" in this repository's entry can name it",
             ),
         };
-        if private.contains(&owner.to_lowercase()) {
+        if owners.private.contains(&owner.to_lowercase()) {
             return Err(own.into());
         }
-        if scopes_unknown {
+        if owners_unknown {
             return Err(unknown.into());
+        }
+        if !owners.outdated.is_empty() {
+            return Err(format!(
+                "can be of a registered repository's own scope or owner: an earlier steward read {0}, which did \
+                 not look for all of them; `steward repo scan {0}` reads again",
+                owners.outdated.join(" ")
+            ));
         }
     }
     // Such a folder can be a professional project, and the lock file does not say whose the packages are
@@ -332,23 +340,41 @@ fn confirmation(
     Some(if confirmed { Ok(()) } else { Err(why) })
 }
 
-/// The npm scopes and owners of Go modules, in lower case, that are the own ones of some registered repository
-/// and that its entry does not call public. Every reading counts, named in the check or not and also of professional
-/// repositories that may be read: a private package stays private where another repository uses it. With
-/// them the names of the repositories that have no such reading or one that does not tell all scopes.
-fn private_scopes(repos: &Repositories, store: &Store) -> Result<(HashSet<String>, Vec<String>)> {
-    let (mut scopes, mut unknown) = (HashSet::new(), Vec::new());
+/// What the readings of all registered repositories say about whose packages are private.
+struct Owners {
+    /// The npm scopes and owners of Go modules, in lower case, that are the own ones of some registered repository
+    /// and that its entry does not call public.
+    private: HashSet<String>,
+    /// The repositories without a reading, or with one that does not tell all of them.
+    not_all_known: Vec<String>,
+    /// Those of them whose reading does not say so: an earlier steward made it.
+    outdated: Vec<String>,
+}
+
+/// Works out [`Owners`]. Every reading counts, named in the check or not and also of professional
+/// repositories that may be read: a private package stays private where another repository uses it.
+fn known_owners(repos: &Repositories, store: &Store) -> Result<Owners> {
+    let mut out = Owners {
+        private: HashSet::new(),
+        not_all_known: Vec::new(),
+        outdated: Vec::new(),
+    };
     for r in &repos.list {
         let Some(s) = repos.last(Some(store), r)? else {
-            unknown.push(r.name.clone());
+            out.not_all_known.push(r.name.clone());
             continue;
         };
-        if s.reading.scopes_unknown {
-            unknown.push(r.name.clone());
+        let reading = s.reading;
+        if reading.scopes_unknown || reading.module_owners_unknown || reading.outdated() {
+            out.not_all_known.push(r.name.clone());
         }
-        scopes.extend(s.reading.own_scopes.into_iter().filter(|s| !r.frees(s)));
+        if reading.outdated() {
+            out.outdated.push(r.name.clone());
+        }
+        let own = reading.own_scopes.into_iter();
+        out.private.extend(own.filter(|s| !r.frees(s)));
     }
-    Ok((scopes, unknown))
+    Ok(out)
 }
 
 /// The ecosystem of a manager's packages, and the registry that serves it.
@@ -488,6 +514,15 @@ pub(crate) fn newest_allowed(
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
+    if manager == Manager::Go
+        && let Some(latest) = releases.releases.iter().find(newer)
+        && !allowed(&latest)
+    {
+        return Err(format!(
+            "its go.mod excludes {}, and Go's proxy names only the latest version",
+            latest.version
+        ));
+    }
     let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
         Some(r) => Ok(r.version.clone()),
@@ -594,6 +629,9 @@ mod tests {
             );
             assert_eq!(got.as_deref(), Ok(want), "{locked}");
         }
+        let excluded = uses(&[">=v1.2.0, !=v1.9.0"]);
+        let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.2.0", &excluded);
+        assert!(got.is_err_and(|e| e.contains("excludes v1.9.0")));
 
         // With nothing else to install, one its source advises against.
         let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);

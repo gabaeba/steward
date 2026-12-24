@@ -283,9 +283,11 @@ What is sent (ADR-032):
   file does not say which registry it used.
 - No Go module without `"public_go_modules": true` in the repository's entry, because no file of Go's says whether a module is public. With it
   still none that a `replace` line exchanges, for a folder or another module, and none in a repository with a `go.mod` or `go.work` that was not read, or whose
-  `go.work` uses a folder that was not. What a `replace` line puts in the place of a module is not kept at all.
+  `go.work` uses a folder that was not, unless `"public_scopes"` names the module's owner. What a `replace` line puts in the place of a module is not kept at all.
 - No Go module of the owner of the repository's own modules, or of those of another registered repository, by the same rules as an npm scope. The owner is the first two
   parts of the path on github.com, gitlab.com and bitbucket.org, and the host everywhere else.
+- No Go module and no scoped npm package of any repository while an earlier steward made the reading of a registered one: it did not look for all
+  owners and does not say so. The list names the command that reads it again.
 - No npm package in a scope that is the repository's own, or the own one of another registered repository steward has
   read, unless `"public_scopes"` in the entry of the repository that is checked, or of the one that owns the
   scope, names it. The scope of a package from a local folder or another registry counts as own, except where that
@@ -758,7 +760,7 @@ and cannot change a classification or start an action.
   into the lock file and steward does not read that file. Read the list of `steward check --repo <name>
   --dry-run` first and add such names to `check.exclude`.
 - Go's files do not say which modules are private, and steward does not read `GOPRIVATE` for a repository. With `public_go_modules` a private module of another owner than your own is sent, to the
-  Go module proxy and to OSV.dev. The go command sends its path to the same proxy unless `GOPRIVATE` excludes it. Under a name of your own (`go.me.example/x`) steward does not see that
+  Go module proxy and to OSV.dev. The go command sends its path to the same proxy unless `GOPRIVATE` excludes it. Under a name of your own (`go.me.example/x`), or one without a host (`module myapp`), steward does not see that
   `github.com/me` is yours too. A `go.work` in a folder above the repository is not seen, nor what it replaces. Read the list first.
 - steward knows the npm scopes and the owners of Go modules of a registered repository only from its reading. Until a repository is read,
   always for a professional one without `read_offline`, and where a registry stands in for npm's own, its private

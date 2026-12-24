@@ -26,7 +26,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | Crate | Owns | Must not |
 |---|---|---|
 | `steward-core` | Domain types (`Machine`, `Environment`, `ScanReport`, `Component`, `Capability`, `Finding`), `diff`, `findings` (diagnostics), `evidence` (what online sources said), `text` (sanitizing, version extraction, timestamps), `version` (comparison per version scheme), `wslconf` (WSL configuration checks), `repo` (what reading a repository finds), `project` (what a repository asks for against a scan), `config` (what is kept of a registered configuration file, and what is left out as a secret), `linediff` (two texts compared), `history` (what is kept of each scan, and what the values say over time) | do IO or depend on an OS |
-| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and the Cargo, npm and pnpm parsers), `file` (reading one registered configuration file) | write files or settings, or start anything that keeps running |
+| `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and a parser for each kind of lock file), `file` (reading one registered configuration file) | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository, the snapshots of configuration files, the values of past scans | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
 | `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `files` (registered configuration files: the list, which may be read, snapshots, comparing them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
@@ -525,7 +525,7 @@ A reading (`repos::scan`, `steward repo scan`):
    before it does anything else with it (at most 512 bytes and 32 parts, relative, no empty, `.` or `..`
    part, no control character, backslash or colon), takes only the names in `FILES`, leaves out skipped and
    withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
-   8 folder levels, 400 files, 8 MiB per lock file, 1 MiB per
+   8 folder levels, 800 files, 8 MiB per lock file, 1 MiB per
    manifest, 24 MiB together. Files nearest the top are kept first. The five names that only give versions of
    tools have limits of their own (400 files, 64 KiB each, 1 MiB together), so they never take a manifest's
    place. What is wrong with one goes into its `Demand` and never into `left_out`, which is part of the printed
@@ -562,19 +562,19 @@ What may be sent (`steward_app::dependencies`):
    (`confirmation`: pnpm and Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
    repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
    reason it stays.
-4. The owners that are private in any allowed reading are private for all (`private_scopes`), except those an entry's
-   `public_scopes` frees. The repositories without such a reading, or with one that does not tell all scopes, are
+4. The owners that are private in any allowed reading are private for all (`known_owners`), except those an entry's
+   `public_scopes` frees. While one of these readings is outdated, everything with an owner stays. The repositories without such a reading, or with one that does not tell all owners, are
    named in the list (`Named::scopes_unknown`).
 
 The readers give the facts for it, completed when every file was parsed (`Parsed::complete`). `Reading::own_scopes`:
 the owners of every module in a `go.mod` and of those a local folder replaces, the scopes of every `package.json` and of the local folders it asks for, of the workspaces and links in npm's lock
 file, and of packages from a local folder or another registry (`npm::foreign_scopes`). `Reading::scopes_unknown`:
-there can be more, because one of npm's, pnpm's or Go's files, a folder in the cloud or something over a limit was
-left out (`hides_scopes`), npm's lock file has a folder steward does not accept, a pnpm member's `package.json` was
-not read or lies outside, a folder was withheld, packages come from a registry that stands in for npm's, or a `go.work` uses a folder whose `go.mod` was not read. `Project::covers_others`:
+there can be more npm scopes, because one of npm's or pnpm's files, a folder in the cloud or something over a limit was left out (`hides`), npm's lock file has a folder steward does not accept, a pnpm member's `package.json` was
+not read or lies outside, a folder was withheld, or packages come from a registry that stands in for npm's.
+`Reading::module_owners_unknown`: the same for Go, from its own files, and when a `go.work` uses a folder whose `go.mod` was not read. `Reading::reader`: which reader made it; an older one can lack owners (`Reading::outdated`). `Project::covers_others`:
 for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
 the same name and version elsewhere); for npm and pnpm a folder outside the repository, a package from a local
-folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Go a `replace` with a folder outside the repository. `Project::unread`: folders of the repository in npm's or pnpm's
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in npm's or pnpm's
 lock file whose `package.json` was not read, and folders a `replace` names whose `go.mod` was not.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of
@@ -1199,6 +1199,7 @@ is refused. WAL journal, foreign keys on, deleted content overwritten
 | 12 | `scans` gains `tool_search` (JSON, `ScanReport::tool_search`), NULL for older scans: which tools are on PATH and which did not answer. New table `expected_repository_findings (environment, path, finding_id, items, created_at)`, primary key `(environment, path, finding_id)`, with a foreign key to `repository_readings` that deletes the marks with the reading. A new reading therefore updates its row instead of replacing it. The readings of an earlier steward stay, without `demands`. |
 | 13 | New table `config_snapshots (id, environment, path, taken_at, format, text, filter)`, indexed by `(environment, path, id)`: the snapshots of registered configuration files, `text` without what looked like a secret, `format` as JSON (`config::Format`), `filter` the filter it went through. The oldest over the limit are deleted when one is stored. |
 | 14 | New table `scan_history (id, environment_id, scan_id, started_at, day, sample)`, indexed by `(environment_id, day, id, scan_id)`, so that thinning reads only the rows it deletes: what is kept of each scan, `sample` as JSON (`history::Sample`), `day` the UTC day. No foreign key, since deleting scans must not reach it. A row stays while its scan does; then only the last one of each day does, for the newest 1,825 days of an environment. The migration fills it from the stored scans (`fill_history`), without steward's version, hardware and registration, which they do not say, and leaves out one that is damaged. It reads them before its transaction, since SQLite writes nothing more in one that met a damaged page, and starts again when a scan was stored meanwhile. |
+| 15 | No change of a table. Stored readings can name managers an earlier steward cannot read, which now refuses the file. A reading without `reader` was made before that and counts as outdated (`Reading::outdated`) |
 
 ## Environments
 

@@ -952,10 +952,10 @@ fn a_v11_database_keeps_its_scans_and_readings() {
     assert_eq!(old.demands, None);
 }
 
-/// A steward that knew nothing of Go: its readings do not say which owners of modules are private, and would call
-/// them public. They stay for the npm scopes they know, and say that there can be more.
+/// A steward that knew nothing of Go: its readings do not say which owners of modules are private. They stay for the
+/// npm scopes they know, and can be told from those of today.
 #[test]
-fn a_v14_database_keeps_its_readings_and_they_no_longer_tell_all_owners() {
+fn a_v14_database_keeps_its_readings_and_they_count_as_outdated() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("steward.db");
     drop(Store::open(&path).unwrap());
@@ -972,12 +972,13 @@ fn a_v14_database_keeps_its_readings_and_they_no_longer_tell_all_owners() {
     assert_eq!(store.schema_version().unwrap(), 15);
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
     let want = Reading {
+        reader: 0,
         own_scopes: vec!["@me".into()],
-        scopes_unknown: true,
         demands: Some(Vec::new()),
         ..Reading::default()
     };
     assert_eq!(old, want);
+    assert!(old.outdated() && !Reading::default().outdated());
     assert!(store.reading("host", "/damaged").is_err());
 }
 
@@ -1110,6 +1111,8 @@ fn only_the_last_reading_of_a_repository_is_kept() {
         }],
         left_out: vec![LeftOut::new("a/package.json", "a link")],
         own_scopes: vec!["@me".into()],
+        reader: 1,
+        module_owners_unknown: true,
         scopes_unknown: true,
         demands: None,
     };

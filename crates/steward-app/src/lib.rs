@@ -697,7 +697,8 @@ mod tests {
                 "environment": "host",
                 "path": "/code/x",
                 "read_at": "1970-01-01T00:00:00Z",
-                "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false, "demands": null },
+                "reading": { "projects": [], "left_out": [], "own_scopes": [], "scopes_unknown": false,
+                    "module_owners_unknown": false, "reader": steward_core::repo::READER, "demands": null },
                 "expected_findings": [{ "finding_id": "project.node", "items": ["/code/x"] }],
             }])
         );

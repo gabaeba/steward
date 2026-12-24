@@ -16,7 +16,7 @@ require golang.org/x/crypto v0.54.0
 
 require (
 	"github.com/quoted/one" v1.2.3
-	`github.com/raw/one` v1.0.0-rc.1
+	github.com/early/one v1.0.0-rc.1
 	github.com/Azure/azure-sdk-for-go v68.0.0+incompatible // pinned
 	github.com/demo/lib v1.4.0
 	github.com/forked/one v1.1.0
@@ -34,6 +34,13 @@ require (
 )
 
 exclude golang.org/x/net v1.2.3
+
+exclude (
+	golang.org/x/crypto v0.55.0
+	golang.org/x/crypto v0.55.1
+)
+
+retract ()
 
 replace github.com/forked/one => git.acme.example/hunter2/one v1.1.1
 

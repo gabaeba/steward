@@ -12,6 +12,8 @@ use steward_core::repo::{
 
 use super::{Parsed, dir_of, each, join, relative, too_many_packages, valid_name};
 
+/// As `valid_name` has it.
+const LONGEST: usize = 214;
 /// From this version of Go on, `go.mod` lists everything that is needed, not only what the project asks for.
 /// <https://go.dev/ref/mod#graph-pruning>
 const LISTS_ALL: u32 = 17;
@@ -25,6 +27,8 @@ struct Statements {
     module: Option<String>,
     go: Option<String>,
     require: Vec<Require>,
+    /// Versions the project never uses.
+    exclude: Vec<(String, String)>,
     replace: Vec<Replace>,
     tool: Vec<String>,
     /// Only in `go.work`: the folders of its modules.
@@ -46,8 +50,23 @@ struct Replace {
     folder: Option<String>,
 }
 
+/// The words a line of each file can start with. Go refuses a file with another one.
+const GO_MOD: [&str; 10] = [
+    "module",
+    "go",
+    "toolchain",
+    "godebug",
+    "require",
+    "exclude",
+    "replace",
+    "retract",
+    "tool",
+    "ignore",
+];
+const GO_WORK: [&str; 5] = ["go", "toolchain", "godebug", "use", "replace"];
+
 fn module(text: &str) -> Result<Statements, String> {
-    let file = statements(text)?;
+    let file = statements(text, &GO_MOD)?;
     too_many_packages(file.require.len())?;
     match file.module {
         Some(_) => Ok(file),
@@ -55,7 +74,11 @@ fn module(text: &str) -> Result<Statements, String> {
     }
 }
 
-fn statements(text: &str) -> Result<Statements, String> {
+fn workspace(text: &str) -> Result<Statements, String> {
+    statements(text, &GO_WORK)
+}
+
+fn statements(text: &str, first_words: &[&str]) -> Result<Statements, String> {
     let mut out = Statements::default();
     // The word the lines between two brackets share.
     let mut block: Option<String> = None;
@@ -64,6 +87,7 @@ fn statements(text: &str) -> Result<Statements, String> {
         let (mut words, comment) = words(line).ok_or_else(bad)?;
         match (&block, words.as_slice()) {
             (_, []) => continue,
+            (None, [_, start, end]) if start == "(" && end == ")" => continue,
             (Some(_), [end]) if end == ")" => {
                 block = None;
                 continue;
@@ -76,9 +100,13 @@ fn statements(text: &str) -> Result<Statements, String> {
             (None, _) => {}
         }
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        if !first_words.contains(&words[0]) {
+            return Err(bad());
+        }
         match words[..] {
-            ["module", path] => out.module = Some(path.into()),
-            ["go", version] => out.go = Some(version.into()),
+            // Two of them are what a merge leaves behind, and nobody can say which one counts.
+            ["module", path] if out.module.is_none() => out.module = Some(path.into()),
+            ["go", version] if out.go.is_none() => out.go = Some(version.into()),
             ["require", module, version] => out.require.push(Require {
                 module: module.into(),
                 version: version.into(),
@@ -93,9 +121,10 @@ fn statements(text: &str) -> Result<Statements, String> {
             }
             ["tool", package] => out.tool.push(package.into()),
             ["use", folder] => out.uses.push(folder.into()),
-            ["module" | "go" | "require" | "replace" | "tool" | "use", ..] => return Err(bad()),
-            // What others say decides nothing here: `exclude`, `retract`, `toolchain`, `godebug`, `ignore`.
-            _ => {}
+            ["exclude", module, version] => out.exclude.push((module.into(), version.into())),
+            // These decide nothing here.
+            ["retract" | "toolchain" | "godebug" | "ignore", ..] => {}
+            _ => return Err(bad()),
         }
     }
     match block {
@@ -132,12 +161,6 @@ fn words(line: &str) -> Option<(Vec<String>, &str)> {
         }
         let end = match first {
             '(' | ')' | '[' | ']' | '{' | '}' | ',' => 1,
-            '`' => {
-                let end = rest[1..].find('`')?;
-                out.push(rest[1..=end].to_string());
-                rest = &rest[end + 2..];
-                continue;
-            }
             '"' => {
                 let mut escaped = false;
                 let end = rest[1..].find(|c| {
@@ -157,7 +180,9 @@ fn words(line: &str) -> Option<(Vec<String>, &str)> {
             }
         };
         let word = &rest[..end];
-        if word.is_empty() || word.contains("/*") || word.chars().any(char::is_control) {
+        // Go's reference has names in backticks, and its parser refuses them.
+        let odd = |c: char| c.is_control() || c == '`' || c == '"';
+        if word.is_empty() || word.contains("/*") || word.contains(odd) {
             return None;
         }
         out.push(word.to_string());
@@ -186,7 +211,7 @@ fn folder(dir: &str, to: &str) -> Option<String> {
 
 pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
     let modules = each(files, "go.mod", out, module);
-    let works = each(files, "go.work", out, statements);
+    let works = each(files, "go.work", out, workspace);
     for (path, file) in &modules {
         out.manifests.insert(("go.mod", dir_of(path).to_string()));
         let name = file.module.as_deref().unwrap_or_default();
@@ -202,17 +227,20 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                     together.insert(dir);
                 }
                 // Any required module can be the one in that folder.
-                _ => out.scopes_unknown = true,
+                _ => out.module_owners_unknown = true,
             }
         }
     }
-    let shared: HashMap<&str, bool> = modules
+    let mut shared = Shared::default();
+    let of_workspaces = modules
         .iter()
-        .filter(|(path, _)| together.contains(dir_of(path)))
-        .chain(&works)
-        .flat_map(|(_, file)| &file.replace)
-        .map(|r| (r.module.as_str(), r.folder.is_some()))
-        .collect();
+        .filter(|(path, _)| together.contains(dir_of(path)));
+    for (path, file) in of_workspaces.chain(&works) {
+        let replaced = file.replace.iter();
+        let replaced = replaced.map(|r| (r.module.as_str(), r.folder.is_some()));
+        shared.replaced.extend(replaced);
+        shared.folders.extend(folders(path, file));
+    }
     for (path, file) in &modules {
         for r in file.replace.iter().filter(|r| r.folder.is_some()) {
             out.own_module(&r.module);
@@ -233,11 +261,26 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
     }
 }
 
-/// `shared`: what a workspace of the module replaces, and whether by a folder.
+/// What the modules of workspaces have in common.
+#[derive(Default)]
+struct Shared<'a> {
+    /// The modules that are replaced, and whether by a folder.
+    replaced: HashMap<&'a str, bool>,
+    /// See [`folders`].
+    folders: Vec<Option<String>>,
+}
+
+/// The folders a file puts in the place of modules: where in the repository, or `None` for elsewhere.
+fn folders(path: &str, file: &Statements) -> Vec<Option<String>> {
+    let named = file.replace.iter().filter_map(|r| r.folder.as_deref());
+    named.map(|to| folder(dir_of(path), to)).collect()
+}
+
+/// `shared`: of the workspace it is in.
 fn project(
     path: &str,
     file: &Statements,
-    shared: Option<&HashMap<&str, bool>>,
+    shared: Option<&Shared>,
 ) -> (Project, Vec<Package>, usize) {
     let dir = dir_of(path);
     let mut replaced: HashMap<&str, Vec<&Replace>> = HashMap::new();
@@ -255,11 +298,17 @@ fn project(
         .tool
         .iter()
         .filter_map(|tool| {
-            let ends = tool.match_indices('/').map(|(i, _)| i).rev();
-            let mut above = std::iter::once(tool.len()).chain(ends);
-            above.find_map(|end| at.get(&tool[..end]).copied())
+            let ends = tool.match_indices('/').map(|(i, _)| i);
+            // No module has a longer name, and trying them all would take a hostile file minutes.
+            let ends = ends.chain([tool.len()]).take_while(|end| *end <= LONGEST);
+            let found = ends.filter_map(|end| at.get(&tool[..end]).copied());
+            found.last()
         })
         .collect();
+    let mut excluded: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (module, version) in &file.exclude {
+        excluded.entry(module).or_default().push(version);
+    }
     let mut found = Vec::new();
     for (i, r) in file.require.iter().enumerate() {
         let name = r.module.as_str();
@@ -268,7 +317,7 @@ fn project(
         let by_folder = own
             .next()
             .map(|x| x.folder.is_some())
-            .or_else(|| shared?.get(name).copied());
+            .or_else(|| shared?.replaced.get(name).copied());
         let origin = match by_folder {
             None => Origin::Unnamed,
             Some(true) => Origin::Path,
@@ -278,6 +327,10 @@ fn project(
             false => Some(UseKind::Normal),
             true => tools.contains(&i).then_some(UseKind::Dev),
         };
+        let mut wants = format!(">={}", r.version);
+        for version in excluded.get(name).into_iter().flatten() {
+            wants.push_str(&format!(", !={version}"));
+        }
         found.push(Package {
             name: name.to_string(),
             // What is built of a replaced one is another version.
@@ -289,15 +342,15 @@ fn project(
                     kind,
                     requirement: by_folder
                         .is_none()
-                        .then(|| super::requirement(&format!(">={}", r.version)))
+                        .then(|| super::requirement(&wants))
                         .flatten(),
                 })
                 .into_iter()
                 .collect(),
         });
     }
-    let folders = file.replace.iter().filter_map(|r| r.folder.as_deref());
-    let folders: Vec<Option<String>> = folders.map(|to| folder(dir, to)).collect();
+    let shared = shared.map(|s| s.folders.as_slice()).unwrap_or_default();
+    let folders = [&folders(path, file)[..], shared].concat();
     let project = Project {
         manager: Manager::Go,
         dir: dir.to_string(),
@@ -342,7 +395,7 @@ impl Parsed {
                 self.scopes.insert(owner.to_lowercase());
             }
             // It has one, and steward cannot tell which.
-            Some(_) => self.scopes_unknown = true,
+            Some(_) => self.module_owners_unknown = true,
             None => {}
         }
     }

@@ -52,7 +52,7 @@ const SKIPPED: [&str; 7] = [
 ];
 const MAX_LEVELS: usize = 8;
 const MAX_FOLDERS: usize = 20_000;
-const MAX_FILES: usize = 400;
+const MAX_FILES: usize = 800;
 const MAX_TOTAL: u64 = 24 * MIB;
 /// The files that name versions of tools have limits of their own, so that they never take the place of
 /// a file with packages.
@@ -390,10 +390,12 @@ fn reading(
         }
     }
     let Reading {
+        reader,
         mut projects,
         left_out: more,
         own_scopes,
         mut scopes_unknown,
+        mut module_owners_unknown,
         mut demands,
     } = parse(&files);
     // One for `.` stands for all: there were too many.
@@ -405,6 +407,7 @@ fn reading(
         demands::settle(all);
     }
     scopes_unknown |= !withheld.is_empty() || left_out.iter().any(hides_scopes);
+    module_owners_unknown |= !withheld.is_empty() || left_out.iter().any(hides_module_owners);
     left_out.extend(more);
     // A lock file can cover such a folder too, with its own package and all it needs. Only what the
     // other members ask for themselves is surely not the folder's.
@@ -435,26 +438,35 @@ fn reading(
         left_out.push(LeftOut::new(".", format!("more that was left out: {more}")));
     }
     Reading {
+        reader,
         projects,
         left_out,
         own_scopes,
         scopes_unknown,
+        module_owners_unknown,
         demands,
     }
 }
 
-/// Whether what was left out could have named an owner of the repository's own packages. Folders far
-/// down are common and hardly ever hold the only package of a scope, so they do not count.
+/// Whether what was left out could have named an npm scope of the repository's own packages.
 fn hides_scopes(l: &LeftOut) -> bool {
+    hides(l, &["package.json", "package-lock.json", "pnpm-lock.yaml"])
+}
+
+/// The same for an owner of Go modules.
+fn hides_module_owners(l: &LeftOut) -> bool {
+    hides(l, &["go.mod", "go.work"])
+}
+
+/// Whether what was left out is or can have been one of the files `names`. Folders far down are common and hardly
+/// ever hold the only package of an owner, so they do not count.
+fn hides(l: &LeftOut, names: &[&str]) -> bool {
     // A folder in the cloud can hold one, and a path that is not accepted can be cut before its name.
     let anything = [FOLDER_NOT_HERE, ODD_PATH].contains(&l.why.as_str());
     match l.file.as_str() {
         _ if anything => true,
         "." => l.why != TOO_DEEP,
-        f => matches!(
-            file_name(f),
-            "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "go.mod" | "go.work"
-        ),
+        f => names.contains(&file_name(f)),
     }
 }
 
@@ -1026,6 +1038,7 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> Reading {
     .unwrap_or_else(|| Reading {
         left_out: vec![LeftOut::new(".", "its files could not be parsed")],
         scopes_unknown: true,
+        module_owners_unknown: true,
         ..Reading::default()
     })
 }
@@ -1051,7 +1064,9 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
         left_out: out.left_out,
         own_scopes,
         scopes_unknown: out.scopes_unknown,
+        module_owners_unknown: out.module_owners_unknown,
         demands: Some(out.demands),
+        ..Reading::default()
     }
 }
 
@@ -1062,8 +1077,10 @@ struct Parsed {
     uses: Uses,
     /// The owners of the repository's own packages, in lower case: npm scopes and owners of Go modules.
     scopes: HashSet<String>,
-    /// There can be more of them.
+    /// There can be more npm scopes.
     scopes_unknown: bool,
+    /// There can be more owners of Go modules.
+    module_owners_unknown: bool,
     /// The manifests that were read, by their name and folder.
     manifests: HashSet<(&'static str, String)>,
     demands: Vec<Demand>,
@@ -1130,7 +1147,9 @@ impl Parsed {
             false => valid_name(Manager::Go, s),
         });
         let unused = |l: &&LeftOut| !l.why.starts_with(ODD_ENTRIES) && l.why != go::LISTS_NOT_ALL;
-        self.scopes_unknown |= self.left_out.iter().filter(unused).any(hides_scopes);
+        let left_out = || self.left_out.iter().filter(unused);
+        self.scopes_unknown |= left_out().any(hides_scopes);
+        self.module_owners_unknown |= left_out().any(hides_module_owners);
     }
 
     /// Adds the project `file` describes. `bad`: how much of it was already left out.
@@ -1230,7 +1249,7 @@ fn unknown_version(version: Option<&str>, reads: &str) -> String {
 /// A declared version range, unless it has a character no plain range has: an address or a path
 /// can hold a token.
 fn requirement(declared: &str) -> Option<String> {
-    let plain = |c: char| c.is_ascii_alphanumeric() || " .*^~<>=|,+-".contains(c);
+    let plain = |c: char| c.is_ascii_alphanumeric() || " .*^~<>=!|,+-".contains(c);
     (!declared.is_empty() && declared.len() <= 100 && declared.chars().all(plain))
         .then(|| declared.to_string())
 }

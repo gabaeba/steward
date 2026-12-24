@@ -2350,6 +2350,7 @@ impl Registered {
         self.entries.push(entry);
         self.write();
         let reading = Reading {
+            reader: steward_core::repo::READER,
             projects,
             left_out: vec![LeftOut::new("a/package.json", "a link")],
             own_scopes: own
@@ -2358,6 +2359,7 @@ impl Registered {
                 .map(String::from)
                 .collect(),
             scopes_unknown: name == "damaged",
+            module_owners_unknown: false,
             demands: None,
         };
         store
@@ -2699,18 +2701,81 @@ fn a_go_module_is_sent_only_when_nothing_speaks_against_it() {
 
     // Files that could name an owner or a folder and say neither.
     let plain = module("");
+    let merge =
+        "<<<<<<< HEAD\nmodule github.com/me/app\n=======\nmodule github.com/new/app\n>>>>>>> x\n";
     for (file, text) in [
         ("b/go.mod", "module\n"),
+        ("b/go.mod", merge),
+        (
+            "b/go.mod",
+            "module github.com/me/app\nmodule github.com/new/app\n",
+        ),
         ("go.work", "use (\n"),
         ("go.work", "use .\nuse ../secret\n"),
-        ("package.json", "{"),
     ] {
         let sent = would_send(&[("go.mod", &plain), (file, text)], &yes, &[]);
         assert_eq!(sent, none, "{file}: {text}");
     }
     let work = "use .\nreplace a.example/x => ../x\n";
     let sent = would_send(&[("go.mod", &plain), ("go.work", work)], &yes, &[]);
-    assert_eq!(sent, both[1..2]);
+    assert_eq!(sent, none, "the folder can be what needs the other");
+    // Files of npm have nothing to say about Go, nor the other way round.
+    let sent = would_send(&[("go.mod", &plain), ("package.json", "{")], &yes, &[]);
+    assert_eq!(sent, both);
+    let lock = r#"{"lockfileVersion": 3, "packages": {"": {"devDependencies": {"@types/node": "*"}},
+        "node_modules/@types/node": {"version": "22.0.0",
+        "resolved": "https://registry.npmjs.org/@types/node/-/node-22.0.0.tgz"}}}"#;
+    let files = [
+        ("package-lock.json", lock),
+        ("package.json", "{}"),
+        ("go.work", "use ../secret\n"),
+    ];
+    let sent = would_send(&files, &json!({}), &[]);
+    let types = ["api.osv.dev @types/node", "registry.npmjs.org @types/node"];
+    assert_eq!(sent, types);
+}
+
+/// An earlier steward did not look for the owners of Go modules, and its reading does not say so. Until that
+/// repository is read again, nothing that has an owner is sent, also from another repository.
+#[test]
+fn a_reading_of_an_earlier_steward_holds_back_what_has_an_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = store(&dir);
+    let mut repos = repositories(&dir, &store);
+    let old = json!({ "kind": "professional", "read_offline": true });
+    repos.add(&store, "old", "old", (old, None), Vec::new());
+    let listed = |repos: &Registered| -> BTreeSet<String> {
+        let named = repos.choose(&store, &ALL, &options());
+        let p = plan_with(&store, &[], named, &options(), 1_000 * HOUR).unwrap();
+        names_listed(&p).into_iter().map(|(_, n)| n).collect()
+    };
+    assert!(listed(&repos).contains("golang.org/x/mod"));
+    let mut reading = store
+        .reading("host", &format!("{CODE}/old"))
+        .unwrap()
+        .unwrap();
+    reading.reading.reader = 0;
+    store.save_reading(&reading).unwrap();
+    let names = listed(&repos);
+    for owned in [
+        "golang.org/x/mod",
+        "golang.org/x/tools/gopls",
+        "@openai/codex",
+    ] {
+        assert!(!names.contains(owned), "{owned}");
+    }
+    // What has none, and what an entry frees.
+    for sent in ["lodash", "serde", "@me/public", "github.com/me/open"] {
+        assert!(names.contains(sent), "{sent}");
+    }
+    let named = repos.choose(&store, &["site"], &options());
+    let why: Vec<&str> = named.repositories[0]
+        .not_sent
+        .iter()
+        .filter(|n| n.names.iter().any(|n| n == "golang.org/x/mod"))
+        .map(|n| n.reason.as_str())
+        .collect();
+    assert!(why[0].contains("`steward repo scan old`"), "{why:?}");
 }
 
 /// (package, version) of every question to OSV.dev.

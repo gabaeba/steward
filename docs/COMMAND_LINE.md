@@ -465,7 +465,10 @@ says why:
 - npm packages in any scope, when one of your own could be hidden: a `package.json` or an npm or pnpm lock file could
   not be read, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
   npm's; `public_scopes` can name the public ones, such as `@types`;
-- every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not;
+- every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not, unless
+  `public_scopes` names its owner;
+- every Go module and scoped npm package, while one of your registered repositories was last read by an earlier steward; the list
+  names the command that reads it again;
 - packages that only other packages need, when the lock file also covers another folder or one that was not read,
   such as a path dependency on the folder beside it: they can be that project's;
 - names in `check.exclude`.

@@ -63,7 +63,7 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - A scan of Linux, macOS or a WSL distro says in `steward capabilities` when the kernel version could not be read.
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
-- Repositories that were read before have to be read once more: until then their scoped npm packages stay out of an online check.
+- Repositories that were read by an earlier steward have to be read once more (`steward repo scan`). Until then no scoped npm package and no Go module is part of an online check of a repository.
 - `steward data delete` keeps `repositories.json` and `files.json` and says so.
 - On Windows `steward-gui` is a window program and no longer a console program, so Windows opens no terminal beside it.
 

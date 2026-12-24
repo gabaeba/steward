@@ -1558,12 +1558,17 @@ repository runs, no address and no token is stored, and only `dependencies::choo
    by default, unless `GOPRIVATE` excludes it.
 3. Three things stay in spite of the confirmation. The owner of the repository's own modules counts as private, as an npm scope does (ADR-032 item 8): on github.com, gitlab.com and bitbucket.org the first two parts of a path, on any other host
    the whole host, since whoever has it has all of it. The owner of a module that a local folder replaces counts the same. The owners are kept beside the npm scopes in `own_scopes`, are private for every other registered repository too, and `public_scopes`
-   frees one (`"github.com/me"`). When a `go.mod` or `go.work` was not read, or a `go.work` uses a folder that was not, not all owners are known and every module stays: any of them can be the one in that folder.
+   frees one (`"github.com/me"`). When a `go.mod` or `go.work` was not read, or a `go.work` uses a folder that was not, not all owners are known and every module stays whose owner
+   `public_scopes` does not name: any of them can be the one in that folder. This is told apart from npm scopes that are not all known (`module_owners_unknown`), so that a file of one ecosystem holds back nothing of the other.
 4. A module on the left of a `replace` that applies stays, and what stands on its right is never a package: the version that is required is not what is built, and the right side can be a private fork. In a workspace the `replace` lines of all its modules and of
-   `go.work` count for each of them, whatever version they name.
-5. A `require` line gives a least version, kept as `>=v1.2.3`. A newer version of the same path fits by Go's own rule, so the newest allowed one is what the proxy calls the latest. A new major version has another path and is not seen, as in ADR-022.
+   `go.work` count for each of them, whatever version they name, and so do the folders outside the repository they lead to (ADR-032 item 17).
+5. A `require` line gives a least version, kept as `>=v1.2.3`, with the versions an `exclude` line rules out (`, !=v1.4.0`). A newer version of the same path fits by Go's own rule, so the newest allowed one is what the proxy calls the latest, and not known when
+   that one is excluded, since the proxy names no other. A new major version has another path and is not seen, as in ADR-022.
    Without `// indirect` the project asks for a module itself, and so it does for the module of a `tool` line. A `go.mod` for a Go before 1.17 does not list everything other modules need, and the reading says so.
 6. `go.sum` is not read. It lists versions that are not used and proves nothing.
-7. Schema 15. An earlier steward cannot read a reading with a new manager, and now says "upgrade steward" instead of an error about JSON. Readings that are stored already know no owner of a Go module. They stay, since
-   they say which npm scopes are private, and are marked as not telling all owners until the repository is read again. Deleting them, as schema 11 did, would lose what protects the other repositories.
-8. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.
+7. Schema 15 changes no table. An earlier steward cannot read a reading with a new manager, and now says "upgrade steward" instead of an error about JSON. Readings that are stored already know no owner of a Go module, and do not say so. A reading now has the number of
+   the reader that made it (`repo::READER`), which counts up when a reader learns to see owners. While the reading of any registered repository is older, no package with an owner is sent for any repository, and the reason names the command that reads that one
+   again. A warning is not enough here, unlike for a repository that was never read (ADR-032 item 8): that one is a state that can last, this one ends with one command. Deleting old readings, as schema 11 did, would lose the npm scopes they know.
+8. A `go.mod` or `go.work` that Go would refuse is not read: a word it does not know, two `module` lines, a line of another shape. A file in the middle of a merge names two owners, and nobody can say which one counts.
+9. At most 800 files are read in a repository, 400 before, since there are more names now.
+10. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.
