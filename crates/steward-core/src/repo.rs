@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::version::{Scheme, compare};
 
 /// Which reader makes a [`Reading`] today. Counts up when one learns to see owners the last one did not.
-pub const READER: u32 = 2;
+pub const READER: u32 = 3;
 
 /// The last reading of one repository, stored as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

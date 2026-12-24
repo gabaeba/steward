@@ -45,10 +45,9 @@ struct Require {
     indirect: bool,
 }
 
+/// Whatever version the line names: one that is not written in full can mean the required one.
 struct Replace {
     module: String,
-    /// `None`: whatever version is required.
-    version: Option<String>,
     /// The folder that stands in for it. `None`: another module.
     folder: Option<String>,
 }
@@ -118,12 +117,8 @@ fn statements(text: &str, first_words: &[&str]) -> Result<Statements, String> {
                 version: version.into(),
                 indirect: is_indirect(comment),
             }),
-            ["replace", module, "=>", ref to @ ..] => out
-                .replace
-                .push(replacement(module, None, to).ok_or_else(bad)?),
-            ["replace", module, version, "=>", ref to @ ..] => {
-                let new = replacement(module, Some(version), to);
-                out.replace.push(new.ok_or_else(bad)?);
+            ["replace", module, "=>", ref to @ ..] | ["replace", module, _, "=>", ref to @ ..] => {
+                out.replace.push(replacement(module, to).ok_or_else(bad)?);
             }
             ["tool", package] => out.tool.push(package.into()),
             ["use", folder] => out.uses.push(folder.into()),
@@ -141,7 +136,7 @@ fn statements(text: &str, first_words: &[&str]) -> Result<Statements, String> {
     }
 }
 
-fn replacement(module: &str, version: Option<&str>, to: &[&str]) -> Option<Replace> {
+fn replacement(module: &str, to: &[&str]) -> Option<Replace> {
     let folder = match to {
         [folder] => Some(folder.to_string()),
         [_, _] => None,
@@ -149,7 +144,6 @@ fn replacement(module: &str, version: Option<&str>, to: &[&str]) -> Option<Repla
     };
     Some(Replace {
         module: module.into(),
-        version: version.map(String::from),
         folder,
     })
 }
@@ -315,11 +309,9 @@ fn project(
     shared: Option<&Shared>,
 ) -> (Project, Vec<Package>, usize) {
     let dir = dir_of(path);
-    // By module and version. An empty version is any.
-    let mut replaced: HashMap<(&str, &str), bool> = HashMap::new();
+    let mut replaced: HashMap<&str, bool> = HashMap::new();
     for r in &file.replace {
-        let version = r.version.as_deref().unwrap_or_default();
-        replaced.insert((&r.module, version), r.folder.is_some());
+        *replaced.entry(&r.module).or_default() |= r.folder.is_some();
     }
     let at: HashMap<&str, usize> = file
         .require
@@ -342,11 +334,8 @@ fn project(
     let mut found = Vec::new();
     for (i, r) in file.require.iter().enumerate() {
         let name = r.module.as_str();
-        let exactly = replaced.get(&(name, r.version.as_str()));
-        let by_folder = exactly
-            .or_else(|| replaced.get(&(name, "")))
-            .copied()
-            .or_else(|| shared?.replaced.get(name).copied());
+        let own = replaced.get(name).copied();
+        let by_folder = own.or_else(|| shared?.replaced.get(name).copied());
         let origin = match by_folder {
             None => Origin::Unnamed,
             Some(true) => Origin::Path,

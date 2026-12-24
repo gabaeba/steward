@@ -26,15 +26,14 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
   `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
   says they are public.
-- `steward repo` also reads Python projects: `uv.lock`, `poetry.lock`, `pylock.toml` and `pyproject.toml`. uv's file and the standard's say which index a package
-  is from. For Poetry `steward check --repo` needs a confirmation, `steward repo add --public-pypi`, since `poetry.lock` names an index only when it is not PyPI.
+- `steward repo` also reads Python projects: `uv.lock`, `poetry.lock`, `pylock.toml` and `pyproject.toml`. uv's file names the index of a package and the standard's can. A package stays when it is missing, or when a `pyproject.toml` puts another index in the place of PyPI or was not read, or when there is a `uv.toml`, which steward does not open. For Poetry `steward check --repo` needs a confirmation, `steward repo add --public-pypi`, since `poetry.lock` names an index only when it is not PyPI.
 - `steward repo` also reads the `yarn.lock` of Yarn 1 to 4. For Yarn 1 the addresses in it say what is public. For the later ones `steward check --repo` needs the
   same confirmation as for pnpm, `--public-npm-registry`: a repository that has it already is covered for Yarn too.
 - `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with
   `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
-  `github.com/me`, stay unless `--public-scope` names it, and so do modules that a `replace` line exchanges.
+  `github.com/me`, stay unless `--public-scope` names it. Modules that a `replace` line names always stay.
 - `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
-  of all, withdrawn locked versions and the advisories, also for packages only other packages need. They never
+  of all, withdrawn locked versions (not for Go, whose proxy does not name them) and the advisories, also for packages only other packages need. They never
   become updates steward runs.
 
 - A Repositories page in the window. It lists the registered repositories with what needs attention, and opens each with

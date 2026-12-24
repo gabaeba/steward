@@ -1270,6 +1270,11 @@ fn scopes_only_a_lock_file_of_yarn_1_knows() {
     assert_eq!(r.own_scopes, ["@acme", "@app"]);
     assert_eq!(lines(&r.projects[0]), ["@acme/mine 0.0.0 Path .:normal:-"]);
     assert!(!r.scopes_unknown);
+    // One file under two names: Yarn 1 writes one entry for both.
+    let two =
+        "\"a@file:./m.tgz\", \"@app/b@file:./m.tgz\":\n  name \"@acme/m\"\n  version \"1.0.0\"\n";
+    let r = read(two, r#""a": "file:./m.tgz", "@app/b": "file:./m.tgz""#);
+    assert_eq!(r.own_scopes, ["@acme", "@app"]);
     // Only `resolutions` puts the folder there, and no `package.json` names its scope.
     let lock = format!("# yarn lockfile v1\n\n{mine}");
     let top = r#"{"resolutions": {"@app/mine": "file:../mine"}}"#;
@@ -1480,8 +1485,8 @@ fn a_go_module_package_by_package() {
             "github.com/early/one v1.0.0-rc.1 Unnamed srv:normal:>=v1.0.0-rc.1",
             // Another module is built in its place. That one's name is not kept.
             "github.com/forked/one - Replaced srv:normal:-",
-            // Only another version of it is replaced.
-            "github.com/forked/other v1.9.0 Unnamed srv:normal:>=v1.9.0",
+            // Whatever version the line names.
+            "github.com/forked/other - Replaced srv:normal:-",
             "github.com/inside/one - Path srv:normal:-",
             "github.com/quoted/one v1.2.3 Unnamed srv:normal:>=v1.2.3",
             "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0, some excluded",
@@ -3290,6 +3295,9 @@ fn a_pyproject_that_was_not_read_could_have_named_another_index() {
         ("pyproject.toml", &large, Origin::Unnamed, 2),
         // `uv export -o` writes a pylock.toml to any other folder.
         ("y/pyproject.toml", proxy, Origin::Unnamed, 2),
+        // Never opened, so nobody knows what it says.
+        ("x/uv.toml", "", Origin::Unnamed, 2),
+        ("vendor/uv.toml", "", Origin::Public, 0),
         ("y/z/pyproject.toml", &large, Origin::Unnamed, 2),
         ("1/2/3/4/5/6/7/8/9/pyproject.toml", proxy, Origin::Public, 1),
     ] {

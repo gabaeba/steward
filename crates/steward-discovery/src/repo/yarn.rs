@@ -596,11 +596,14 @@ pub fn locks(
                 keep_scopes(packages.collect(), out);
                 // What the project calls a local folder is a name of its own too. Its `resolutions` can be the only
                 // place besides this one.
+                // One entry can have several names for one file.
                 for entry in &entries {
-                    let local = classic_origin(entry).is_some_and(|(_, o)| o == Origin::Path);
-                    let names = entry.patterns.iter().filter(|_| local);
-                    let scopes = names.filter_map(|p| scope(split(p).0));
-                    out.scopes.extend(scopes.map(str::to_lowercase));
+                    let local = |(name, range)| npm::declared_origin(name, range).1 == Origin::Path;
+                    if entry.patterns.iter().map(|p| split(p)).any(local) {
+                        let names = entry.patterns.iter().map(|p| split(p).0);
+                        let scopes = names.chain(entry.name.as_deref()).filter_map(scope);
+                        out.scopes.extend(scopes.map(str::to_lowercase));
+                    }
                 }
                 // Yarn 1 does not look at what a link leads to, so its real name is not here.
                 let link = |p: &String| split(p).1.starts_with("link:");

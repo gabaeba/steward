@@ -10,7 +10,7 @@ use toml::{Table, Value};
 
 use super::cargo::from_toml;
 use super::{
-    Found, Parsed, Uses, dir_of, each, hides, join, relative, requirement, too_many_declared,
+    Found, Parsed, Uses, dir_of, each, hides_index, join, relative, requirement, too_many_declared,
     too_many_packages, unknown_version,
 };
 use crate::langpkg::pep503;
@@ -25,7 +25,8 @@ const NO_MANIFEST: &str =
     "what the project asks for itself, since no pyproject.toml beside it was read";
 const PROXY: &str = "its proxy-index of uv, which puts another index in the place of PyPI";
 const NO_INDEX: &str = "which index its packages are from: another one can stand in for PyPI, since a pyproject.toml sets a \
-                        proxy-index for uv, was not read or can be in what was left out, or none is beside it";
+                        proxy-index for uv, it or a uv.toml was not read or can be in what was left out, or no pyproject.toml is \
+                        beside it";
 
 type Manifests<'a> = HashMap<&'a str, Table>;
 
@@ -619,7 +620,7 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
         out.left_out.push(LeftOut::new(*path, PROXY));
     }
     // One that was not read could set it too.
-    let proxied = out.manifest_hidden || out.left_out.iter().any(|l| hides(l, &["pyproject.toml"]));
+    let proxied = out.manifest_hidden || out.left_out.iter().any(hides_index);
     let manifests: Manifests = read.into_iter().map(|(p, m)| (dir_of(p), m)).collect();
     for dir in manifests.keys() {
         out.manifests.insert(("pyproject.toml", dir.to_string()));

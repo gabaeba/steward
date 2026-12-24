@@ -39,9 +39,9 @@ can:
   or a disk fills up, from how many days, and [what it cannot know](docs/COMMAND_LINE.md#changes-over-time).
 - **Follow your configuration files.** `steward file` keeps snapshots of the ones you
   [register](docs/COMMAND_LINE.md#configuration-files) and shows what changed, without passwords and tokens.
-- **See which packages your projects use**, from the lock files of the
-  repositories you register, and which of them have updates or security
-  advisories. steward also says whether the versions of Rust, Node or a package
+- **See which packages your projects use** (Rust, Node, Python and Go), from the
+  lock files and `go.mod` files of the repositories you register, and which of them
+  have updates or security advisories. steward also says whether the versions of Rust, Node or a package
   manager a project asks for are there. Register a repository with `steward repo
   add` on the [command line](docs/COMMAND_LINE.md#registered-repositories); the
   window's Repositories page shows the rest.

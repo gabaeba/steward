@@ -91,6 +91,9 @@ const CHANGED: &str = "it could not be read, or changed while it was read";
 const NOT_REGULAR: &str = "not a regular file on this disk";
 const ODD_PATH: &str = "a path steward does not accept";
 const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
+const UV_TOML: &str = "uv.toml";
+const NOT_OPENED: &str =
+    "it can name another index for uv; steward does not open it, since it can hold passwords";
 const OTHER_CASE: &str =
     "its name is written with other capitals; steward reads it only when it is written like this";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
@@ -104,11 +107,16 @@ fn limit(name: &str) -> Option<u64> {
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
 }
 
-/// The listed name that this one differs from only in capitals. Windows and macOS open the file for it all the same, and
-/// WSL on a drive of Windows. Not of a file with versions of tools: it proves nothing about a package.
-fn other_case(name: &str) -> Option<&'static str> {
+/// A file that is named as left out and never opened: the name to tell, and why. `uv.toml` can set another index and hold
+/// passwords. Where a name differs from a listed one only in capitals, Windows and macOS open the file for it all the same,
+/// and WSL on a drive of Windows. Not for a file with versions of tools: it proves nothing about a package.
+fn only_named(name: &str) -> Option<(&'static str, &'static str)> {
+    if name.eq_ignore_ascii_case(UV_TOML) {
+        return Some((UV_TOML, NOT_OPENED));
+    }
     let same = |n: &&str| *n != name && n.eq_ignore_ascii_case(name) && !is_version_file(n);
-    FILES.iter().map(|(n, _)| *n).find(same)
+    let listed = FILES.iter().map(|(n, _)| *n).find(same)?;
+    Some((listed, OTHER_CASE))
 }
 
 /// Whether a file with this name says nothing but versions of tools. What is wrong with one is told in its
@@ -416,7 +424,7 @@ fn reading(
         mut demands,
     } = parse_beside(
         &files,
-        !withheld.is_empty() || left_out.iter().any(|l| hides(l, &["pyproject.toml"])),
+        !withheld.is_empty() || left_out.iter().any(hides_index),
     );
     // One for `.` stands for all: there were too many.
     if let Some(all) = demands
@@ -482,6 +490,11 @@ fn hides_scopes(l: &LeftOut) -> bool {
 /// The same for an owner of Go modules.
 fn hides_module_owners(l: &LeftOut) -> bool {
     hides(l, &["go.mod", "go.work"])
+}
+
+/// The same for another index that uv puts in the place of PyPI.
+fn hides_index(l: &LeftOut) -> bool {
+    hides(l, &["pyproject.toml", UV_TOML])
 }
 
 /// Whether what was left out is or can have been one of the files `names`. Folders far down are common and hardly
@@ -565,7 +578,7 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
                 });
             // A folder can be called `rust-toolchain`, and is one like any other.
             } else if limit(&name).is_some() && !(kind.is_dir() && is_version_file(&name))
-                || !kind.is_dir() && other_case(&name).is_some()
+                || !kind.is_dir() && only_named(&name).is_some()
             {
                 let meta = e.metadata().ok().filter(on_this_disk);
                 out.entries.push(Entry {
@@ -655,7 +668,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             good.push(e);
         } else if e.kind != Kind::Git && is_version_file(name) {
             odd.push(e.path.as_str());
-        } else if e.kind != Kind::Git && (limit(name).is_some() || other_case(name).is_some()) {
+        } else if e.kind != Kind::Git && (limit(name).is_some() || only_named(name).is_some()) {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
     }
@@ -683,9 +696,10 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     for e in good {
         let name = file_name(&e.path);
         let Some(limit) = limit(name) else {
-            if let Some(n) = other_case(name).filter(|_| !hidden(&e.path)) {
+            let told = only_named(name).filter(|_| e.kind != Kind::Git && !hidden(&e.path));
+            if let Some((n, why)) = told {
                 let file = format!("{}{n}", e.path.strip_suffix(name).unwrap_or_default());
-                out.left_out.push(LeftOut::new(file, OTHER_CASE));
+                out.left_out.push(LeftOut::new(file, why));
             }
             continue;
         };
@@ -825,7 +839,7 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \) -prune \) -o \
   \( \( -type d -o -iname Cargo.toml -o -iname Cargo.lock -o -iname package.json \
      -o -iname package-lock.json -o -iname pnpm-lock.yaml -o -iname yarn.lock \
-     -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock \
+     -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock -o -iname uv.toml \
      -o -iname poetry.lock -o -iname pylock.toml -o -iname rust-toolchain.toml -o -iname rust-toolchain -o -iname .nvmrc -o -iname .node-version \
      -o -iname .tool-versions \) \
      -printf '%y %s %P\0' \)
@@ -1349,7 +1363,8 @@ mod names {
             .filter_map(|rest| rest.split_whitespace().next())
             .collect();
         listed.sort_unstable();
-        let mut names = FILES.map(|(name, _)| name);
+        let mut names = FILES.map(|(name, _)| name).to_vec();
+        names.push(UV_TOML);
         names.sort_unstable();
         assert_eq!(listed, names);
     }

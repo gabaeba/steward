@@ -138,7 +138,7 @@ steward check --refresh             # asks again before the stored answers expir
 
 | Source | Asked about |
 |---|---|
-| npm, crates.io, PyPI, Go module proxy | The newest version, its release date and withdrawn releases |
+| npm, crates.io, PyPI, Go module proxy | The newest version, its release date and withdrawn releases (Go's proxy names none) |
 | Chocolatey community repository | The newest version and its release date, one package every 6 seconds |
 | Node.js, Go and [endoflife.date](https://endoflife.date) | New releases and support dates of Node.js, Go, Python, Java, Rust, .NET and the operating system. These are whole public lists, so no name is sent |
 | [OSV.dev](https://osv.dev) | Security advisories for npm, crates.io, PyPI, Go, Ubuntu and Debian packages |
@@ -341,10 +341,9 @@ In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `pack
 `rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
 hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3,
-`pnpm-lock.yaml` version 9 the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
-`requirements.txt`, are not read. It never opens `.yarnrc.yml`, which can hold a token. What it left out is listed with the reason. A project without a lock file
-shows what its manifest declares, without versions. For Go, `go.mod` is both: it names every module and its
-version. `go.sum` is not read, since it also lists versions that are not used.
+`pnpm-lock.yaml` version 9, the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
+`requirements.txt`, are not read. It never opens `.yarnrc.yml` and `uv.toml`, which can hold a token, and only says that a `uv.toml` is there. What it left out is listed with the reason, also a file such as `PyProject.toml`, whose name is right but for its capitals. A project without a lock file
+shows what its manifest declares, without versions. For Go, `go.mod` is both: it names the modules a build needs with their versions, before Go 1.17 not all of them. `go.sum` is not read, since it also lists versions that are not used.
 
 `show` also lists the versions of tools the repository asks for, with the file that says so. They come from the
 files with versions of tools, `rust-version` in `Cargo.toml`, and `engines` and `packageManager` in
@@ -355,8 +354,7 @@ repository could not be read, after reading the others. From Windows it reads a 
 distro only while the distro is running.
 
 A package's origin is shown when it is not the public registry: another registry, git, a download
-address, a local folder, or "registry not known", which is what most pnpm packages, the packages of Yarn 2 and later and of Poetry, every Go module and every
-package of a project without a lock file get. A Go module that a `replace` line exchanges is shown as such, without a version.
+address, a local folder, or "registry not known", which is what most pnpm packages, the packages of Yarn 2 and later and of Poetry, every Go module and every package of a project without a lock file get, and those of `uv.lock` and `pylock.toml` when another index can stand in for PyPI. A Go module that a `replace` line names is shown as such, without a version.
 
 The registrations are in `repositories.json` beside the settings file, which you can also edit.
 `steward repo path` prints where it is. An unknown field, a missing `kind` or an invalid value stops
@@ -447,9 +445,9 @@ steward explain serde --repo my-app
 too. `updates` and `explain` contact nothing.
 
 For a package your projects ask for themselves steward shows the newest version their requirements allow, the
-newest of all, whether the locked version was withdrawn or deprecated, and the advisories that cover it. For the
+newest of all, whether the locked version was withdrawn or deprecated (not for Go, whose proxy does not say it), and the advisories that cover it. For the
 packages that only other packages need it asks OSV.dev alone, for their advisories. npm's peer dependencies
-count as such. For Python and Rust projects steward does not look at which Python or Rust a newer version needs, nor at uv's constraints and overrides. steward never changes a
+count as such. For Python, Rust and Go projects steward does not look at which Python, Rust or Go a newer version needs, nor at uv's constraints and overrides. steward never changes a
 repository and never updates its packages.
 
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
@@ -460,19 +458,19 @@ says why:
 - every package of a project with pnpm or with Yarn 2 or later, until you confirm with `steward repo add --public-npm-registry` or in the file
   that it uses npm's public registry, since their lock files do not say it;
 - every package of a Poetry project, until you confirm with `steward repo add --public-pypi` or in the file that it uses PyPI: `poetry.lock` names an index
-  only when it is another one. `uv.lock` and `pylock.toml` name it themselves, and there no confirmation makes up for it;
-- every package of a `uv.lock` or `pylock.toml`, when a `pyproject.toml` of the repository sets `proxy-index` for uv or could not be read, when there can be one in what was left out (a folder that could not be read, a repository over the limits, a professional folder inside), or when none is beside the lock file: another index can then have answered in the place of PyPI, and uv still writes PyPI's address;
+  only when it is another one. `uv.lock` names it for each package and `pylock.toml` can, and there no confirmation makes up for a missing one;
+- every package of a `uv.lock` or `pylock.toml`, when a `pyproject.toml` of the repository sets `proxy-index` for uv or could not be read, when there can be one in what was left out (a folder that could not be read, a repository over the limits, a professional folder inside; folders more than 8 levels down do not count), when there is a `uv.toml`, or when no `pyproject.toml` is beside the lock file: another index can then have answered in the place of PyPI, and uv still writes PyPI's address;
 - every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
-  public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones
+  public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones, also of another registered repository
   (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules
-  that a `replace` line exchanges;
+  that a `replace` line names, whatever version it names;
 - npm packages in the scope of your own packages (`@me/app` keeps `@me/lib` here), also of another registered
   repository, unless `--public-scope @me` or the file says that the scope is public;
 - npm packages in any scope, when one of your own could be hidden: a `package.json` or a lock file of npm, pnpm or Yarn could
   not be read, a line of Yarn 1's lock file is asked for by nobody steward read,
-  Yarn's lock file names a folder whose package can have another name, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
+  Yarn's lock file names a folder whose package can have another name, a lock file lists a folder steward did not read or does not accept, the repository is over the limits (folders more than 8 levels down do not count) or has a professional folder inside, or a registry stands in for
   npm's; `public_scopes` can name the public ones, such as `@types`;
-- every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not, unless
+- every Go module, when a `go.mod` or `go.work` could not be read, a `go.work` uses a folder that was not, or the repository is over the limits or has a professional folder inside, unless
   `public_scopes` names its owner;
 - every Go module and scoped npm package, while one of your registered repositories was last read by an earlier steward, unless
   `public_scopes` names its owner; the list names the command that reads that one again;
