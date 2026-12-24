@@ -1785,7 +1785,10 @@ Two rules were wrong each time, one of them only in what it recommended, and wer
 
 `steward-gui --help`, `--version` and a wrong option were started in a console without a window, and printed there.
 
-Not done: the window was not opened, so what its page draws of the new ecosystems was not seen. No real Yarn or Python project was read, and no repository on the distro's own disk. No source was asked about a package of the new ecosystems. The budgets were not measured again.
+The window was started twice with the made-up repositories, on a desktop of its own that is never shown. The first start took 20 screenshots, nearly all of the Repositories page; twelve were looked at, and Windows' log names no terminal for it. The second, `ui-automation.ps1`, has no result:
+the watcher beside it stops at every terminal, and after five minutes another program opened one for itself.
+
+Not done: the UI script with the new ecosystems. No real Yarn or Python project was read, and no repository on the distro's own disk. No source was asked about a package of the new ecosystems. The budgets were not measured again.
 
 ## Local validation on the development PC
 
