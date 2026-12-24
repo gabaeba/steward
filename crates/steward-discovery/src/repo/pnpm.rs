@@ -98,6 +98,9 @@ pub fn locks(files: &[(String, Vec<u8>)], covered: &mut HashSet<String>, out: &m
     for (path, (version, file)) in each(files, "pnpm-lock.yaml", out, lock_file) {
         let (scopes, unknown) = own_scopes(dir_of(path), &file);
         out.scopes.extend(scopes);
+        if let Some(all) = file.get("overrides") {
+            npm::local_scopes("", all, &Map::new(), &mut out.scopes);
+        }
         out.scopes_unknown |= unknown;
         covered.extend(out.attempt(path, |uses| project(path, version, &file, uses)));
     }

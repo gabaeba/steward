@@ -314,7 +314,7 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
         let pnpm = manifest.get("pnpm").and_then(|p| p.get("overrides"));
         let exchanged = [manifest.get("resolutions"), manifest.get("overrides"), pnpm];
         for all in exchanged.into_iter().flatten() {
-            local_scopes("", all, &mut out.scopes);
+            local_scopes("", all, manifest, &mut out.scopes);
         }
         if covered.contains(dir) {
             continue;
@@ -357,22 +357,50 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
 }
 
 /// The scopes of the packages that Yarn's `resolutions`, npm's `overrides` or pnpm's put a local folder in the place
-/// of. npm's stand in each other, and `.` there is the package itself. `key`: `@acme/b`, `a/**/@acme/b`,
-/// `a>@acme/b@1`; its last package counts.
-fn local_scopes(key: &str, to: &Value, out: &mut HashSet<String>) {
+/// of. npm's stand in each other, and `.` there is the package itself. A key can name more than that package
+/// (`a/**/@acme/b`, `a>@acme/b@>=1`), and every scope in it counts. `manifest`: what `$name` stands for.
+pub fn local_scopes(key: &str, to: &Value, manifest: &Object, out: &mut HashSet<String>) {
     match to {
-        Value::String(range) if declared_origin(key, range).1 == Origin::Path => {
-            let last = key.rsplit('>').next().unwrap_or(key);
-            let scope = last.rsplit('/').nth(1).filter(|s| s.starts_with('@'));
-            out.extend(scope.map(str::to_lowercase));
+        Value::String(range) => {
+            let own = |name: &str| {
+                let sections = SECTIONS.iter().filter_map(|(s, _)| manifest.get(*s));
+                let mut own = sections.filter_map(|s| s.get(name)?.as_str());
+                own.any(is_local)
+            };
+            if range.strip_prefix('$').map_or(is_local(range), own) {
+                // Each part once, or a key of nothing but `@` would take all memory.
+                let parts = key
+                    .rsplit_once('/')
+                    .map_or("", |(above, _)| above)
+                    .split('/');
+                let scopes = parts.filter_map(|p| p.rfind('@').map(|i| p[i..].to_lowercase()));
+                out.extend(scopes);
+            }
         }
         Value::Object(all) => {
             for (k, to) in all {
-                local_scopes(if k == "." { key } else { k }, to, out);
+                local_scopes(if k == "." { key } else { k }, to, manifest, out);
             }
         }
         _ => {}
     }
+}
+
+/// Whether a range is a folder or a file of this computer. Looks only at its start.
+fn is_local(range: &str) -> bool {
+    const STARTS: [&str; 9] = [
+        "file:",
+        "link:",
+        "workspace:",
+        "portal:",
+        "exec:",
+        ".",
+        "/",
+        "\\",
+        "~/",
+    ];
+    let drive = matches!(range.as_bytes(), [d, b':', ..] if d.is_ascii_alphabetic());
+    drive || STARTS.iter().any(|s| range.starts_with(s))
 }
 
 /// The real name of a declared package and where its range says it comes from.
@@ -382,8 +410,7 @@ pub fn declared_origin<'a>(name: &'a str, range: &'a str) -> (&'a str, Origin) {
         return (end.map_or(real, |(i, _)| &real[..i]), Origin::Unnamed);
     }
     let starts = |prefixes: &[&str]| prefixes.iter().any(|p| range.starts_with(p));
-    let drive = matches!(range.as_bytes(), [d, b':', b'/' | b'\\', ..] if d.is_ascii_alphabetic());
-    let origin = if drive || starts(&["file:", "link:", "workspace:", "portal:", ".", "/", "~/"]) {
+    let origin = if is_local(range) {
         Origin::Path
     } else if starts(&["git", "bitbucket:", "gist:", "ssh:"]) {
         Origin::Git

@@ -386,11 +386,16 @@ fn the_npm_scopes_of_the_repository_s_own_packages_are_kept() {
         r#""resolutions": {"**/@acme/ui": "file:../ui", "@types/node": "24.0.0"}"#,
         r#""overrides": {"web": {"@acme/ui": "file:../ui"}, "@types/node": "24.0.0"}"#,
         r#""overrides": {"@acme/ui@1": {".": "../ui", "@types/node": "24.0.0"}}"#,
-        r#""pnpm": {"overrides": {"@types/web@>1>@acme/ui@2": "link:../ui"}}"#,
+        r#""pnpm": {"overrides": {"web@>1>@acme/ui@>=2": "link:../ui"}}"#,
+        r#""overrides": {"@acme/ui@>=1.0.0": "exec:./ui.js"}"#,
+        r#""resolutions": {"@acme/ui@npm:>=1.0.0": "C:ui"}"#,
+        r#""devDependencies": {"ui": "file:../ui"}, "overrides": {"@acme/ui": "$ui"}"#,
     ] {
         let r = parsed(&[("package.json", &format!("{{{exchanged}}}"))]);
         assert_eq!(r.own_scopes, ["@acme"], "{exchanged}");
     }
+    let hostile = format!(r#"{{"overrides": {{"{}/x": "."}}}}"#, "@".repeat(100_000));
+    assert_eq!(parsed(&[("package.json", &hostile)]).own_scopes, [""; 0]);
 
     // pnpm's lock file has only the folders of the members.
     let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  a: {}\n";
@@ -414,6 +419,13 @@ fn the_npm_scopes_of_the_repository_s_own_packages_are_kept() {
     assert_eq!(
         (r.own_scopes, r.scopes_unknown),
         (vec!["@acme".into(), "@work".into()], false)
+    );
+    // A folder in the place of what only another package needs is under `overrides` alone.
+    let exchanged =
+        format!("{pnpm}overrides:\n  '@acme/ui': link:../ui\n  '@types/node': 24.0.0\n");
+    assert_eq!(
+        parsed(&[("pnpm-lock.yaml", &exchanged), top, a]).own_scopes,
+        ["@acme"]
     );
 
     // A key that is an address names no registry: each is judged by where it leads.
