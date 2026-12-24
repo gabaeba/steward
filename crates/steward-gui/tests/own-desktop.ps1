@@ -8,7 +8,7 @@ Everything the script opens, the steward window and native dialogs included, sta
 desktop: it cannot take the focus or cover anything on the desktop in use, so the script can run
 while somebody works. Two things do not stay there. System notifications, which is why the test scripts turn
 them off. And Windows Terminal, where it is the default: it opens on the desktop in use for every console program that is
-started with a console of its own, so a script must start such programs, steward-gui too, with -NoNewWindow.
+started with a console of its own, so a script must start such programs with -NoNewWindow. steward-gui was one until 2026-12-24.
 Prints the script's output when it ends and exits with its code. Windows PowerShell 5.1.
 
 .PARAMETER Script

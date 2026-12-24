@@ -61,6 +61,7 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
 - `steward data delete` keeps `repositories.json` and `files.json` and says so.
+- On Windows `steward-gui` is a window program and no longer a console program, so Windows opens no terminal beside it.
 
 ## [0.2.0] - 2026-12-22
 

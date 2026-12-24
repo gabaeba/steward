@@ -146,7 +146,7 @@ try {
     }
 
     $started = Get-Date
-    # -NoNewWindow: steward-gui is a console program. With a console of its own, Windows Terminal, where it is the default, opens for it on the desktop in use.
+    # -NoNewWindow: a build from before 2026-12-24 is a console program. With a console of its own, Windows Terminal, where it is the default, opens for it on the desktop in use.
     $proc = Start-Process -FilePath $gui -NoNewWindow -PassThru -ArgumentList @(
         '--display', "$Display", '--no-activate', '--db', "`"$db`"", '--config', "`"$config`"")
     $null = $proc.Handle   # keeps ExitCode readable

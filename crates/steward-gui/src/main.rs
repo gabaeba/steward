@@ -5,7 +5,12 @@
 //! package manager only for an action prepared for approval, after Approve and run, through the
 //! same `steward_app::apply` code as `steward apply`.
 
+// Windows opens a terminal beside a console program that was started from Explorer. Not in tests: cargo would
+// not show what they print.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::Parser;
 use gpui::{
@@ -44,8 +49,42 @@ struct Args {
     no_activate: bool,
 }
 
-fn main() -> anyhow::Result<()> {
-    let args = Args::parse();
+#[cfg(windows)]
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn AttachConsole(process: u32) -> i32;
+    fn FreeConsole() -> i32;
+}
+
+/// Runs `say`, which prints. A window program of Windows has no console, so for that time it uses the one of
+/// the terminal that started it, if there is one. Not longer: closing that terminal would close the window.
+fn in_terminal<T>(say: impl FnOnce() -> T) -> T {
+    #[cfg(windows)]
+    const PARENT: u32 = u32::MAX;
+    // SAFETY: it takes a number and touches no memory of this process.
+    #[cfg(windows)]
+    let attached = unsafe { AttachConsole(PARENT) } != 0;
+    let said = say();
+    #[cfg(windows)]
+    if attached {
+        // SAFETY: it takes nothing and touches no memory of this process.
+        unsafe { FreeConsole() };
+    }
+    said
+}
+
+fn main() -> ExitCode {
+    let args = Args::try_parse().unwrap_or_else(|e| in_terminal(|| e.exit()));
+    match run(args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            in_terminal(|| eprintln!("Error: {e:?}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: Args) -> anyhow::Result<()> {
     let db = match args.db {
         Some(p) => p,
         None => steward_app::default_db()?,
@@ -84,10 +123,12 @@ fn main() -> anyhow::Result<()> {
             let displays = cx.displays();
             let id = displays.get(n).map(|d| d.id());
             if id.is_none() {
-                eprintln!(
-                    "steward-gui: no display {n} ({} found, numbered from 0); using the default",
-                    displays.len()
-                );
+                let found = displays.len();
+                in_terminal(|| {
+                    eprintln!(
+                        "steward-gui: no display {n} ({found} found, numbered from 0); using the default"
+                    );
+                });
             }
             id
         });

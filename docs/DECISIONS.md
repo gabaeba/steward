@@ -704,6 +704,12 @@ Decided while building M7 (2026-12-17):
   preview, Clear cached responses, Show beta and nightly, and a way to ask again
   before answers expire (the CLI's `--refresh`).
 
+Changed on 2026-12-24: on Windows `steward-gui` is built as a window program (`windows_subsystem`). Windows gives a
+console program a terminal of its own whenever something else than a terminal starts it, such as Explorer or
+the Start menu. For what it prints (`--help`, `--version`, an error) it attaches to the console of the terminal that started
+it (`AttachConsole`) and lets go of it right after, since closing that terminal would close the window too. Those two
+calls are declared by hand, which needs no crate. The programs steward starts were started without a window before, so none of them opens one now.
+
 ## ADR-024: Settings file
 
 Status: accepted with M4 (2026-12-16).

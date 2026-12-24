@@ -649,3 +649,6 @@ steward-gui --display 1 --no-activate
 
 It accepts `--db` and `--config` like `steward`. `--display <n>` picks the monitor,
 counted from 0, and `--no-activate` opens the window without taking the focus.
+
+On Windows a terminal does not wait for the window, so what `--help`, `--version` or a wrong option
+prints stands after the next prompt. Press Enter to get a new one.
