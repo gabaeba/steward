@@ -869,7 +869,8 @@ pytest = [{ version = "~8.4", python = ">=3.10" }, { version = "8.3.*", python =
     let r = parsed(&[("poetry.lock", &lock)]);
     let p = &r.projects[0];
     assert!(p.covers_others && p.unread == ["."] && p.direct() == 0);
-    let note = "poetry.lock: what the project asks for itself or sets for uv, since no pyproject.toml beside it was read";
+    let note =
+        "poetry.lock: what the project asks for itself, since no pyproject.toml beside it was read";
     assert_eq!(left_out(&r), [note]);
     assert!(!r.scopes_unknown && !r.module_owners_unknown);
 }
@@ -3260,12 +3261,12 @@ fn a_pyproject_that_was_not_read_could_have_named_another_index() {
     let large = format!("#{}", " ".repeat(1 << 20));
     for (other, content, origin, notes) in [
         ("pyproject.toml", "", Origin::Public, 0),
-        ("pyproject.toml", proxy, Origin::Unnamed, 1),
-        ("pyproject.toml", "<<<<<<< HEAD\n", Origin::Unnamed, 1),
-        ("pyproject.toml", &large, Origin::Unnamed, 1),
+        ("pyproject.toml", proxy, Origin::Unnamed, 2),
+        ("pyproject.toml", "<<<<<<< HEAD\n", Origin::Unnamed, 2),
+        ("pyproject.toml", &large, Origin::Unnamed, 2),
         // `uv export -o` writes a pylock.toml to any other folder.
-        ("y/pyproject.toml", proxy, Origin::Unnamed, 1),
-        ("y/z/pyproject.toml", &large, Origin::Unnamed, 1),
+        ("y/pyproject.toml", proxy, Origin::Unnamed, 2),
+        ("y/z/pyproject.toml", &large, Origin::Unnamed, 2),
         ("1/2/3/4/5/6/7/8/9/pyproject.toml", proxy, Origin::Public, 1),
     ] {
         let t = Temp::new();
@@ -3275,7 +3276,28 @@ fn a_pyproject_that_was_not_read_could_have_named_another_index() {
         let r = read_host(&t.path(), &[]).unwrap();
         assert_eq!(r.projects[0].packages[0].origin, origin, "{other}");
         assert_eq!(r.left_out.len(), notes, "{:?}", r.left_out);
+        assert_eq!(
+            origin == Origin::Unnamed,
+            left_out(&r)
+                .iter()
+                .any(|l| l.starts_with("x/uv.lock: which index")),
+            "the list says why"
+        );
         holds_no_address(&r);
+    }
+    // The standard's lock file, and none beside it.
+    let alone = "lock-version = \"1.0\"\n[[packages]]\nname = \"a\"\nversion = \"1\"\nindex = \"https://pypi.org/simple\"\n";
+    let r = parsed(&[("pylock.toml", alone)]);
+    assert_eq!(r.projects[0].packages[0].origin, Origin::Unnamed);
+    // Windows opens this one for `pyproject.toml`, and macOS as a rule.
+    if cfg!(any(windows, target_os = "macos")) {
+        let t = Temp::new();
+        t.write("repo/x/uv.lock", lock);
+        t.write("repo/x/pyproject.toml", "");
+        t.write("repo/PyProject.toml", proxy);
+        let r = read_host(&t.path(), &[]).unwrap();
+        assert_eq!(r.projects[0].packages[0].origin, Origin::Unnamed);
+        assert!(left_out(&r)[0].starts_with("pyproject.toml: its name is written"));
     }
 }
 

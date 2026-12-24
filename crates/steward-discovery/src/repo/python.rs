@@ -22,9 +22,10 @@ const PYPI_FILES: &str = "https://files.pythonhosted.org/";
 /// Any version, for a requirement that names none.
 const ANY: &str = "*";
 const NO_MANIFEST: &str =
-    "what the project asks for itself or sets for uv, since no pyproject.toml beside it was read";
-const PROXY: &str = "its proxy-index of uv: with one, another index can answer in the place of PyPI, so no package of a \
-                     uv.lock or pylock.toml counts as public";
+    "what the project asks for itself, since no pyproject.toml beside it was read";
+const PROXY: &str = "its proxy-index of uv, which puts another index in the place of PyPI";
+const NO_INDEX: &str = "which index its packages are from: another one can stand in for PyPI, since a pyproject.toml sets a \
+                        proxy-index for uv, was not read or can be in what was left out, or none is beside it";
 
 type Manifests<'a> = HashMap<&'a str, Table>;
 
@@ -219,20 +220,23 @@ fn remote(address: &Value) -> bool {
 /// Whether a package comes from a file or a folder on this computer, or from a place of a shape steward does not know.
 /// What it needs is in the lock file too.
 fn local(package: &Table) -> bool {
+    let addresses = |t: &Table| -> Vec<bool> {
+        let keys = ["url", "registry", "git"];
+        keys.iter().filter_map(|k| t.get(*k)).map(remote).collect()
+    };
     let here = |v: &Value| {
-        let place = |t: &Table| {
-            let addresses = ["url", "registry", "git"];
-            let mut addresses = addresses.iter().filter_map(|k| t.get(*k));
-            t.contains_key("path") || addresses.any(|a| !remote(a))
-        };
+        let place = |t: &Table| t.contains_key("path") || addresses(t).contains(&false);
         v.as_table().is_none_or(place)
     };
+    let unknown = |v: &Value| v.as_table().is_some_and(|t| addresses(t).is_empty());
     let one = |v| std::slice::from_ref(v);
     let wheels = package.get("wheels");
     let wheels = wheels.map_or(&[][..], |w| w.as_array().map_or(one(w), Vec::as_slice));
     let places = ["source", "sdist", "archive", "vcs"];
     let mut places = places.iter().filter_map(|p| package.get(*p)).chain(wheels);
-    places.any(here) || package.get("index").is_some_and(|i| !remote(i))
+    places.any(here)
+        || package.get("source").is_some_and(unknown)
+        || package.get("index").is_some_and(|i| !remote(i))
 }
 
 /// A version as long as one can be. A longer one is none, and comparing it would take long.
@@ -441,14 +445,13 @@ fn uv_project(
                 members.push((member, uv_declared(p)));
                 continue;
             }
+            folders.outside = true;
         }
         let origin = match own {
             Some(_) => Origin::Path,
             None => uv_origin(p, proxied),
         };
-        let elsewhere = ["registry", "git", "url"];
-        let elsewhere = source.is_some_and(|s| elsewhere.iter().any(|k| s.contains_key(*k)));
-        folders.outside |= !elsewhere || local(p);
+        folders.outside |= source.is_none() || local(p);
         found.push(Package {
             name: pep503(name),
             version: version_of(p),
@@ -623,11 +626,11 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
     }
     let mut covered: HashSet<String> = HashSet::new();
     for (path, file) in each(files, "uv.lock", out, uv_file) {
-        let alone = !manifests.contains_key(dir_of(path));
-        if alone {
-            out.left_out.push(LeftOut::new(path, NO_MANIFEST));
+        let proxied = proxied || !manifests.contains_key(dir_of(path));
+        if proxied {
+            out.left_out.push(LeftOut::new(path, NO_INDEX));
         }
-        covered.extend(out.attempt(path, |uses| uv_project(path, &file, proxied || alone, uses)));
+        covered.extend(out.attempt(path, |uses| uv_project(path, &file, proxied, uses)));
     }
     for (name, manager, parse) in [
         ("poetry.lock", Manager::Poetry, poetry_file as fn(&str) -> _),
@@ -639,6 +642,9 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                 out.left_out.push(LeftOut::new(path, NO_MANIFEST));
             }
             let proxied = proxied || manifest.is_none();
+            if proxied && manager == Manager::Python {
+                out.left_out.push(LeftOut::new(path, NO_INDEX));
+            }
             covered.extend(out.attempt(path, |uses| {
                 flat_project(manager, path, &file, manifest, proxied, uses)
             }));

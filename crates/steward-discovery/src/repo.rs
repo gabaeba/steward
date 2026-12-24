@@ -91,6 +91,8 @@ const CHANGED: &str = "it could not be read, or changed while it was read";
 const NOT_REGULAR: &str = "not a regular file on this disk";
 const ODD_PATH: &str = "a path steward does not accept";
 const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
+const OTHER_CASE: &str =
+    "its name is written with other capitals; steward reads it only when it is written like this";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
 const TOO_MANY_FOLDERS: &str = "only the first 20000 folders were searched";
 const PROFESSIONAL: &str = "registered as professional, not read";
@@ -546,6 +548,19 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
         for e in names.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
             let Ok(kind) = e.file_type() else { continue };
+            // Where the case of a name does not matter, tools open `Cargo.TOML` too.
+            let other_case = |(n, _): &&(&str, u64)| {
+                cfg!(any(windows, target_os = "macos"))
+                    && !kind.is_dir()
+                    && *n != name
+                    && n.eq_ignore_ascii_case(&name)
+                    && !is_version_file(n)
+            };
+            if let Some((n, _)) = FILES.iter().find(other_case) {
+                out.notes
+                    .push(LeftOut::new(format!("{prefix}{n}"), OTHER_CASE));
+                continue;
+            }
             let path = format!("{prefix}{name}");
             if is_git(&name) {
                 git = true;

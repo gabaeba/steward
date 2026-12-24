@@ -461,7 +461,7 @@ says why:
   that it uses npm's public registry, since their lock files do not say it;
 - every package of a Poetry project, until you confirm with `steward repo add --public-pypi` or in the file that it uses PyPI: `poetry.lock` names an index
   only when it is another one. `uv.lock` and `pylock.toml` name it themselves, and there no confirmation makes up for it;
-- every package of a `uv.lock` or `pylock.toml`, when a `pyproject.toml` anywhere in the repository sets `proxy-index` for uv or could not be read, or none is beside the lock file: another index can then have answered in the place of PyPI, and uv still writes PyPI's address. The list names the file;
+- every package of a `uv.lock` or `pylock.toml`, when a `pyproject.toml` of the repository sets `proxy-index` for uv or could not be read, when there can be one in what was left out (a folder that could not be read, a repository over the limits, a professional folder inside), or when none is beside the lock file: another index can then have answered in the place of PyPI, and uv still writes PyPI's address;
 - every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
   public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones
   (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules

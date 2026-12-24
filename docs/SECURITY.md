@@ -283,7 +283,7 @@ What is sent (ADR-032):
 - No name from a project with pnpm or with Yarn 2 or later without `"public_npm_registry": true` in the repository's entry, because their lock
   files do not say which registry was used. `.yarnrc.yml` would, and is never opened, since it can hold a token.
 - No name from a Poetry project without `"public_pypi": true` in the repository's entry, because poetry.lock names an index only when it is another one, and then none with
-  a source. From `uv.lock` and `pylock.toml` only packages whose index is `https://pypi.org/simple` and whose files are all on files.pythonhosted.org, and none when any `pyproject.toml` of the repository sets a proxy index of uv or was not read, or none is beside the lock file.
+  a source. From `uv.lock` and `pylock.toml` only packages whose index is `https://pypi.org/simple` and whose files are all on files.pythonhosted.org, and none when a `pyproject.toml` of the repository sets a proxy index of uv, was not read or could be in what was left out, or none is beside the lock file.
 - No Go module without `"public_go_modules": true` in the repository's entry, because no file of Go's says whether a module is public. With it
   still none that a `replace` line exchanges, for a folder or another module, and none in a repository with a `go.mod` or `go.work` that was not read, or whose
   `go.work` uses a folder that was not, unless `"public_scopes"` names the module's owner. What a `replace` line puts in the place of a module is not kept at all.
@@ -750,7 +750,7 @@ and cannot change a classification or start an action.
   reading, and `steward check --repo` lists and sends those that look public.
 - The other members of a personal repository can name a professional folder's package in their own
   manifests. That name stays, as a local folder's.
-- uv writes PyPI's addresses into `uv.lock` also when a proxy index answers in its place. steward sees one that a `pyproject.toml` of the repository sets, and not one in `uv.toml`, which it does not open, in a folder above the registered one, or in the environment. A private
+- uv writes PyPI's addresses into `uv.lock` also when a proxy index answers in its place. steward sees one that a `pyproject.toml` of the repository sets, and not one in `uv.toml`, which it does not open, in the environment, in a folder above the registered one, or in one steward does not search: another repository, more than 8 levels down, or with a name such as `vendor`. The last matters only for a `pylock.toml` written from there to another folder. A private
   package only such a proxy has would look public. With `public_pypi` the same holds for whatever stands in for PyPI in a Poetry project.
 - With `public_npm_registry` a package of Yarn 2 or later is sent when it is asked of the registry that is set. When `.yarnrc.yml` sets another one for a
   scope and its addresses look like npm's, the lock file does not show it. Yarn 1's address can come from a registry that hands on npm's addresses, as with npm.

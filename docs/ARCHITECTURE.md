@@ -518,7 +518,7 @@ A reading (`repos::scan`, `steward repo scan`):
 3. The listing. The host walks with `read_dir` and never enters a link or a junction; a distro runs
    `LIST_SCRIPT` (`find` with `-printf`, NUL-separated, on one file system, kept out of withheld folders
    by `-ipath` arguments). Both give entries of path, kind (file, link, `.git`, other) and size. A
-   Windows file that is only in the cloud is "other", and such a folder is not entered. The host's walk
+   Windows file that is only in the cloud is "other", and such a folder is not entered. On Windows and macOS a file written `PyProject.toml` is named and not read, since other tools open it for `pyproject.toml`. The host's walk
    stops after 20,000 folders and says so; `find` is bounded by the 15 s timeout, and a listing as long
    as the output `exec` takes is refused, since its end may be missing.
 4. The choice. `select` is pure and alone decides what is opened. It checks every path again

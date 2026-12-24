@@ -3114,6 +3114,10 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         ("source = { registry = \"../wheels\" }", &all[1..]),
         ("source = { path = \"x.whl\" }", &all[1..]),
         ("source = { path = 1 }", &all[1..]),
+        (
+            "source = { registry = \"https://pypi.org/simple\", editable = \"../x\" }",
+            &all[1..],
+        ),
         ("source = { new = \"form\" }", &all[1..]),
         ("", &all[1..]),
         ("source = { git = \"FILE:///home/me/x#1\" }", &all[1..]),
@@ -3243,6 +3247,7 @@ fn a_package_of_poetry_is_sent_only_after_the_confirmation() {
         (source("url", "https://a.example/x.whl"), &all),
         (source("new", "https://a.example/x"), &all),
         ("source = 1".into(), &all[1..]),
+        ("source = {}".into(), &all[1..]),
         (source("git", "../x"), &all[1..]),
         (source("git", "C:/x"), &all[1..]),
         (source("git", "file:///home/me/x"), &all[1..]),
