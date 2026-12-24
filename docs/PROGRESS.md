@@ -1817,7 +1817,10 @@ What was compared, all offline:
 What was tried with real repositories, with a temporary database and settings file: this one, another one of Rust, one with Go and npm, and one of Unity from Windows, and the one with Go once more as `/mnt/c/...` in the distro. Reading all five took 2.1 s in one run of a development build, and `git status` said the same before and after in each. A plain search of the
 files finds 5, 4, 18 and no actions in the four, each counted once for a file and a reference, and steward lists exactly those. It also lists five images, four in a Dockerfile and a Compose file of the one with Go, and one in a Compose file of the one of Unity,
 which are those the lines of the three files name, without the stages, the image a service builds and the host of a registry that can be private. The one of Unity no longer shows the 35 packages of Unity's cache as projects.
-Without the confirmation the list of a dry run held no action, and with it the 11 different ones of all repositories. No list was sent.
+Without the confirmation the list of a dry run held no action, and with it the 11 different ones of all repositories.
+
+One real check was sent, for this repository and the one with Go and npm, from a temporary database: 11 requests to GitHub's API, one for the tags of each action, 23 to OSV.dev, 28 to crates.io's index, five to npm's registry and three to github.com for steward's own latest version, in 62 s. No newer version was known of any of the actions. Of one of them the advisories are "not known", since GitHub writes its name with other capitals. The answers were compared with no other source.
+A dry run right after it had no name left to ask about. No release notes of an action were asked for, since none had a newer version. The images and the Go modules stayed in the list of what is not sent.
 
 The page and the commands say the same: a program built from the window's own model was compared with the commands on six databases, one of them with seven made-up repositories with actions and images, 782 comparisons, and none differed.
 
@@ -1827,7 +1830,10 @@ GitHub and OSV.dev were asked by hand about public actions only, to learn what t
 
 Each part was reviewed in a fresh context before its push, and so were its fixes, but for two corrected texts. Among the worst findings were a folder named `action.yml` that hid an npm scope, a key of an override that took all memory, an old advisory record that decided "nothing listed", and a private host behind another one in the name of an image.
 
-Not done: the window was not opened, and no check with actions was sent. No real repository with `actions.lock` was read, and none on the distro's own disk. The budgets were not measured again.
+The window was started twice with the seven made-up repositories, on a desktop of its own that is never shown, and Windows' log names no terminal for either start. The first start took 20 screenshots, nearly all of the Repositories page; thirteen were looked at. The second was `ui-automation.ps1`. It opened every repository and the list of an online check, cancelled it, and found the database unchanged and no
+connection. 35 of its checks failed, all of them about what the environment selector and other pages show or do only after a scan: the made-up database has none. Those pages were not tried again.
+
+Not done: no real repository with `actions.lock` was read, and none on the distro's own disk. The budgets were not measured again.
 
 ## Local validation on the development PC
 
