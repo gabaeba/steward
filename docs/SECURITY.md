@@ -234,7 +234,7 @@ What is read:
   `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`, `poetry.lock` and
   `pylock.toml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
   `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`, `site-packages`,
-  `target`, `vendor`, `dist` and folders of test data are skipped, other repositories inside it are skipped
+  `target`, `vendor`, `dist`, Unity's `Library/PackageCache` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
   folder is left alone.
 - In a WSL distro steward runs only `/bin/sh` with its own fixed scripts, which use `find`, `readlink`,

@@ -132,8 +132,15 @@ pub(crate) fn larger_than(bytes: u64) -> String {
     }
 }
 
-fn skipped(folder: &str) -> bool {
-    folder.starts_with('.') || SKIPPED.iter().any(|s| s.eq_ignore_ascii_case(folder))
+/// Whether steward does not enter the folder at `path`, below the repository: by its name, or because Unity fills it
+/// with packages it downloads.
+fn closed(path: &str) -> bool {
+    let name = file_name(path);
+    let mut last = path.rsplit('/');
+    let unity = ["PackageCache", "Library"]
+        .iter()
+        .all(|n| last.next().is_some_and(|p| p.eq_ignore_ascii_case(n)));
+    name.starts_with('.') || SKIPPED.iter().any(|s| s.eq_ignore_ascii_case(name)) || unity
 }
 
 /// Git's own name for its folder, without case as on Windows.
@@ -594,7 +601,7 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
                     size: meta.map_or(0, |m| m.len()),
                 });
             // Not a link to a folder: that is a link and nothing else.
-            } else if kind.is_dir() && !skipped(&name) && !withheld.holds(&path) {
+            } else if kind.is_dir() && !closed(&path) && !withheld.holds(&path) {
                 if e.metadata().is_ok_and(|m| on_this_disk(&m)) {
                     below.push((e.path(), format!("{path}/"), level + 1));
                 } else {
@@ -680,10 +687,10 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     // In another repository, a skipped folder or one that may not be read.
     let hidden = |path: &str| {
         let mut above = path.match_indices('/').map(|(i, _)| &path[..i]);
-        withheld.holds(path) || above.any(|f| nested.contains(f) || skipped(file_name(f)))
+        withheld.holds(path) || above.any(|f| nested.contains(f) || closed(f))
     };
     for folder in &nested {
-        if !hidden(folder) && !skipped(file_name(folder)) {
+        if !hidden(folder) && !closed(folder) {
             out.left_out.push(LeftOut::new(
                 *folder,
                 "another repository; register it by itself to read it",
@@ -836,7 +843,8 @@ pub const LIST_SCRIPT: &str = concat!(
 exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -iname .git -printf '%y %s %P\0' -prune \) -o \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
-     -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \) -prune \) -o \
+     -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \
+     -o -ipath '*/Library/PackageCache' \) -prune \) -o \
   \( \( -type d -o -iname Cargo.toml -o -iname Cargo.lock -o -iname package.json \
      -o -iname package-lock.json -o -iname pnpm-lock.yaml -o -iname yarn.lock \
      -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock -o -iname uv.toml \

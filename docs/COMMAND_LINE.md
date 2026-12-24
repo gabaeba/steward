@@ -339,7 +339,7 @@ In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `pack
 `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`,
 `poetry.lock` and `pylock.toml`, and those that name the versions of tools:
 `rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
-hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, folders of test data, links and other
+hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, Unity's `Library/PackageCache`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3,
 `pnpm-lock.yaml` version 9, the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
 `requirements.txt`, are not read. It never opens `.yarnrc.yml` and `uv.toml`, which can hold a token, and only says that a `uv.toml` is there. What it left out is listed with the reason, also a file such as `PyProject.toml`, whose name is right but for its capitals. A project without a lock file

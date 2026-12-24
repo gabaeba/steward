@@ -2727,6 +2727,8 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "requirements.txt",
         "pylock.dev.toml",
         "venv/Lib/site-packages/x/yarn.lock",
+        "Library/PackageCache/x/package.json",
+        "game/library/packagecache/x/package.json",
         ".nvmrc.bak",
         ".cache/.nvmrc",
         "node_modules/x/.tool-versions",
@@ -2747,6 +2749,8 @@ fn only_listed_names_at_plain_paths_are_selected() {
     let good = [
         "Cargo.lock",
         "Cargo.toml",
+        "Library/x/package.json",
+        "PackageCache/x/package.json",
         "a/b/package-lock.json",
         "a/package.json",
         "go.mod",
@@ -2988,6 +2992,7 @@ fn only_the_listed_files_of_the_repository_itself_are_read() {
         "a/fixtures",
         "a/__fixtures__",
         "a/testdata",
+        "a/Library/PackageCache/x",
         ".hidden",
         "nested",
         "nested/below",
@@ -3776,7 +3781,13 @@ async fn the_scripts_read_only_what_they_should() {
 
     // The listing script by itself, whatever is filtered later. Its patterns ignore case and take
     // the characters of a pattern as they are.
-    for folder in ["Client [x]*?", "client xyz", "Node_Modules", "Sub/.Git"] {
+    for folder in [
+        "Client [x]*?",
+        "client xyz",
+        "Node_Modules",
+        "Sub/.Git",
+        "library/PackageCache",
+    ] {
         t.write(&format!("repo/{folder}/package.json"), &manifest(MARKER));
     }
     let withheld = ["client [X]*?".to_string()];
@@ -3817,6 +3828,7 @@ async fn the_scripts_read_only_what_they_should() {
             "go.work",
             "inside",
             "inside/package.json",
+            "library",
             "nested",
             "nested/.git",
             "nested/.nvmrc",
