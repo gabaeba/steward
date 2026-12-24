@@ -449,7 +449,7 @@ too. `updates` and `explain` contact nothing.
 For a package your projects ask for themselves steward shows the newest version their requirements allow, the
 newest of all, whether the locked version was withdrawn or deprecated, and the advisories that cover it. For the
 packages that only other packages need it asks OSV.dev alone, for their advisories. npm's peer dependencies
-count as such. For Python and Rust projects steward does not look at which Python or Rust a newer version needs. steward never changes a
+count as such. For Python and Rust projects steward does not look at which Python or Rust a newer version needs, nor at uv's constraints and overrides. steward never changes a
 repository and never updates its packages.
 
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
@@ -461,6 +461,7 @@ says why:
   that it uses npm's public registry, since their lock files do not say it;
 - every package of a Poetry project, until you confirm with `steward repo add --public-pypi` or in the file that it uses PyPI: `poetry.lock` names an index
   only when it is another one. `uv.lock` and `pylock.toml` name it themselves, and there no confirmation makes up for it;
+- every package of a `uv.lock` or `pylock.toml`, when a `pyproject.toml` anywhere in the repository sets `proxy-index` for uv or could not be read, or none is beside the lock file: another index can then have answered in the place of PyPI, and uv still writes PyPI's address. The list names the file;
 - every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
   public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones
   (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules

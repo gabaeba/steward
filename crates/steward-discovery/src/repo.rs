@@ -405,7 +405,10 @@ fn reading(
         mut scopes_unknown,
         mut module_owners_unknown,
         mut demands,
-    } = parse(&files);
+    } = parse_beside(
+        &files,
+        !withheld.is_empty() || left_out.iter().any(|l| hides(l, &["pyproject.toml"])),
+    );
     // One for `.` stands for all: there were too many.
     if let Some(all) = demands
         .as_mut()
@@ -1043,10 +1046,15 @@ fn parse_frames(mut bytes: &[u8], files: &[&str]) -> Result<Vec<Result<Vec<u8>, 
 /// each key, so about 6,600 levels from a few hundred bytes, and reads and drops them recursively.
 /// That overflows a usual stack, which ends the process.
 pub fn parse(files: &[(String, Vec<u8>)]) -> Reading {
+    parse_beside(files, false)
+}
+
+/// `manifest_hidden`: see [`Parsed`].
+fn parse_beside(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn_scoped(scope, || parse_here(files))
+            .spawn_scoped(scope, || parse_here(files, manifest_hidden))
             .ok()
             .and_then(|t| t.join().ok())
     })
@@ -1058,8 +1066,11 @@ pub fn parse(files: &[(String, Vec<u8>)]) -> Reading {
     })
 }
 
-fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
-    let mut out = Parsed::default();
+fn parse_here(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
+    let mut out = Parsed {
+        manifest_hidden,
+        ..Parsed::default()
+    };
     cargo::projects(files, &mut out);
     let mut covered = HashSet::new();
     npm::locks(files, &mut covered, &mut out);
@@ -1100,6 +1111,8 @@ struct Parsed {
     scopes_unknown: bool,
     /// There can be more owners of Go modules.
     module_owners_unknown: bool,
+    /// There can be a `pyproject.toml` that is not among the files.
+    manifest_hidden: bool,
     /// The manifests that were read, by their name and folder.
     manifests: HashSet<(&'static str, String)>,
     demands: Vec<Demand>,

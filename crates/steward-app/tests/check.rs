@@ -3106,8 +3106,6 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         ),
         ("source = { git = \"https://a.example/x#1\" }", &all),
         ("source = { url = \"https://a.example/x.whl\" }", &all),
-        ("source = { new = \"form\" }", &all),
-        ("", &all),
         (
             "source = { registry = \"https://pypi.org/simple\" }\nsdist = { url = \"https://a.example/x.tar.gz\" }",
             &all,
@@ -3115,6 +3113,10 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         // With one of these the others can be what it needs.
         ("source = { registry = \"../wheels\" }", &all[1..]),
         ("source = { path = \"x.whl\" }", &all[1..]),
+        ("source = { path = 1 }", &all[1..]),
+        ("source = { new = \"form\" }", &all[1..]),
+        ("", &all[1..]),
+        ("source = { git = \"FILE:///home/me/x#1\" }", &all[1..]),
         ("source = { editable = \"../x\" }", &all[1..]),
         ("source = { editable = \"x\" }", &all[1..]),
         // The project itself.
@@ -3139,14 +3141,13 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         sent(&[("uv.lock", &plain), ("pyproject.toml", proxy)]),
         [""; 0]
     );
-    // uv takes that setting from a folder above too. One beside or below it says nothing.
+    // One in any other folder can stand for this one too, and one that could not be read can name an index.
     let below = [("x/uv.lock", plain.as_str()), ("x/pyproject.toml", "")];
-    assert_eq!(
-        sent(&[&below[..], &[("pyproject.toml", proxy)]].concat()),
-        [""; 0]
-    );
-    for elsewhere in ["y/pyproject.toml", "x/lib/pyproject.toml"] {
-        assert_eq!(sent(&[&below[..], &[(elsewhere, proxy)]].concat()), all);
+    for other in ["pyproject.toml", "y/pyproject.toml", "x/lib/pyproject.toml"] {
+        assert_eq!(sent(&[&below[..], &[(other, "")]].concat()), all);
+        for content in [proxy, "<<<<<<< HEAD"] {
+            assert_eq!(sent(&[&below[..], &[(other, content)]].concat()), [""; 0]);
+        }
     }
     // A member that was read asks for it, and the top was not read, so nobody knows of a proxy.
     let member = plain.replace("virtual = \".\"", "editable = \"lib\"");
@@ -3238,9 +3239,14 @@ fn a_package_of_poetry_is_sent_only_after_the_confirmation() {
         // Named in this way it is an index somebody set up, whatever its address.
         (source("legacy", "https://pypi.org/simple"), &all),
         (source("git", "https://a.example/x.git"), &all),
+        (source("git", "git@a.example:me/x.git"), &all),
         (source("url", "https://a.example/x.whl"), &all),
-        (source("new", "x"), &all),
-        ("source = 1".into(), &all),
+        (source("new", "https://a.example/x"), &all),
+        ("source = 1".into(), &all[1..]),
+        (source("git", "../x"), &all[1..]),
+        (source("git", "C:/x"), &all[1..]),
+        (source("git", "file:///home/me/x"), &all[1..]),
+        (source("url", "git+file:///home/me/x"), &all[1..]),
         (source("directory", "../x"), &all[1..]),
         (source("directory", "x"), &all[1..]),
         (source("file", "x.whl"), &all[1..]),

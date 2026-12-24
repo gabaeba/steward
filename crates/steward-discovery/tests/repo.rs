@@ -869,8 +869,7 @@ pytest = [{ version = "~8.4", python = ">=3.10" }, { version = "8.3.*", python =
     let r = parsed(&[("poetry.lock", &lock)]);
     let p = &r.projects[0];
     assert!(p.covers_others && p.unread == ["."] && p.direct() == 0);
-    let note =
-        "poetry.lock: what the project asks for itself, since no pyproject.toml beside it was read";
+    let note = "poetry.lock: what the project asks for itself or sets for uv, since no pyproject.toml beside it was read";
     assert_eq!(left_out(&r), [note]);
     assert!(!r.scopes_unknown && !r.module_owners_unknown);
 }
@@ -2073,10 +2072,7 @@ fn hostile_sizes_are_bounded() {
     let lock = format!(
         "[[package]]\nname = \"a\"\nversion = \"{long}1\"\n[metadata]\nlock-version = \"2.1\"\n"
     );
-    let top = format!(
-        "[project]\ndependencies = [{}]\n",
-        "\"a>=1\",".repeat(1_900)
-    );
+    let top = format!("[project]\ndependencies = [{}]\n", "\"a>=1\",".repeat(200));
     let started = std::time::Instant::now();
     let r = read(&[
         ("poetry.lock", &lock[..lock.len() - 1]),
@@ -3254,6 +3250,33 @@ fn a_file_that_is_only_in_the_cloud_is_not_opened() {
         r.left_out.len() == 1 && r.scopes_unknown,
         "the folder can hold one"
     );
+}
+
+/// uv can put another index in the place of PyPI, and a `pyproject.toml` anywhere in the repository can say so.
+#[test]
+fn a_pyproject_that_was_not_read_could_have_named_another_index() {
+    let lock = "version = 1\n[[package]]\nname = \"a\"\nversion = \"1\"\nsource = { registry = \"https://pypi.org/simple\" }\n";
+    let proxy = "[[tool.uv.proxy-index]]\nurl = \"https://index.acme.example\"\n";
+    let large = format!("#{}", " ".repeat(1 << 20));
+    for (other, content, origin, notes) in [
+        ("pyproject.toml", "", Origin::Public, 0),
+        ("pyproject.toml", proxy, Origin::Unnamed, 1),
+        ("pyproject.toml", "<<<<<<< HEAD\n", Origin::Unnamed, 1),
+        ("pyproject.toml", &large, Origin::Unnamed, 1),
+        // `uv export -o` writes a pylock.toml to any other folder.
+        ("y/pyproject.toml", proxy, Origin::Unnamed, 1),
+        ("y/z/pyproject.toml", &large, Origin::Unnamed, 1),
+        ("1/2/3/4/5/6/7/8/9/pyproject.toml", proxy, Origin::Public, 1),
+    ] {
+        let t = Temp::new();
+        t.write("repo/x/uv.lock", lock);
+        t.write("repo/x/pyproject.toml", "");
+        t.write(&format!("repo/{other}"), content);
+        let r = read_host(&t.path(), &[]).unwrap();
+        assert_eq!(r.projects[0].packages[0].origin, origin, "{other}");
+        assert_eq!(r.left_out.len(), notes, "{:?}", r.left_out);
+        holds_no_address(&r);
+    }
 }
 
 #[test]

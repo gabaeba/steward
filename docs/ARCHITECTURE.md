@@ -573,7 +573,7 @@ there can be more npm scopes, because one of npm's, pnpm's or Yarn's files, a fo
 `Reading::module_owners_unknown`: the same for Go, from its own files, and when a `go.work` uses a folder whose `go.mod` was not read. `Reading::reader`: which reader made it; an older one can lack owners (`Reading::outdated`). `Project::covers_others`:
 for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
 the same name and version elsewhere); for npm, pnpm and Yarn a folder outside the repository, a package from a local
-folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Python a folder outside or any file on this computer, for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Python a folder outside, any file or Git folder on this computer, or a source steward does not know, for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
 Yarn 2 and later whose `package.json` was not read, folders in Python's lock files whose `pyproject.toml` was not, and folders a `replace` names whose `go.mod` was not.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of

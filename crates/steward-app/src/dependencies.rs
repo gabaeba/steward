@@ -211,9 +211,10 @@ fn sorted_out(
 ) -> (Vec<Locked>, Vec<Stays>) {
     let (mut packages, mut stays) = (Vec::new(), Vec::new());
     for p in &reading.projects {
+        let unread: HashSet<&String> = p.unread.iter().collect();
         for package in &p.packages {
             let unknown = reading.owners_unknown(p.manager);
-            match sendable(entry, p, package, owners, unknown, opts) {
+            match sendable(entry, p, package, &unread, owners, unknown, opts) {
                 Ok(locked) => packages.push(locked),
                 Err(why) => stays.push(Stays {
                     why,
@@ -240,6 +241,7 @@ fn sendable(
     entry: &Repository,
     project: &Project,
     package: &Package,
+    unread: &HashSet<&String>,
     owners: &Owners,
     owners_unknown: bool,
     opts: &CheckOptions,
@@ -295,8 +297,8 @@ fn sendable(
     // Such a folder can be a professional project, and the lock file does not say whose the packages are
     // that no member steward read asks for.
     // ponytail: all of them; follow the lock file's graph if projects with path dependencies need more.
-    let read = |u: &Use| !project.unread.contains(&u.member);
-    if (project.covers_others || !project.unread.is_empty()) && !package.used_by.iter().any(read) {
+    let read = |u: &Use| !unread.contains(&u.member);
+    if (project.covers_others || !unread.is_empty()) && !package.used_by.iter().any(read) {
         return Err(
             "not required by a part of the repository that was read, and the lock file also covers another \
              folder, which can be what needs them"
@@ -514,15 +516,11 @@ pub(crate) fn newest_allowed(
             ));
         };
         let range = read(text).ok_or_else(|| format!("{text:?} is not a version range"))?;
-        // Python's tools take a pre-release where a package has nothing else.
-        if manager.scheme() == Scheme::Pep440
-            && is_prerelease(manager.scheme(), locked) == Some(true)
-            && range.allows(locked) != Some(true)
-        {
-            return Err(PRE_RELEASE.into());
-        }
+        // Python's tools take a pre-release where a package has nothing else, also when no requirement names one.
+        let python = manager.scheme() == Scheme::Pep440;
+        let unnamed = python && is_prerelease(manager.scheme(), locked) == Some(true);
         // A lock file and a manifest of different states, or a version the manifest overrides.
-        if range.allows(locked) != Some(true) {
+        if range.allows(locked) != Some(true) && !unnamed {
             return Err(format!(
                 "the locked version is outside {text}, which {} requires",
                 member(u)
@@ -688,6 +686,8 @@ mod tests {
             ("2.0", "==2.*, !=2.3.post1", "2.3"),
             ("1.9", "~=1.9", "1.9"),
             ("1.9", "*", "2.3.post1"),
+            // The pre-release was all there was, and now there is a release.
+            ("2.0b1", "*", "2.3.post1"),
         ] {
             for manager in [Manager::Uv, Manager::Poetry, Manager::Python] {
                 let got = newest_allowed(&python, manager, locked, &uses(&[requirement]));

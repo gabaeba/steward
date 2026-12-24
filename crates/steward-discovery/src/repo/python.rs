@@ -8,9 +8,9 @@ use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Use, 
 use steward_core::specifiers::Specifiers;
 use toml::{Table, Value};
 
-use super::cargo::{from_toml, inside};
+use super::cargo::from_toml;
 use super::{
-    Found, Parsed, Uses, dir_of, each, join, relative, requirement, too_many_declared,
+    Found, Parsed, Uses, dir_of, each, hides, join, relative, requirement, too_many_declared,
     too_many_packages, unknown_version,
 };
 use crate::langpkg::pep503;
@@ -22,7 +22,9 @@ const PYPI_FILES: &str = "https://files.pythonhosted.org/";
 /// Any version, for a requirement that names none.
 const ANY: &str = "*";
 const NO_MANIFEST: &str =
-    "what the project asks for itself, since no pyproject.toml beside it was read";
+    "what the project asks for itself or sets for uv, since no pyproject.toml beside it was read";
+const PROXY: &str = "its proxy-index of uv: with one, another index can answer in the place of PyPI, so no package of a \
+                     uv.lock or pylock.toml counts as public";
 
 type Manifests<'a> = HashMap<&'a str, Table>;
 
@@ -183,17 +185,11 @@ fn folder(dir: &str, to: &str) -> Option<String> {
     join(dir, &to).filter(|d| d == "." || relative(d))
 }
 
-/// Whether the index a lock file names can be another one. uv can put one in the place of PyPI and still writes PyPI's
-/// address. It takes that setting from the `pyproject.toml` beside the lock file or in a folder above, and without the
-/// first of them nobody knows.
+/// Whether a project has uv put another index in the place of PyPI. uv still writes PyPI's address then. The setting
+/// also counts for the folders below, and uv can write a `pylock.toml` anywhere.
 /// <https://docs.astral.sh/uv/concepts/indexes/>
-fn stood_in_for(dir: &str, manifests: &Manifests) -> bool {
-    let sets_one =
-        |m: &Table| table(m, &["tool", "uv"]).is_some_and(|t| t.contains_key("proxy-index"));
-    !manifests.contains_key(dir)
-        || manifests
-            .iter()
-            .any(|(above, m)| inside(above, dir) && sets_one(m))
+fn sets_proxy(manifest: &Table) -> bool {
+    table(manifest, &["tool", "uv"]).is_some_and(|t| t.contains_key("proxy-index"))
 }
 
 /// Whether every file of a package has an address of PyPI's. An index that says PyPI beside files from elsewhere
@@ -211,27 +207,32 @@ fn files_of_pypi(package: &Table) -> bool {
     wheels && package.get("sdist").is_none_or(one)
 }
 
-/// Whether a package comes from a file or a folder of files on this computer. What it needs is in the lock file too.
+/// Whether an address is on another computer: `https://…`, or `git@host:path` as Git writes it. Not `file:`, a path,
+/// or one with a drive's letter.
+fn remote(address: &Value) -> bool {
+    let scheme = address.as_str().and_then(|a| Some(a.split_once(':')?.0));
+    scheme.is_some_and(|s| {
+        s.len() > 1 && !s.contains(['/', '\\']) && !s.to_ascii_lowercase().ends_with("file")
+    })
+}
+
+/// Whether a package comes from a file or a folder on this computer, or from a place of a shape steward does not know.
+/// What it needs is in the lock file too.
 fn local(package: &Table) -> bool {
-    let places = ["source", "sdist", "wheels", "archive", "vcs", "index"];
-    let mut open: Vec<(&str, &Value)> = places
-        .iter()
-        .filter_map(|p| package.get(*p).map(|v| (*p, v)))
-        .collect();
-    while let Some((key, value)) = open.pop() {
-        match value {
-            Value::Table(t) => open.extend(t.iter().map(|(k, v)| (k.as_str(), v))),
-            Value::Array(all) => open.extend(all.iter().map(|v| (key, v))),
-            Value::String(at) => {
-                let address = matches!(key, "url" | "registry" | "index" | "git");
-                if key == "path" || address && (at.starts_with("file:") || !at.contains("://")) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    false
+    let here = |v: &Value| {
+        let place = |t: &Table| {
+            let addresses = ["url", "registry", "git"];
+            let mut addresses = addresses.iter().filter_map(|k| t.get(*k));
+            t.contains_key("path") || addresses.any(|a| !remote(a))
+        };
+        v.as_table().is_none_or(place)
+    };
+    let one = |v| std::slice::from_ref(v);
+    let wheels = package.get("wheels");
+    let wheels = wheels.map_or(&[][..], |w| w.as_array().map_or(one(w), Vec::as_slice));
+    let places = ["source", "sdist", "archive", "vcs"];
+    let mut places = places.iter().filter_map(|p| package.get(*p)).chain(wheels);
+    places.any(here) || package.get("index").is_some_and(|i| !remote(i))
 }
 
 /// A version as long as one can be. A longer one is none, and comparing it would take long.
@@ -374,8 +375,8 @@ fn uv_file(file: &str) -> Result<(String, Vec<Table>, Table), String> {
     })
 }
 
-/// `stood_in_for`: see the function of that name.
-fn uv_origin(package: &Table, stood_in_for: bool) -> Origin {
+/// `proxied`: another index can have answered in the place of PyPI.
+fn uv_origin(package: &Table, proxied: bool) -> Origin {
     let source = package.get("source").and_then(Value::as_table);
     // uv writes one word for where a package is from.
     let Some(source) = source.filter(|s| s.len() == 1 || !s.contains_key("registry")) else {
@@ -383,7 +384,7 @@ fn uv_origin(package: &Table, stood_in_for: bool) -> Origin {
     };
     match source.get("registry") {
         Some(Value::String(r)) if r == PYPI => {
-            if stood_in_for {
+            if proxied {
                 Origin::Unnamed
             } else if files_of_pypi(package) {
                 Origin::Public
@@ -420,11 +421,10 @@ fn uv_requirement(r: &Value, kind: UseKind) -> Option<Declared> {
 fn uv_project(
     path: &str,
     (version, packages, file): &(String, Vec<Table>, Table),
-    manifests: &Manifests,
+    proxied: bool,
     uses: &mut Uses,
 ) -> Result<Found, String> {
     let dir = dir_of(path);
-    let stood_in_for = stood_in_for(dir, manifests);
     let (mut found, mut bad, mut folders) = (Vec::new(), 0, Folders::default());
     let mut members: Vec<(String, Vec<Declared>)> = Vec::new();
     for p in packages {
@@ -441,14 +441,14 @@ fn uv_project(
                 members.push((member, uv_declared(p)));
                 continue;
             }
-            folders.outside = true;
         }
         let origin = match own {
             Some(_) => Origin::Path,
-            None => uv_origin(p, stood_in_for),
+            None => uv_origin(p, proxied),
         };
-        // What such a file needs is in the lock file too.
-        folders.outside |= local(p);
+        let elsewhere = ["registry", "git", "url"];
+        let elsewhere = source.is_some_and(|s| elsewhere.iter().any(|k| s.contains_key(*k)));
+        folders.outside |= !elsewhere || local(p);
         found.push(Package {
             name: pep503(name),
             version: version_of(p),
@@ -528,7 +528,7 @@ fn pylock_file(file: &str) -> Result<(String, Vec<Table>, Table), String> {
     })
 }
 
-fn pylock_origin(package: &Table, stood_in_for: bool) -> Origin {
+fn pylock_origin(package: &Table, proxied: bool) -> Origin {
     if package.contains_key("vcs") {
         return Origin::Git;
     }
@@ -545,7 +545,7 @@ fn pylock_origin(package: &Table, stood_in_for: bool) -> Origin {
         None => Origin::Unnamed,
         Some(Value::String(i)) if i.strip_suffix('/').unwrap_or(i) == PYPI => {
             match files_of_pypi(package) {
-                _ if stood_in_for => Origin::Unnamed,
+                _ if proxied => Origin::Unnamed,
                 true => Origin::Public,
                 false => Origin::Url,
             }
@@ -559,11 +559,11 @@ fn flat_project(
     manager: Manager,
     path: &str,
     (version, packages, _): &(String, Vec<Table>, Table),
-    manifests: &Manifests,
+    manifest: Option<&Table>,
+    proxied: bool,
     uses: &mut Uses,
 ) -> Result<Found, String> {
     let dir = dir_of(path);
-    let stood_in_for = stood_in_for(dir, manifests);
     let (mut found, mut bad, mut folders) = (Vec::new(), 0, Folders::default());
     for p in packages {
         let Some(name) = text(p, "name") else {
@@ -578,13 +578,13 @@ fn flat_project(
                     .and_then(|s| s.get("url")),
             ),
             _ => (
-                pylock_origin(p, stood_in_for),
+                pylock_origin(p, proxied),
                 p.get("directory").and_then(|d| d.get("path")),
             ),
         };
-        // `poetry.lock` writes the folder and the file of a package as an address.
-        folders.outside |= manager != Manager::Poetry && local(p);
-        if origin == Origin::Path {
+        if origin != Origin::Path {
+            folders.outside |= local(p);
+        } else {
             match to.and_then(Value::as_str) {
                 None => folders.outside = true,
                 // The project itself.
@@ -601,7 +601,7 @@ fn flat_project(
             used_by: Vec::new(),
         });
     }
-    if let Some(manifest) = manifests.get(dir) {
+    if let Some(manifest) = manifest {
         let at = by_name(&found);
         assign(&mut found, &at, dir, declared(manifest), uses)?;
     }
@@ -612,24 +612,35 @@ fn flat_project(
 
 pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
     let read = each(files, "pyproject.toml", out, pyproject);
+    for (path, _) in read.iter().filter(|(_, m)| sets_proxy(m)) {
+        out.left_out.push(LeftOut::new(*path, PROXY));
+    }
+    // One that was not read could set it too.
+    let proxied = out.manifest_hidden || out.left_out.iter().any(|l| hides(l, &["pyproject.toml"]));
     let manifests: Manifests = read.into_iter().map(|(p, m)| (dir_of(p), m)).collect();
     for dir in manifests.keys() {
         out.manifests.insert(("pyproject.toml", dir.to_string()));
     }
     let mut covered: HashSet<String> = HashSet::new();
     for (path, file) in each(files, "uv.lock", out, uv_file) {
-        covered.extend(out.attempt(path, |uses| uv_project(path, &file, &manifests, uses)));
+        let alone = !manifests.contains_key(dir_of(path));
+        if alone {
+            out.left_out.push(LeftOut::new(path, NO_MANIFEST));
+        }
+        covered.extend(out.attempt(path, |uses| uv_project(path, &file, proxied || alone, uses)));
     }
     for (name, manager, parse) in [
         ("poetry.lock", Manager::Poetry, poetry_file as fn(&str) -> _),
         ("pylock.toml", Manager::Python, pylock_file),
     ] {
         for (path, file) in each(files, name, out, parse) {
-            if !manifests.contains_key(dir_of(path)) {
+            let manifest = manifests.get(dir_of(path));
+            if manifest.is_none() {
                 out.left_out.push(LeftOut::new(path, NO_MANIFEST));
             }
+            let proxied = proxied || manifest.is_none();
             covered.extend(out.attempt(path, |uses| {
-                flat_project(manager, path, &file, &manifests, uses)
+                flat_project(manager, path, &file, manifest, proxied, uses)
             }));
         }
     }
