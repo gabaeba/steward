@@ -396,7 +396,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | How a repository is registered | `steward repo add`, kept in its own strict file, `repositories.json` |
 | Personal or professional | Always said, no default |
 | A professional repository offline | Not read until `read_offline` allows it for that repository |
-| Names from projects whose files cannot name the registry: pnpm, Go | Sent only after confirming it per repository, for each ecosystem by itself (ADR-037) |
+| Names from projects whose files cannot name the registry: pnpm, Yarn 2 and later, Go | Sent only after confirming it per repository, for each ecosystem by itself (ADR-037) |
 | What a check sends of a lock file | Direct public dependencies to their registry, all public ones to OSV.dev |
 | Files for configuration snapshots | Git, terminals and PowerShell, WSL, editors, shell startup files, macOS and Linux desktop, any other text file you register |
 | What a snapshot leaves out | In shell files every assigned value that is not known to be harmless, elsewhere what looks like a secret (ADR-035) |
@@ -411,7 +411,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | 3b | The window's Repositories page: findings, updates and packages of each registered repository, Read again, Mark as expected, and an online check of one personal repository | for the same database, settings and registrations the page and the commands say the same; looking changes nothing; a professional repository has no online check | done on `development` 2026-12-22 (ADR-034): the page's model compared with the commands by a script on four databases, the window driven on Windows; no list was sent from it; not opened on Linux or macOS |
 | 4 | Configuration snapshots and diffs of files registered one by one | a value that looks like a secret is never stored; steward never writes to the file | done on `development` 2026-12-23 (ADR-035, schema 13): `steward file` and the window's Config files page; tried with made-up files only, on Windows, from Windows in a distro and on Linux; the window not opened on Linux or macOS |
 | 5 | Performance history from what scans already store (schema 14) | compared only within one environment; never a regression from fewer than five values on each side | done on `development` 2026-12-23 (ADR-036): `steward performance` and the window's Performance page; all series of more than a few days were made up, since no real history is that long yet; the window not opened on Linux or macOS |
-| 6 | More ecosystems: Go, Yarn, Python (schema 15) | the rules of milestones 1 and 2 for each; one test for each way a package can be private | in progress on `development` (ADR-037): Go |
+| 6 | More ecosystems: Go, Yarn, Python (schema 15) | the rules of milestones 1 and 2 for each; one test for each way a package can be private | in progress on `development` (ADR-037): Go, Yarn |
 | 6b | GitHub Actions and Docker files | rules of their own for what a version is, and a decision about Docker Hub as a source, first | planned |
 
 ## Phase 5: Advanced

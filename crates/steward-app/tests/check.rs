@@ -2389,7 +2389,7 @@ fn personal() -> Value {
 
 /// Six repositories. Everything called `marker` must stay here.
 fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
-    use Manager::{Cargo, Go, Npm, Pnpm};
+    use Manager::{Cargo, Go, Npm, Pnpm, Yarn, YarnClassic};
     use Origin::{Git, Path, Public, Registry, Replaced, Unnamed, Url};
     let mut r = Registered::new(dir);
     let mut declared = project(
@@ -2479,6 +2479,14 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             "srv",
             vec![package("marker.example/go", "v1.0.0", Unnamed, ">=v1.0.0")],
         ),
+        project(
+            Yarn,
+            "yarn",
+            vec![
+                package("marker-yarn", "1.0.0", Unnamed, "^1.0.0"),
+                package("marker-yarn-address", "1.0.0", Public, "^1.0.0"),
+            ],
+        ),
         declared,
         beside,
         nested,
@@ -2510,6 +2518,22 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             Npm,
             "old",
             vec![package("marker-bundled", "1.0.0", Unnamed, "^1.0.0")],
+        ),
+        project(
+            YarnClassic,
+            "older",
+            vec![
+                package("marker-mirrored", "1.0.0", Unnamed, "^1.0.0"),
+                package("left-pad", "1.2.0", Public, "1.2.0"),
+            ],
+        ),
+        project(
+            Yarn,
+            "newer",
+            vec![
+                package("left-pad", "1.2.0", Unnamed, "^1.2.0"),
+                package("marker-newer", "1.0.0", Registry, "^1.0.0"),
+            ],
         ),
         project(
             Go,
@@ -2788,6 +2812,232 @@ fn a_reading_of_an_earlier_steward_holds_back_what_has_an_owner() {
     assert!(why[0].contains("`steward repo scan old`"), "{why:?}");
 }
 
+/// Yarn 1 writes the address of each package, which has to prove it. No confirmation makes up for one that does not
+/// (ADR-037).
+#[test]
+fn a_package_of_yarn_1_is_sent_only_by_its_address() {
+    let entry = |key: &str, resolved: &str| {
+        let resolved = match resolved {
+            "" => String::new(),
+            r => format!("  resolved \"{r}\"\n"),
+        };
+        format!("\"{key}\":\n  version \"1.0.0\"\n{resolved}")
+    };
+    let yarn = |name: &str| format!("https://registry.yarnpkg.com/{name}/-/x-1.0.0.tgz#11");
+    let good = ["api.osv.dev good", "registry.npmjs.org good"];
+    let confirmed = json!({ "public_npm_registry": true });
+    // What is asked for, what the lock file says of it, and whether it is sent.
+    for (name, range, resolved, sent) in [
+        ("x", "^1", yarn("x"), true),
+        (
+            "x",
+            "^1",
+            "https://registry.npmjs.org/x/-/x-1.0.0.tgz#11".into(),
+            true,
+        ),
+        ("@types/x", "^1", yarn("@types/x"), true),
+        ("@types/x", "^1", yarn("@types%2fx"), true),
+        (
+            "x",
+            "^1",
+            "http://registry.yarnpkg.com/x/-/x-1.0.0.tgz#11".into(),
+            false,
+        ),
+        (
+            "x",
+            "^1",
+            "https://a:b@registry.yarnpkg.com/x/-/x-1.0.0.tgz".into(),
+            false,
+        ),
+        (
+            "x",
+            "^1",
+            "https://registry.yarnpkg.com:8443/x/-/x-1.0.0.tgz".into(),
+            false,
+        ),
+        (
+            "x",
+            "^1",
+            "https://npm.acme.example/x/-/x-1.0.0.tgz#11".into(),
+            false,
+        ),
+        ("x", "^1", yarn("other"), false),
+        ("x", "^1", "x-1.0.0.tgz#11".into(), false),
+        ("x", "^1", String::new(), false),
+        ("x", "file:../x", String::new(), false),
+        ("x", "link:./x", String::new(), false),
+        (
+            "x",
+            "acme/x",
+            "https://codeload.github.com/acme/x/tar.gz/11".into(),
+            false,
+        ),
+        (
+            "x",
+            "git+ssh://git@a.example/x.git",
+            "git+ssh://git@a.example/x.git#11".into(),
+            false,
+        ),
+        // Not asked of a registry, wherever the file is.
+        (
+            "x",
+            "https://registry.yarnpkg.com/x/-/x-1.0.0.tgz",
+            yarn("x"),
+            false,
+        ),
+        (
+            "x",
+            "npm:@corp/x@^1",
+            "https://npm.acme.example/@corp/x/-/x-1.0.0.tgz".into(),
+            false,
+        ),
+        ("@me/x", "^1", yarn("@me/x"), false),
+        ("@theirs/x", "^1", yarn("@theirs/x"), false),
+    ] {
+        let lock = format!(
+            "# yarn lockfile v1\n\n{}\n{}",
+            entry("good@^1", &yarn("good")),
+            entry(&format!("{name}@{range}"), &resolved)
+        );
+        let top = json!({ "name": "@me/app", "dependencies": { "good": "^1", name: range } });
+        let files = [
+            ("yarn.lock", lock.as_str()),
+            ("package.json", &top.to_string()),
+        ];
+        let other = [("package.json", r#"{"name": "@theirs/app"}"#)];
+        for more in [&json!({}), &confirmed] {
+            let got = would_send(&files, more, &other);
+            let mut want: Vec<String> = good.map(String::from).into();
+            if sent {
+                want.extend([
+                    format!("api.osv.dev {name}"),
+                    format!("registry.npmjs.org {name}"),
+                ]);
+            }
+            want.sort();
+            assert_eq!(got, want, "{name}@{range} {resolved}");
+        }
+    }
+
+    // An alias is asked about by its real name.
+    let lock = format!(
+        "# yarn lockfile v1\n\n{}",
+        entry("a@npm:good@^1", &yarn("good"))
+    );
+    let top = r#"{"dependencies": {"a": "npm:good@^1"}}"#;
+    let sent = would_send(
+        &[("yarn.lock", &lock), ("package.json", top)],
+        &json!({}),
+        &[],
+    );
+    assert_eq!(sent, good);
+    // What only a member steward did not read asks for, or a folder beside the repository.
+    let stray = format!(
+        "# yarn lockfile v1\n\n{}\n{}",
+        entry("good@^1", &yarn("good")),
+        entry("stray@^1", &yarn("stray"))
+    );
+    let top = r#"{"dependencies": {"good": "^1"}}"#;
+    let sent = would_send(
+        &[("yarn.lock", &stray), ("package.json", top)],
+        &json!({}),
+        &[],
+    );
+    assert_eq!(sent, good);
+    // A lock file that was left out can have named a scope.
+    let types = format!(
+        "# yarn lockfile v1\n\n{}",
+        entry("@types/x@^1", &yarn("@types/x"))
+    );
+    let top = r#"{"dependencies": {"@types/x": "^1"}}"#;
+    let files = [
+        ("yarn.lock", types.as_str()),
+        ("package.json", top),
+        ("b/yarn.lock", "?"),
+    ];
+    assert_eq!(would_send(&files[..2], &json!({}), &[]).len(), 2);
+    assert_eq!(would_send(&files, &json!({}), &[]), [""; 0]);
+}
+
+/// Yarn 2 and later write no registry, so nothing is sent without the confirmation, and with it only what is asked of
+/// the registry that is set.
+#[test]
+fn a_package_of_yarn_4_is_sent_only_after_the_confirmation() {
+    let lock = |extra: &str, needs: &str| {
+        format!(
+            "__metadata:\n  version: 10\n\n\"good@npm:^1\":\n  version: 1.0.0\n  resolution: \"good@npm:1.0.0\"\n  \
+             dependencies:\n    deep: \"npm:^1\"\n\n\"deep@npm:^1\":\n  version: 1.0.0\n  \
+             resolution: \"deep@npm:1.0.0\"\n\n\"@me/app@workspace:.\":\n  version: 0.0.0-use.local\n  \
+             resolution: \"@me/app@workspace:.\"\n  dependencies:\n    good: \"npm:^1\"\n{needs}\n{extra}"
+        )
+    };
+    let entry = |key: &str, resolution: &str| {
+        format!("\"{key}\":\n  version: 1.0.0\n  resolution: \"{resolution}\"\n")
+    };
+    let yes = json!({ "public_npm_registry": true });
+    let top = [("package.json", "{}")];
+    let send = |lock: &str, more: &Value| {
+        let files = [&[("yarn.lock", lock)][..], &top].concat();
+        would_send(
+            &files,
+            more,
+            &[("package.json", r#"{"name": "@theirs/app"}"#)],
+        )
+    };
+    let all = [
+        "api.osv.dev deep",
+        "api.osv.dev good",
+        "registry.npmjs.org good",
+    ];
+    let direct = [all[1], all[2]];
+    let none: [&str; 0] = [];
+    let plain = lock("", "");
+    assert_eq!(send(&plain, &json!({})), none);
+    assert_eq!(send(&plain, &json!({ "public_go_modules": true })), none);
+    assert_eq!(send(&plain, &yes), all);
+    let archive = |host: &str| {
+        format!("x@npm:1.0.0::__archiveUrl=https%3A%2F%2F{host}%2Fx%2F-%2Fx-1.0.0.tgz")
+    };
+    for (key, resolution, want) in [
+        ("x@npm:^1", archive("npm.acme.example"), &all[..]),
+        ("x@npm:^1", archive("registry.npmjs.org"), &all),
+        (
+            "x@acme/x",
+            "x@https://github.com/acme/x.git#commit=11".into(),
+            &all,
+        ),
+        (
+            "x@https://a.example/x.tgz",
+            "x@https://a.example/x.tgz".into(),
+            &all,
+        ),
+        ("@me/x@npm:^1", "@me/x@npm:1.0.0".into(), &all),
+        ("@theirs/x@npm:^1", "@theirs/x@npm:1.0.0".into(), &all),
+        // With one of these the indirect packages can be what it needs.
+        ("x@file:../x", "x@file:../x#../x::hash=11".into(), &direct),
+        ("x@portal:../x", "x@portal:../x::locator=a".into(), &direct),
+        (
+            "x@patch:x@file%3A..%2Fx#a",
+            "x@patch:x@file%3A..%2Fx#a::version=1.0.0".into(),
+            &direct,
+        ),
+        ("x@workspace:../x", "x@workspace:../x".into(), &direct),
+        ("x@workspace:libs/x", "x@workspace:libs/x".into(), &direct),
+        ("x@npm:^1", "something else".into(), &all),
+    ] {
+        let need = key.split_once(['@', ':']).map_or(key, |_| key);
+        let (name, range) = need[1..]
+            .split_once('@')
+            .map(|(n, r)| (&need[..=n.len()], r))
+            .unwrap();
+        let lock = lock(
+            &entry(key, &resolution),
+            &format!("    \"{name}\": \"{range}\"\n"),
+        );
+        assert_eq!(send(&lock, &yes), want, "{key} {resolution}");
+    }
+}
+
 /// (package, version) of every question to OSV.dev.
 fn osv_versions(sent: &[Request]) -> Vec<(String, String)> {
     let bodies = sent.iter().filter_map(|r| r.body.as_deref());
@@ -2940,6 +3190,11 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("marker-pnpm", "\"public_npm_registry\": true"),
         ("marker-pnpm-address", "\"public_npm_registry\": true"),
         ("marker.example/go", "\"public_go_modules\": true"),
+        (
+            "marker-yarn",
+            "lock file of Yarn 2 and later does not say it",
+        ),
+        ("marker-yarn-address", "\"public_npm_registry\": true"),
         ("@marker-own/ui", "own packages"),
         ("@marker-lib/secret", "own packages"),
         ("@marker-client/core", "own packages"),
@@ -2976,6 +3231,8 @@ fn what_is_not_sent_is_listed_with_its_reason() {
     for (name, why) in [
         ("@Marker-Own/theme", "own packages"),
         ("marker-bundled", "registry not known"),
+        ("marker-mirrored", "registry not known"),
+        ("marker-newer", "from another registry"),
         ("marker-other", "from another registry"),
         ("marker.example/folder", "from a local folder"),
         ("marker.example/forked", "from a module that replaces it"),
@@ -3232,6 +3489,8 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
             ("left-pad", ".", Some(SkipThisRelease)),
             ("lodash", ".", Some(SecurityUpdateRecommended)),
             ("@me/public", ".", Some(InsufficientInformation)),
+            ("left-pad", "older", Some(SkipThisRelease)),
+            ("left-pad", "newer", Some(SkipThisRelease)),
             ("golang.org/x/tools/gopls", "tool", Some(UpdateWithCaution)),
             (
                 "golang.org/x/tools/gopls",

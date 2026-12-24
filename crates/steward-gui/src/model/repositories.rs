@@ -1181,9 +1181,14 @@ mod tests {
             manager,
             ..project(".", vec![package("uuid", "1.0.0", Some("^1"))])
         };
-        let projects = [Manager::Cargo, Manager::Npm, Manager::Pnpm]
-            .map(one)
-            .to_vec();
+        let projects = [
+            Manager::Cargo,
+            Manager::Npm,
+            Manager::Pnpm,
+            Manager::YarnClassic,
+        ]
+        .map(one)
+        .to_vec();
         s.add(
             "mixed",
             "host",
@@ -1224,7 +1229,7 @@ mod tests {
             .iter()
             .map(crate::model::update_control_name)
             .collect();
-        assert_eq!(names.len(), 3, "{names:?}");
+        assert_eq!(names.len(), 4, "{names:?}");
     }
 
     /// Two projects with one answer are one update, and both are named as asking for it.

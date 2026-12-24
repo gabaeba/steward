@@ -1546,7 +1546,7 @@ and says only what past scans already show.
 
 ## ADR-037: More ecosystems for registered repositories (Phase 4, milestone 6)
 
-Decided on 2026-12-24, before it was built. It completes ADR-031 and ADR-032 for Go; GitHub Actions and Docker files are a milestone
+Decided on 2026-12-24, before it was built. It completes ADR-031 and ADR-032 for Go and Yarn; GitHub Actions and Docker files are a milestone
 of their own, 6b, since they need rules of their own for what a version is. The rules of both records hold as they are: only registered folders and listed file names, nothing of a
 repository runs, no address and no token is stored, and only `dependencies::choose` decides what a check may send.
 
@@ -1572,4 +1572,10 @@ repository runs, no address and no token is stored, and only `dependencies::choo
 8. A `go.mod` or `go.work` that Go would refuse is not read: a word it does not know, two `module` lines, a line of another shape. A file in the middle of a merge names two owners, and nobody can say which one counts.
 9. At most 800 files are read in a repository, 400 before, since there are more names now.
 10. A `go.mod` or `go.work` with more than 2,000 `replace` lines is not read, so that no file can make the reader compare everything with everything.
-11. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.
+11. Yarn's lock file has two formats with one name, and they are of different kinds, so they are two managers in steward (`YarnClassic` and `Yarn`). Yarn 1 writes the address of each package. It counts as public when it is on registry.yarnpkg.com, which Yarn's
+    own source calls another name of npm's registry, or on registry.npmjs.org, and names this very package, and when the project asks a registry for it and not an address, a folder or Git. An offline mirror writes no address, and nothing makes up for that.
+12. Yarn 2 to 4 write `name@npm:1.2.3`, which stands for whatever registry `.yarnrc.yml` names. steward never opens that file, since it can hold a token. So these projects need `public_npm_registry`, as those of pnpm do: it is the same statement about the same registry. Exactly this form counts, with a
+    version and nothing behind it. A `patch:` counts as the package it patches. Formats 4 to 10 are read. Yarn 6, a preview, writes JSON that still changes, and is named as a format steward does not read.
+13. Yarn 1 does not write down which folders its lock file covers. steward takes them from `workspaces` in the `package.json` beside it, and looks whether every line of the lock file is asked for by a member it read, by another line or by `resolutions`. When one is not, somebody is missing:
+    then the npm scopes are not all known, and what no member asks for stays (ADR-032 items 8 and 17).
+14. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.

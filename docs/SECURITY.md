@@ -231,7 +231,7 @@ What is read:
   are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
   real path; a registered path that leads through a link is refused at every reading.
 - In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`,
-  `pnpm-lock.yaml`, `go.mod` and `go.work` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
+  `pnpm-lock.yaml`, `yarn.lock`, `go.mod` and `go.work` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
   `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`,
   `target`, `vendor`, `dist` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
@@ -263,7 +263,7 @@ finding said: files of the repository, versions, and where a tool was found.
 An export leaves out a reading that `repositories.json` does not allow any more, with its marks, and stops when that file
 is invalid.
 
-A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm and Go),
+A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm, Yarn 2 and later, Go),
 when the repository's entry confirms it. Whatever is unclear counts as private, and so does
 everything in a project without a usable lock file.
 
@@ -279,8 +279,8 @@ What is sent (ADR-032):
 - Names of direct packages to crates.io's index, the npm registry or the Go module proxy. Names and locked versions of the
   direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
   GitHub.
-- No name from a pnpm project without `"public_npm_registry": true` in the repository's entry, because pnpm's lock
-  file does not say which registry it used.
+- No name from a project with pnpm or with Yarn 2 or later without `"public_npm_registry": true` in the repository's entry, because their lock
+  files do not say which registry was used. `.yarnrc.yml` would, and is never opened, since it can hold a token.
 - No Go module without `"public_go_modules": true` in the repository's entry, because no file of Go's says whether a module is public. With it
   still none that a `replace` line exchanges, for a folder or another module, and none in a repository with a `go.mod` or `go.work` that was not read, or whose
   `go.work` uses a folder that was not, unless `"public_scopes"` names the module's owner. What a `replace` line puts in the place of a module is not kept at all.
@@ -293,8 +293,7 @@ What is sent (ADR-032):
   scope, names it. The scope of a package from a local folder or another registry counts as own, except where that
   registry stands in for npm's own by serving packages without a scope too.
 - No npm package in any scope when steward found a file that could name an own one and did not read it, unless
-  `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a
-  folder that pnpm's lock file lists and steward did not read, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For
+  `"public_scopes"` names it: a `package.json` or lock file that is damaged, too large, a link or in the cloud, a folder that pnpm's lock file lists and steward did not read, a line in Yarn 1's lock file that nobody steward read asks for, or a repository over the limits. The same when a professional folder is inside, or a registry stands in for npm's. For
   the other registered repositories the list only names those whose scopes are not, or not all, known.
 - No package that only other packages need when the lock file also covers another folder or one that was not read: a
   path dependency on a folder beside it, another repository inside it, a local tarball. Such a folder can be a
@@ -748,6 +747,8 @@ and cannot change a classification or start an action.
   reading, and `steward check --repo` lists and sends those that look public.
 - The other members of a personal repository can name a professional folder's package in their own
   manifests. That name stays, as a local folder's.
+- With `public_npm_registry` a package of Yarn 2 or later is sent when it is asked of the registry that is set. When `.yarnrc.yml` sets another one for a
+  scope and its addresses look like npm's, the lock file does not show it. Yarn 1's address can come from a registry that hands on npm's addresses, as with npm.
 - npm's documentation calls `registry.npmjs.org` in a lock file a stand-in for the registry that is
   configured. When a project uses another registry that hands such addresses on, a private package can
   look public, and `steward check --repo` would send its name.
@@ -767,7 +768,7 @@ and cannot change a classification or start an action.
   packages on npmjs.com are not recognized where another repository uses them. The list names such repositories.
 - An own npm scope is not known when only a folder steward does not enter has it: a hidden one, `vendor`, `dist`, test
   data, another repository inside, a linked folder, or one more than 8 levels down. Nor when the only sign of it is a
-  package from git or a download address, or a local folder in yarn's `resolutions`.
+  package from git or a download address, or a local folder in Yarn's `resolutions`.
 - What a dependency from git or from another registry needs is in the lock file like everything else and is sent
   when it is public, also when that dependency is a private project. Its own name stays.
 - The answers about a repository's packages stay in the database when the repository is removed or becomes

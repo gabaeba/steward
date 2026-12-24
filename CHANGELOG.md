@@ -26,6 +26,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
   `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
   says they are public.
+- `steward repo` also reads the `yarn.lock` of Yarn 1 to 4. For Yarn 1 the addresses in it say what is public. For the later ones `steward check --repo` needs the
+  same confirmation as for pnpm, `--public-npm-registry`: a repository that has it already is covered for Yarn too.
 - `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with
   `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
   `github.com/me`, stay unless `--public-scope` names it, and so do modules that a `replace` line exchanges.

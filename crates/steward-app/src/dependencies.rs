@@ -11,7 +11,7 @@ use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
 use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use};
-use steward_core::version::{compare, is_prerelease};
+use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
 use steward_store::Store;
@@ -76,7 +76,7 @@ pub struct Dependency {
     pub repository: String,
     /// The folder of its lock file, below the repository.
     pub project: String,
-    /// Whose lock file it is: a folder can have one of npm and one of pnpm.
+    /// Whose lock file it is: a folder can have those of several managers.
     #[serde(skip)]
     pub manager: Option<Manager>,
     /// The members that ask for it themselves. Empty: only another package needs it, and then only
@@ -326,11 +326,17 @@ fn confirmation(
     manager: Manager,
 ) -> Option<std::result::Result<(), &'static str>> {
     let (confirmed, why) = match manager {
-        Manager::Cargo | Manager::Npm => return None,
+        Manager::Cargo | Manager::Npm | Manager::YarnClassic => return None,
         Manager::Pnpm => (
             entry.public_npm_registry,
             "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
              in the repository's entry of repositories.json would confirm npm's public one",
+        ),
+        Manager::Yarn => (
+            entry.public_npm_registry,
+            "registry not known: the lock file of Yarn 2 and later does not say it, and \
+             \"public_npm_registry\": true in the repository's entry of repositories.json would confirm npm's \
+             public one",
         ),
         Manager::Go => (
             entry.public_go_modules,
@@ -382,7 +388,9 @@ fn known_owners(repos: &Repositories, store: &Store) -> Result<Owners> {
 pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
     match manager {
         Manager::Cargo => (ecosystem::CRATES_IO, Source::CratesIo),
-        Manager::Npm | Manager::Pnpm => (ecosystem::NPM, Source::Npm),
+        Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => {
+            (ecosystem::NPM, Source::Npm)
+        }
         Manager::Go => (ecosystem::GO, Source::GoProxy),
     }
 }
@@ -478,9 +486,12 @@ pub(crate) fn newest_allowed(
     locked: &str,
     used_by: &[Use],
 ) -> Result<String, String> {
+    if let Some(why) = latest_can_be_excluded(releases, manager, locked, used_by) {
+        return Err(why.into());
+    }
     let read = match manager {
         Manager::Cargo => Range::cargo,
-        Manager::Npm | Manager::Pnpm => Range::npm,
+        Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
         Manager::Go => Range::go,
     };
     let mut ranges = Vec::new();
@@ -515,9 +526,6 @@ pub(crate) fn newest_allowed(
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
-    if let Some(why) = some_excluded(used_by) {
-        return Err(why.into());
-    }
     let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
         Some(r) => Ok(r.version.clone()),
@@ -528,14 +536,20 @@ pub(crate) fn newest_allowed(
     }
 }
 
-/// Why nothing newer is known although the registry names something: a `go.mod` rules out versions of the module, and
-/// the one Go's proxy names can be such a one.
-pub(crate) fn some_excluded(used_by: &[Use]) -> Option<&'static str> {
-    let gaps = |u: &Use| {
+/// Why nothing newer is known although Go's proxy names a newer version: a `go.mod` rules out versions of the module,
+/// or what it asks for was not kept, and the one the proxy names can be ruled out. It names no other.
+pub(crate) fn latest_can_be_excluded(
+    releases: &Releases,
+    manager: Manager,
+    locked: &str,
+    used_by: &[Use],
+) -> Option<&'static str> {
+    let newer = compare(Scheme::Go, releases.latest.as_ref()?, locked)?.is_gt();
+    let plain = |u: &Use| {
         let range = u.requirement.as_deref().and_then(Range::go);
-        matches!(range, Some(Range::Go { gaps: true, .. }))
+        matches!(range, Some(Range::Go { gaps: false, .. }))
     };
-    used_by.iter().any(gaps).then_some(
+    (manager == Manager::Go && newer && !used_by.iter().all(plain)).then_some(
         "a go.mod of the project excludes some versions of it, and steward does not know which are left",
     )
 }
@@ -636,9 +650,19 @@ mod tests {
             );
             assert_eq!(got.as_deref(), Ok(want), "{locked}");
         }
-        let excluded = uses(&[">=v1.2.0, some excluded"]);
-        let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.2.0", &excluded);
-        assert!(got.is_err_and(|e| e.contains("excludes some versions")));
+        // Which versions a project excludes is not kept. Nor is it known where the requirement was not kept, or was
+        // written by an earlier steward.
+        for requirement in [">=v1.2.0, some excluded", "", ">=v1.2.0, !=v1.9.0"] {
+            let excluded = uses(&[">=v1.2.0", requirement]);
+            let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.2.0", &excluded);
+            assert!(
+                got.is_err_and(|e| e.contains("excludes some versions")),
+                "{requirement}"
+            );
+        }
+        let excluded = uses(&[">=v1.9.0, some excluded"]);
+        let got = newest_allowed(&latest("v1.9.0"), Manager::Go, "v1.9.0", &excluded);
+        assert_eq!(got.as_deref(), Ok("v1.9.0"), "nothing newer is offered");
 
         // With nothing else to install, one its source advises against.
         let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);

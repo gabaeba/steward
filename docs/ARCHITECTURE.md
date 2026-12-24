@@ -537,8 +537,8 @@ A reading (`repos::scan`, `steward repo scan`):
    arguments, at most 16,000 characters of them per call, checks each the same way and prints
    `<size>`, a NUL and the content. The answer is refused as a whole when its sizes do not add up.
 6. The parsers. `parse(files)` gives the projects and what was left out, from bytes alone.
-   `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9 (its last YAML document) and `go.mod` with
-   `go.work` (`repo::go`, line by line as Go's own lexer reads them). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
+   `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9 (its last YAML document), `yarn.lock` (`repo::yarn`: Yarn 1's own
+   format line by line, formats 4 to 10 of the later ones as YAML) and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
    project without a lock file, and its packages have no version. The parsers run on a thread with a
    64 MiB stack: `toml` accepts about 6,600 levels from a few hundred bytes and reads and drops them
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
@@ -559,7 +559,7 @@ What may be sent (`steward_app::dependencies`):
    `Named` keeps the settings file, the entries and the options it was made from. `check::run` compares them with
    both files and with the options it is given before the first request (`Named::unchanged`).
 3. `sendable` goes through each package: origin, lock file, the confirmation where a manager's files cannot name the registry
-   (`confirmation`: pnpm and Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
+   (`confirmation`: pnpm, Yarn 2 and later, Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
    repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
    reason it stays.
 4. The owners that are private in any allowed reading are private for all (`known_owners`), except those an entry's
@@ -567,18 +567,16 @@ What may be sent (`steward_app::dependencies`):
    named in the list (`Named::scopes_unknown`).
 
 The readers give the facts for it, completed when every file was parsed (`Parsed::complete`). `Reading::own_scopes`:
-the owners of every module in a `go.mod` and of those a local folder replaces, the scopes of every `package.json` and of the local folders it asks for, of the workspaces and links in npm's lock
-file, and of packages from a local folder or another registry (`npm::foreign_scopes`). `Reading::scopes_unknown`:
-there can be more npm scopes, because one of npm's or pnpm's files, a folder in the cloud or something over a limit was left out (`hides`), npm's lock file has a folder steward does not accept, a pnpm member's `package.json` was
-not read or lies outside, a folder was withheld, or packages come from a registry that stands in for npm's.
+the owners of every module in a `go.mod` and of those a local folder replaces, the scopes of every `package.json` and of the local folders it asks for, of the workspaces in npm's and Yarn's lock files, the links in npm's, and of packages from a local folder or another registry (`npm::foreign_scopes`). `Reading::scopes_unknown`:
+there can be more npm scopes, because one of npm's, pnpm's or Yarn's files, a folder in the cloud or something over a limit was left out (`hides`), npm's lock file has a folder steward does not accept, a pnpm member's `package.json` was not read or lies outside, Yarn 1's lock file has a line nobody asks for (`yarn::classic_project`), a folder was withheld, or packages come from a registry that stands in for npm's.
 `Reading::module_owners_unknown`: the same for Go, from its own files, and when a `go.work` uses a folder whose `go.mod` was not read. `Reading::reader`: which reader made it; an older one can lack owners (`Reading::outdated`). `Project::covers_others`:
 for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
-the same name and version elsewhere); for npm and pnpm a folder outside the repository, a package from a local
-folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in npm's or pnpm's
-lock file whose `package.json` was not read, and folders a `replace` names whose `go.mod` was not.
+the same name and version elsewhere); for npm, pnpm and Yarn a folder outside the repository, a package from a local
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
+Yarn 2 and later whose `package.json` was not read, and folders a `replace` names whose `go.mod` was not.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of
-crates.io's two sources, or an address on registry.npmjs.org with this very name. Another registry,
+crates.io's two sources, or an address on registry.npmjs.org, for Yarn 1 also on registry.yarnpkg.com, with this very name. Another registry,
 git, a download address, a local folder and "registry not known" are told apart, and no address, hash or path
 from a lock file is kept. Names must be ones the ecosystem accepts, versions of its scheme (`Manager::scheme`), requirements
 plain ranges.

@@ -1,6 +1,6 @@
 //! `package-lock.json` (format versions 2 and 3) and `package.json`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value};
 use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind, scope};
@@ -11,6 +11,8 @@ use super::{
 };
 
 type Object = Map<String, Value>;
+/// Every `package.json` that was read, by its folder.
+pub type Manifests<'a> = BTreeMap<&'a str, &'a Object>;
 
 /// The sections that make a package a direct one.
 pub const SECTIONS: [(&str, UseKind); 3] = [
@@ -23,7 +25,7 @@ fn json(text: &str) -> Result<Object, String> {
     serde_json::from_str(text).map_err(|e| format!("not valid JSON (line {})", e.line()))
 }
 
-fn manifest(text: &str) -> Result<Object, String> {
+pub fn manifest(text: &str) -> Result<Object, String> {
     let file = json(text)?;
     let sections = SECTIONS
         .iter()
@@ -55,11 +57,20 @@ fn lock_file(text: &str) -> Result<(String, Object), String> {
 /// Where the address a lock file gives for the package `name` leads. Only an address on
 /// registry.npmjs.org that names this very package is public.
 pub fn origin(resolved: Option<&Value>, name: &str) -> Origin {
-    let address = match resolved {
-        None => return Origin::Unnamed,
-        Some(v) => v.as_str().unwrap_or_default(),
-    };
-    if let Some(path) = address.strip_prefix("https://registry.npmjs.org/") {
+    match resolved {
+        None => Origin::Unnamed,
+        Some(v) => {
+            let address = v.as_str().unwrap_or_default();
+            address_origin(address, name, &["registry.npmjs.org"])
+        }
+    }
+}
+
+/// Where an address leads. `hosts`: the names npm's public registry has for this manager.
+pub fn address_origin(address: &str, name: &str, hosts: &[&str]) -> Origin {
+    let own = address.strip_prefix("https://");
+    let own = own.and_then(|a| a.split_once('/'));
+    if let Some((_, path)) = own.filter(|(host, _)| hosts.contains(host)) {
         let named = path.split_once("/-/").map(|(n, _)| n);
         let named = named.map(|n| n.replace("%2f", "/").replace("%2F", "/"));
         return if named.as_deref() == Some(name) {
@@ -283,11 +294,11 @@ fn installed<'a>(entries: &'a Object, from: &str, name: &str) -> Option<&'a str>
 
 /// The projects of the `package.json` files no lock file covers. Nothing here says which registry
 /// a package comes from, so none is public.
-pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &mut Parsed) {
-    for (path, manifest) in each(files, "package.json", out, manifest) {
+pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut Parsed) {
+    for (path, manifest) in read {
         let dir = dir_of(path);
         out.manifests.insert(("package.json", dir.to_string()));
-        out.demands.extend(demands::package_json(path, &manifest));
+        out.demands.extend(demands::package_json(path, manifest));
         let name = manifest.get("name").and_then(Value::as_str);
         out.scopes
             .extend(name.and_then(scope).map(str::to_lowercase));
@@ -341,7 +352,7 @@ pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &m
 }
 
 /// The real name of a declared package and where its range says it comes from.
-fn declared_origin<'a>(name: &'a str, range: &'a str) -> (&'a str, Origin) {
+pub fn declared_origin<'a>(name: &'a str, range: &'a str) -> (&'a str, Origin) {
     if let Some(real) = range.strip_prefix("npm:") {
         let end = real.char_indices().skip(1).find(|(_, c)| *c == '@');
         return (end.map_or(real, |(i, _)| &real[..i]), Origin::Unnamed);

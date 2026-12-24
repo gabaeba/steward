@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::version::{Scheme, compare};
 
 /// Which reader makes a [`Reading`] today. Counts up when one learns to see owners the last one did not.
-pub const READER: u32 = 1;
+pub const READER: u32 = 2;
 
 /// The last reading of one repository, stored as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -159,6 +159,10 @@ pub enum Manager {
     Cargo,
     Npm,
     Pnpm,
+    /// Yarn 2 and later.
+    Yarn,
+    /// Yarn 1, whose lock file has other contents: it says where each package is from.
+    YarnClassic,
     Go,
 }
 
@@ -168,6 +172,7 @@ impl Manager {
             Self::Cargo => "cargo",
             Self::Npm => "npm",
             Self::Pnpm => "pnpm",
+            Self::Yarn | Self::YarnClassic => "yarn",
             Self::Go => "go",
         }
     }
@@ -175,7 +180,7 @@ impl Manager {
     /// How the versions of its packages compare.
     pub fn scheme(self) -> Scheme {
         match self {
-            Self::Cargo | Self::Npm | Self::Pnpm => Scheme::Semver,
+            Self::Cargo | Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => Scheme::Semver,
             Self::Go => Scheme::Go,
         }
     }
@@ -183,7 +188,7 @@ impl Manager {
     /// The part of a package's name that says whose it is. `None` where names say nothing about that.
     pub fn owner(self, name: &str) -> Option<&str> {
         match self {
-            Self::Npm | Self::Pnpm => scope(name),
+            Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => scope(name),
             Self::Go => module_owner(name),
             Self::Cargo => None,
         }
@@ -204,8 +209,8 @@ pub struct Project {
     /// The lock file also covers a package from a local folder or a folder outside the repository. What
     /// no member asks for can be what that one needs.
     pub covers_others: bool,
-    /// Folders of the repository that npm's or pnpm's lock file covers and whose `package.json` was not
-    /// read: another repository inside this one, for example. What they ask for is theirs.
+    /// Folders of the repository that the lock file covers and whose manifest was not read: another
+    /// repository inside this one, for example. What they ask for is theirs.
     pub unread: Vec<String>,
 }
 

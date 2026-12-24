@@ -67,6 +67,8 @@ generated in the documented format, because no such system was available.
 | `repo/nvmrc-windows.txt` | recorded: `node -v > .nvmrc`, Node 24.19.0, Windows 11 (CRLF line end) |
 | `repo/rust-toolchain.toml.txt` | recorded: this repository's own `rust-toolchain.toml` |
 | `repo/tool-versions.txt` | synthesized: a `.tool-versions` with every form in asdf's and mise's documentation: comments, alternatives, `path:`, `ref:`, `system`, `latest`, a vendor's build, a tool steward does not look for |
+| `repo/yarn-v1.lock.txt` | synthesized: `yarn.lock` as Yarn 1 writes it, with one entry recorded from a published npm package (`delayed-stream`): two patterns for one entry, an alias, Git, GitHub, a tarball and a local folder dependency, a private registry, GitHub's registry, an offline mirror, addresses that name another package and a similar host, a token in two addresses |
+| `repo/yarn-v8.yaml` | synthesized after entries of Yarn's own `yarn.lock`: format 8 with two workspaces, an alias, two patches, Git, a tarball with a token, a local folder and an archive address of a private registry |
 | `repo/go.mod.txt` | synthesized: `go.mod` with every form in Go's reference: a deprecation, blocks, quoted strings, exclusions, tools, a version without a module file, comments that only look like `// indirect`, replacements by a module, a version, a folder inside and one outside, a retraction |
 | `repo/cargo-v4.lock.txt` | synthesized: `Cargo.lock` version 4 of a workspace: crates.io by both its sources, a private registry and a git source with a token, a source that only starts like crates.io, a path outside, one crate in two versions |
 | `repo/cargo-v3.lock.txt` | synthesized: version 3 with one crate at the same version from git and from crates.io |

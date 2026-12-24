@@ -632,6 +632,263 @@ fn a_pnpm_lock_with_two_documents() {
     holds_no_address(&r);
 }
 
+const YARN_TOP: &str = r#"{"name": "@acme/app", "private": true,
+    "workspaces": {"packages": ["packages/*", "!packages/old"], "nohoist": ["**/x"]},
+    "dependencies": {"lodash": "^4.17.0", "left-pad2": "npm:left-pad@1.1.0", "@acme/priv": "^1.0.0",
+        "gitdep": "git+https://hunter2@git.acme.example/gitdep.git#main", "hub": "acme/hub",
+        "tarred": "https://hunter2:x@acme.example/tarred.tgz?token=hunter2", "mine": "file:../mine",
+        "@acme/web": "1.0.0", "other-name": "^1.0.0", "similar": "^1.0.0", "mirrored": "^1.0.0"},
+    "devDependencies": {"@types/node": "*"},
+    "optionalDependencies": {"@ghub/pkg": "1.0.0"},
+    "resolutions": {"**/lodash": "3.10.1"}}"#;
+const YARN_WEB: &str = r#"{"name": "@acme/web", "version": "1.0.0", "dependencies": {"lodash": "^4.17.4",
+    "@types/node": "^22.0.0", "js-tokens": "^3.0.0 || ^4.0.0"}, "peerDependencies": {"left-pad2": "1"}}"#;
+
+#[test]
+fn a_lock_file_of_yarn_1_package_by_package() {
+    let lock = fixture("yarn-v1.lock.txt");
+    let files = [
+        ("yarn.lock", lock.as_str()),
+        ("package.json", YARN_TOP),
+        ("packages/web/package.json", YARN_WEB),
+        (
+            "packages/old/package.json",
+            r#"{"dependencies": {"alone": "1"}}"#,
+        ),
+    ];
+    let r = parsed(&files);
+    let p = &r.projects[0];
+    assert_eq!(
+        (p.manager, p.lock_text()),
+        (Manager::YarnClassic, "yarn.lock (format 1)".into())
+    );
+    assert_eq!(p.members, [".", "packages/web"]);
+    assert_eq!(
+        lines(p),
+        [
+            "@acme/priv 1.2.0 Registry .:normal:^1.0.0",
+            "@ghub/pkg 1.0.0 Registry .:optional:1.0.0",
+            "@types/node 22.1.0 Public .:dev:* packages/web:normal:^22.0.0",
+            "delayed-stream 1.0.0 Public",
+            "gitdep 0.3.0 Git .:normal:-",
+            "hub 2.0.0 Git .:normal:-",
+            "js-tokens 4.0.0 Public packages/web:normal:^3.0.0 || ^4.0.0",
+            "left-pad 1.1.0 Public .:normal:-",
+            // Only the folder beside the repository and `resolutions` ask for it.
+            "lodash 3.10.1 Public",
+            "lodash 4.17.21 Public .:normal:^4.17.0 packages/web:normal:^4.17.4",
+            "mine 0.0.0 Path .:normal:-",
+            // A folder of files stands in for the registry.
+            "mirrored 1.0.0 Unnamed .:normal:^1.0.0",
+            "other-name 1.0.0 Url .:normal:^1.0.0",
+            "similar 1.0.0 Registry .:normal:^1.0.0",
+            "tarred 5.0.0 Url .:normal:-",
+            "undici-types 6.13.0 Public",
+        ]
+    );
+    assert!(
+        p.covers_others,
+        "what the local folder needs is in the file too"
+    );
+    // What a workspace's pattern leaves out is a project of its own.
+    assert_eq!(
+        (r.projects[1].dir.as_str(), r.projects[1].manager),
+        ("packages/old", Manager::Npm)
+    );
+    assert_eq!(r.projects.len(), 2);
+    assert_eq!(left_out(&r), [""; 0]);
+    assert_eq!(r.own_scopes, ["@acme", "@ghub"]);
+    assert!(
+        !r.scopes_unknown,
+        "everything in the file is asked for by somebody"
+    );
+    let json = serde_json::to_string(&r).unwrap();
+    for bad in [
+        "hunter2",
+        "://",
+        "acme.example",
+        "secret-name",
+        "sha512",
+        "../",
+    ] {
+        assert!(!json.contains(bad), "{bad} in {json}");
+    }
+
+    // Without the package.json of a member nobody asks for js-tokens, so someone is missing.
+    let r = parsed(&[files[0], files[1], files[3]]);
+    assert!(r.projects[0].covers_others && r.scopes_unknown);
+}
+
+/// Yarn 1 does not write down which folders a lock file covers. One steward did not read shows by what only it
+/// asks for.
+#[test]
+fn a_member_yarn_1_does_not_name_shows_by_what_it_asks_for() {
+    let lock = |keys: &str| {
+        let entry = |key: &str| {
+            let name = &key[..key.rfind('@').unwrap()];
+            let address = format!("https://registry.yarnpkg.com/{name}/-/{name}-1.0.0.tgz#11");
+            format!("{key}:\n  version \"1.0.0\"\n  resolved \"{address}\"\n")
+        };
+        let entries: Vec<String> = keys.split(' ').map(entry).collect();
+        format!("# yarn lockfile v1\n\n{}", entries.join("\n"))
+    };
+    let top = r#"{"workspaces": ["libs/**", "apps/*-web"], "dependencies": {"a": "^1"}}"#;
+    let one = r#"{"dependencies": {"b": "^1"}}"#;
+    for (keys, folder, complete) in [
+        ("a@^1", None, true),
+        ("a@^1 b@^1", Some("libs/x"), true),
+        ("a@^1 b@^1", Some("libs/deep/x"), true),
+        ("a@^1 b@^1", Some("apps/shop-web"), true),
+        ("a@^1 b@^1", Some("apps/web"), false),
+        ("a@^1 b@^1", Some("apps/x/shop-web"), false),
+        ("a@^1 b@^1", None, false),
+        // The same name, asked for in another way.
+        ("a@^1 a@^2", None, false),
+    ] {
+        let file = format!("{}/package.json", folder.unwrap_or("none"));
+        let lock = lock(keys);
+        let mut files = vec![("yarn.lock", lock.as_str()), ("package.json", top)];
+        if folder.is_some() {
+            files.push((&file, one));
+        }
+        let r = parsed(&files);
+        let p = r
+            .projects
+            .iter()
+            .find(|p| p.manager == Manager::YarnClassic)
+            .unwrap();
+        assert_eq!(p.covers_others, !complete, "{keys} {folder:?}");
+        assert_eq!(r.scopes_unknown, !complete, "{keys} {folder:?}");
+    }
+    // Not even the lock file's own package.json.
+    let r = parsed(&[("yarn.lock", &lock("a@^1"))]);
+    assert!(r.projects[0].covers_others && r.projects[0].members.is_empty());
+}
+
+#[test]
+fn a_lock_file_of_yarn_4_package_by_package() {
+    let lock = fixture("yarn-v8.yaml");
+    let top = r#"{"name": "@acme/app", "dependencies": {"typescript": "^5.4.0", "pem": "dexus/pem"},
+        "devDependencies": {"@types/node": "^22.0.0", "got": "11.8.2"},
+        "optionalDependencies": {"esbuild": "npm:esbuild-wasm@^0.23.0"}}"#;
+    let files = [
+        ("yarn.lock", lock.as_str()),
+        ("package.json", top),
+        ("packages/lib/package.json", r#"{"name": "@acme/lib"}"#),
+    ];
+    let r = parsed(&files);
+    let p = &r.projects[0];
+    assert_eq!(
+        (p.manager, p.lock_text()),
+        (Manager::Yarn, "yarn.lock (format 8)".into())
+    );
+    assert_eq!(p.members, [".", "packages/lib"]);
+    assert_eq!(
+        lines(p),
+        [
+            "@corp/ui 2.1.0 Registry .:normal:^2.0.0",
+            "@types/node 22.1.0 Unnamed .:dev:^22.0.0",
+            "beside 0.1.0 Path",
+            "esbuild-wasm 0.23.0 Unnamed .:optional:-",
+            // The patched one and the one it patches are one package.
+            "got 11.8.2 Unnamed .:dev:-",
+            "lodash 4.17.21 Unnamed packages/lib:normal:^4.17.0",
+            "pem 1.14.5 Git .:normal:-",
+            "tarred 5.0.0 Url .:normal:-",
+            "typescript 5.4.5 Unnamed .:normal:^5.4.0",
+            "undici-types 6.13.0 Unnamed",
+        ]
+    );
+    assert!(p.covers_others, "the folder beside the repository");
+    assert_eq!(p.unread, [""; 0]);
+    assert_eq!(r.own_scopes, ["@acme", "@corp"]);
+    assert!(!r.scopes_unknown);
+    assert_eq!((r.projects.len(), left_out(&r)), (1, vec![]));
+    let json = serde_json::to_string(&r).unwrap();
+    for bad in ["hunter2", "://", "acme.example", "github", "1111", "../"] {
+        assert!(!json.contains(bad), "{bad} in {json}");
+    }
+
+    let r = parsed(&files[..2]);
+    assert_eq!(r.projects[0].unread, ["packages/lib"]);
+    // Up to format 6 only the keys have `npm:`.
+    let old = "__metadata:\n  version: 6\n\n\"a@npm:^1.0.0\":\n  version: 1.2.0\n  resolution: \"a@npm:1.2.0\"\n\n\
+               \"app@workspace:.\":\n  version: 0.0.0-use.local\n  resolution: \"app@workspace:.\"\n  \
+               dependencies:\n    a: ^1.0.0\n";
+    let r = parsed(&[("x/yarn.lock", old), ("x/package.json", "{}")]);
+    assert_eq!(lines(&r.projects[0]), ["a 1.2.0 Unnamed x:normal:^1.0.0"]);
+    assert!(!r.projects[0].covers_others);
+}
+
+/// Only `npm:` with a version and nothing behind it is a package of the registry that is set.
+#[test]
+fn what_yarn_4_writes_is_a_package_of_the_registry_in_one_form_only() {
+    for (resolution, origin) in [
+        ("x@npm:1.0.0", Some(Origin::Unnamed)),
+        ("x@npm:1.0.0::", Some(Origin::Url)),
+        ("x@npm:1.0.0::version=1.0.0", Some(Origin::Url)),
+        (
+            "x@npm:1.0.0::__archiveUrl=https%3A%2F%2Fregistry.npmjs.org%2Fx%2F-%2Fx-1.0.0.tgz",
+            Some(Origin::Url),
+        ),
+        (
+            "x@npm:1.0.0::__archiveUrl=https%3A%2F%2Fnpm.acme.example%2Fx%2F-%2Fx-1.0.0.tgz",
+            Some(Origin::Registry),
+        ),
+        ("x@patch:x@npm%3A1.0.0#a.patch", Some(Origin::Unnamed)),
+        ("x@patch:x@file%3A..%2Fx#a.patch", Some(Origin::Path)),
+        ("x@patch:x@patch%3Ax@npm%3A1.0.0#a#b", None),
+        ("x@npm:^1.0.0", None),
+        ("x@npm:latest", None),
+        ("x", Some(Origin::Url)),
+        ("x@1.0.0", Some(Origin::Url)),
+        ("x@jsr:1.0.0", Some(Origin::Url)),
+        ("x@portal:../x", Some(Origin::Path)),
+        ("x@link:./x", Some(Origin::Path)),
+        ("x@exec:./x.js", Some(Origin::Path)),
+        ("x@git@github.com:a/x.git#commit=1", Some(Origin::Git)),
+        ("x@ssh://git@a.example/x.git#commit=1", Some(Origin::Git)),
+    ] {
+        let lock = format!(
+            "__metadata:\n  version: 10\n\"x@k\":\n  version: 1.0.0\n  resolution: \"{resolution}\"\n"
+        );
+        let r = parsed(&[("yarn.lock", &lock)]);
+        let p = &r.projects[0];
+        let got = p.packages.first().map(|p| p.origin);
+        assert_eq!(got, origin, "{resolution}");
+        assert_eq!(
+            p.covers_others,
+            matches!(origin, None | Some(Origin::Path)),
+            "{resolution}"
+        );
+    }
+}
+
+/// Two lock files in one folder are two projects, and neither has a package of the other.
+#[test]
+fn the_lock_files_of_two_managers_are_not_mixed() {
+    let npm = r#"{"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "^1"}},
+        "node_modules/a": {"version": "1.1.0", "resolved": "https://registry.npmjs.org/a/-/a-1.1.0.tgz"}}}"#;
+    let yarn = "# yarn lockfile v1\n\na@^1:\n  version \"1.2.0\"\n  \
+                resolved \"https://registry.yarnpkg.com/a/-/a-1.2.0.tgz#11\"\n";
+    let r = parsed(&[
+        ("package-lock.json", npm),
+        ("yarn.lock", yarn),
+        ("package.json", r#"{"dependencies": {"a": "^1"}}"#),
+    ]);
+    let projects: Vec<_> = r.projects.iter().map(|p| (p.manager, lines(p))).collect();
+    assert_eq!(
+        projects,
+        [
+            (Manager::Npm, vec!["a 1.1.0 Public .:normal:^1".to_string()]),
+            (
+                Manager::YarnClassic,
+                vec!["a 1.2.0 Public .:normal:^1".to_string()]
+            ),
+        ]
+    );
+}
+
 const GO_LIB: &str = "module github.com/inside/one\ngo 1.20\n";
 
 #[test]
@@ -944,6 +1201,52 @@ fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
             "not a file Go would read: a bracket stays open",
         ),
         (
+            "yarn.lock",
+            "# yarn lockfile v2\n".into(),
+            "lock file version 2, which steward does not read (it reads 1 and 4 to 10, which Yarn 1 to 4 write)",
+        ),
+        (
+            "yarn.lock",
+            "{\"__metadata\": {\"version\": 13}, \"entries\": {}}".into(),
+            "lock file version 13, which steward does not read (it reads 1 and 4 to 10, which Yarn 1 to 4 write)",
+        ),
+        (
+            "yarn.lock",
+            "__metadata:\n  version: 3\n".into(),
+            "lock file version 3, which steward does not read (it reads 1 and 4 to 10, which Yarn 1 to 4 write)",
+        ),
+        (
+            "yarn.lock",
+            "hunter2: 1\n".into(),
+            "a lock file without a version steward knows (it reads 1 and 4 to 10, which Yarn 1 to 4 write)",
+        ),
+        ("yarn.lock", "a: [hunter2".into(), "not valid YAML (line "),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n  version \"hunter2\"\n".into(),
+            "not a file Yarn 1 would write (line 2)",
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\n<<<<<<< hunter2\n".into(),
+            "not a file Yarn 1 would write (line 2)",
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\na@1:\n  resolved \"hunter2\n".into(),
+            "not a file Yarn 1 would write (line 3)",
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\na@1:\n    b \"1\"\n".into(),
+            "not a file Yarn 1 would write (line 3)",
+        ),
+        (
+            "yarn.lock",
+            "# yarn lockfile v1\na@1:\n   version \"1\"\n".into(),
+            "not a file Yarn 1 would write (line 3)",
+        ),
+        (
             "go.work",
             "use a hunter2\n".into(),
             "not a file Go would read (line 1)",
@@ -1004,6 +1307,8 @@ fn damaged_files_never_panic() {
         ("pnpm-lock.yaml", "pnpm-v9.yaml"),
         ("pnpm-lock.yaml", "pnpm-two-documents.yaml"),
         ("package.json", "package-engines.json"),
+        ("yarn.lock", "yarn-v1.lock.txt"),
+        ("yarn.lock", "yarn-v8.yaml"),
         ("go.mod", "go.mod.txt"),
         ("go.work", "go.mod.txt"),
         (".nvmrc", "nvmrc-windows.txt"),
@@ -1155,6 +1460,35 @@ fn hostile_sizes_are_bounded() {
         left_out(&r),
         ["package-lock.json: more than 100000 packages"]
     );
+
+    // One entry of Yarn's with a hundred thousand patterns, a workspace pattern that could go back and forth, and a
+    // key as long as Yarn's own writer never puts on one line.
+    let patterns: Vec<String> = (0..100_000).map(|i| format!("a@{i}")).collect();
+    let yarn = format!(
+        "# yarn lockfile v1\n{}:\n  version \"1.0.0\"\n",
+        patterns.join(", ")
+    );
+    let glob = format!("{}b", "*a".repeat(200));
+    let top = format!(
+        r#"{{"workspaces": ["{glob}", "{}/x"]}}"#,
+        vec!["**"; 200].join("/")
+    );
+    let member = format!("{}/package.json", vec!["a".repeat(15); 8].join("/"));
+    let started = std::time::Instant::now();
+    let r = read(&[
+        ("yarn.lock", &yarn),
+        ("package.json", &top),
+        (&member, "{}"),
+    ]);
+    assert_eq!((left_out(&r), r.projects[0].packages.len()), (vec![], 1));
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    let keys: Vec<String> = (0..100).map(|i| format!("a@npm:^1.0.{i}")).collect();
+    let yarn = format!(
+        "__metadata:\n  version: 8\n\n? \"{}\"\n: version: 1.1.0\n  resolution: \"a@npm:1.1.0\"\n",
+        keys.join(", ")
+    );
+    let r = read(&[("yarn.lock", &yarn)]);
+    assert_eq!(lines(&r.projects[0]), ["a 1.1.0 Unnamed"]);
 
     // One module many times, with many versions of it ruled out and as many replaced as a file may have.
     let many = |n: usize, line: &str| line.repeat(n);
@@ -1674,6 +2008,9 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "Cargo.lock.bak",
         "go.sum",
         "vendor/x/go.mod",
+        ".yarnrc.yml",
+        ".yarnrc",
+        ".yarn/yarn.lock",
         ".nvmrc.bak",
         ".cache/.nvmrc",
         "node_modules/x/.tool-versions",
@@ -1704,6 +2041,7 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "x/.tool-versions",
         "x/rust-toolchain",
         "x/rust-toolchain.toml",
+        "x/yarn.lock",
     ];
     let entries: Vec<Entry> = good.iter().rev().map(|p| entry(p, Kind::File, 1)).collect();
     assert_eq!(selected(&entries), good, "sorted by path");

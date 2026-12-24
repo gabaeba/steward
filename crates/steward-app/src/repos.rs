@@ -65,8 +65,8 @@ pub struct Repository {
     /// Only for a professional one: steward may read it, offline.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_offline: bool,
-    /// Only for a personal one: its pnpm projects use npm's public registry, which their lock file does
-    /// not say. Without it an online check sends no name from them.
+    /// Only for a personal one: its projects with pnpm or with Yarn 2 or later use npm's public registry, which
+    /// their lock files do not say. Without it an online check sends no name from them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_npm_registry: bool,
     /// Only for a personal one: the modules its Go projects require are public, which no file of Go's says. Without

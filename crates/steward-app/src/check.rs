@@ -1032,8 +1032,8 @@ impl Reader<'_> {
                 return Ok(None);
             };
             // The latest can be one the project rules out, and then it could not move to it.
-            let members = i.used.as_ref().map(|u| u.members.as_slice());
-            if dependencies::some_excluded(members.unwrap_or_default()).is_some() {
+            let used = i.used.as_ref();
+            if used.is_some_and(|u| u.latest_can_be_excluded(&r, i).is_some()) {
                 return Ok(None);
             }
             let is_newer = |l: &String| compare(i.scheme, l, &i.version).is_some_and(|o| o.is_gt());
@@ -1298,7 +1298,7 @@ impl Reader<'_> {
                                 Ok(v) => d.allowed = Some(v),
                                 Err(why) => d.allowed_unknown = Some(why),
                             }
-                            if let Some(why) = dependencies::some_excluded(&u.members) {
+                            if let Some(why) = u.latest_can_be_excluded(r, i) {
                                 out.missing.push(Missing {
                                     about: Topic::Versions,
                                     why: why.into(),
@@ -2068,6 +2068,11 @@ impl UsedBy {
     /// See [`dependencies::newest_allowed`].
     fn newest_allowed(&self, r: &Releases, i: &Item) -> Answer<String> {
         dependencies::newest_allowed(r, self.manager, &i.version, &self.members)
+    }
+
+    /// See [`dependencies::latest_can_be_excluded`].
+    fn latest_can_be_excluded(&self, r: &Releases, i: &Item) -> Option<&'static str> {
+        dependencies::latest_can_be_excluded(r, self.manager, &i.version, &self.members)
     }
 }
 

@@ -19,15 +19,17 @@ mod go;
 mod npm;
 mod pnpm;
 mod yaml;
+mod yarn;
 
 /// The only files steward opens in a repository, with the most it reads of each. The scripts
 /// below name them too.
-const FILES: [(&str, u64); 12] = [
+const FILES: [(&str, u64); 13] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
     ("package-lock.json", LOCK),
     ("pnpm-lock.yaml", LOCK),
+    ("yarn.lock", LOCK),
     ("go.mod", MANIFEST),
     ("go.work", MANIFEST),
     (demands::FILES[0], VERSION_FILE),
@@ -450,7 +452,13 @@ fn reading(
 
 /// Whether what was left out could have named an npm scope of the repository's own packages.
 fn hides_scopes(l: &LeftOut) -> bool {
-    hides(l, &["package.json", "package-lock.json", "pnpm-lock.yaml"])
+    let names = [
+        "package.json",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+    ];
+    hides(l, &names)
 }
 
 /// The same for an owner of Go modules.
@@ -790,8 +798,8 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata \) -prune \) -o \
   \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
-     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name go.mod -o -name go.work \
-     -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
+     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name yarn.lock \
+     -o -name go.mod -o -name go.work -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
      -o -name .tool-versions \) \
      -printf '%y %s %P\0' \)
 "#
@@ -1049,7 +1057,10 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
     let mut covered = HashSet::new();
     npm::locks(files, &mut covered, &mut out);
     pnpm::locks(files, &mut covered, &mut out);
-    npm::manifests(files, &covered, &mut out);
+    let manifests = each(files, "package.json", &mut out, npm::manifest);
+    let by_folder = manifests.iter().map(|(p, m)| (dir_of(p), m)).collect();
+    yarn::locks(files, &by_folder, &mut covered, &mut out);
+    npm::manifests(&manifests, &covered, &mut out);
     go::modules(files, &mut out);
     out.demands.extend(demands::version_files(files));
     demands::settle(&mut out.demands);
@@ -1139,7 +1150,7 @@ impl Parsed {
                 .retain(|m| !self.manifests.contains(&(name, m.clone())));
             p.unread.sort();
             p.unread.dedup();
-            // Only npm's lock file names the members.
+            // npm's and Yarn's lock files name the members.
             self.scopes_unknown |= p.manager == Manager::Pnpm && !p.unread.is_empty();
         }
         self.scopes.retain(|s| match s.starts_with('@') {
@@ -1258,7 +1269,7 @@ fn requirement(declared: &str) -> Option<String> {
 fn manifest(manager: Manager) -> &'static str {
     match manager {
         Manager::Cargo => "Cargo.toml",
-        Manager::Npm | Manager::Pnpm => "package.json",
+        Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => "package.json",
         Manager::Go => "go.mod",
     }
 }

@@ -261,7 +261,7 @@ enum Command {
     },
     /// Register repositories and show which packages they use.
     ///
-    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm and Go in the folders you
+    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm, Yarn and Go in the folders you
     /// register, and nothing else in them. It runs nothing from a repository, no package manager
     /// either, and writes nothing into it. `steward scan` leaves repositories out, and an online check
     /// asks about one only when `steward check --repo` names it. They are listed in
@@ -338,8 +338,8 @@ enum RepoCommand {
         /// Allow steward to read the professional repository, offline.
         #[arg(long)]
         read_offline: bool,
-        /// Confirm that its pnpm projects use npm's public registry. Without it an online check sends
-        /// no name from them, since pnpm's lock file does not say it. For a personal one.
+        /// Confirm that its projects with pnpm or with Yarn 2 or later use npm's public registry. Without it an
+        /// online check sends no name from them, since their lock files do not say it. For a personal one.
         #[arg(long)]
         public_npm_registry: bool,
         /// Confirm that the modules its Go projects require are public. Without it an online check sends no
