@@ -1,0 +1,44 @@
+# Every form of `uses` in GitHub's documentation, and what only looks like one.
+name: ci
+on: push
+env: &shared
+  NODE: "24"
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env: *shared
+    container:
+      image: node:24
+    services:
+      db:
+        image: postgres:16-alpine
+    steps:
+      - &checkout
+        name: Get the sources
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: "actions/setup-node@v6"
+        with:
+          uses: marker/an-input@v1
+      - uses: github/codeql-action/init@v4.39.7
+      - uses: github/codeql-action/analyze@v4.39.7
+      - uses: actions/aws/ec2@main
+      - uses: ./.github/actions/setup
+      - uses: $/.github/actions/other
+      - uses: docker://alpine:3.21
+      - uses: docker://ghcr.io/marker/tool@sha256:6ff07edce8775d0f64be7aba9197229407301bddf2054d62c27b541a6238a181
+      - run: |
+          uses: marker/in-a-script@v1
+  test:
+    needs: build
+    steps:
+      - *checkout
+      - uses: ${{ matrix.marker }}
+      - uses: marker/no-reference
+      - uses: marker/x@${{ github.sha }}
+      - uses: marker@v1
+      - uses: marker/a b@v1
+  deploy:
+    uses: octo-org/.github/.github/workflows/deploy.yml@release/v2
+    secrets: inherit
+  local:
+    uses: ./.github/workflows/other.yml

@@ -311,7 +311,7 @@ path` prints where it is.
 ## Registered repositories
 
 steward can list the packages your projects use, from the lock files and manifests of Cargo, npm, pnpm,
-Yarn, Go, uv and Poetry. It reads only the repositories you register, offline, and runs and writes nothing in them.
+Yarn, Go, uv and Poetry, and the actions their GitHub Actions workflows use. It reads only the repositories you register, offline, and runs and writes nothing in them.
 `steward scan` leaves them out, and `steward check` too unless you [name one](#check-a-repository-online).
 
 ```bash
@@ -338,8 +338,9 @@ for themselves.
 In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `package.json`,
 `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`,
 `poetry.lock` and `pylock.toml`, and those that name the versions of tools:
-`rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
-hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, Unity's `Library/PackageCache`, folders of test data, links and other
+`rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. For GitHub Actions it opens `action.yml` and
+`action.yaml`, also below `.github/actions`, and the workflows in `.github/workflows`. It skips
+other hidden folders, `node_modules`, `site-packages`, `target`, `vendor`, `dist`, Unity's `Library/PackageCache`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3,
 `pnpm-lock.yaml` version 9, the `yarn.lock` of Yarn 1 to 4, `uv.lock` version 1, `poetry.lock` versions 1 and 2 and `pylock.toml` version 1. Other Python files, such as
 `requirements.txt`, are not read. It never opens `.yarnrc.yml` and `uv.toml`, which can hold a token, and only says that a `uv.toml` is there. What it left out is listed with the reason, also a file such as `PyProject.toml`, whose name is right but for its capitals. A project without a lock file
@@ -348,6 +349,11 @@ shows what its manifest declares, without versions. For Go, `go.mod` is both: it
 `show` also lists the versions of tools the repository asks for, with the file that says so. They come from the
 files with versions of tools, `rust-version` in `Cargo.toml`, and `engines` and `packageManager` in
 `package.json`. Tools a scan does not look for are left out.
+
+The actions of GitHub Actions are one project, `github-actions`, with the files that name each one. A tag, a branch or a commit is no version, so steward shows what the
+file names and says that the version is not known. The comment people write behind a commit is left out, since nothing checks it. In `--json` the field is `reference`, and
+`members` are files. Actions a workflow takes from a folder of the repository (`./.github/actions/setup`) are counted as left out when steward read no file there.
+GitHub's lock file `actions.lock` is named and not read.
 
 `scan` keeps the last reading of each repository in the database. It ends with an error when a
 repository could not be read, after reading the others. From Windows it reads a repository in a WSL
@@ -453,6 +459,7 @@ repository and never updates its packages.
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
 says why:
 
+- every action of GitHub Actions: steward asks no source about them;
 - packages from git, a local folder, a download address or another registry;
 - packages of a project without a lock file;
 - every package of a project with pnpm or with Yarn 2 or later, until you confirm with `steward repo add --public-npm-registry` or in the file

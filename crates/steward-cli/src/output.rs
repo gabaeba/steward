@@ -2058,9 +2058,13 @@ fn reading_text(
         let (manager, lock) = (p.manager, p.lock_text());
         out.push_str(&format!("  {}: {}, {lock}\n", p.dir, manager.as_str()));
         out.push_str(&format!(
-            "    {}, {} direct; members: {}\n",
-            count(p.packages.len(), "package"),
-            p.direct(),
+            "    {}; {}: {}\n",
+            p.counted(),
+            if manager.by_file() {
+                "files"
+            } else {
+                "members"
+            },
             if p.members.is_empty() {
                 "none found".into()
             } else {
@@ -2072,7 +2076,7 @@ fn reading_text(
             out.push_str(&format!(
                 "      {} {}  {}\n",
                 p.name,
-                p.version.as_deref().unwrap_or("(no version)"),
+                p.shown().unwrap_or_else(|| "(no version)".into()),
                 p.about(manager, &s.reading.own_scopes).join("; ")
             ));
         }

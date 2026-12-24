@@ -169,6 +169,7 @@ fn project(path: &str, version: String, file: &Value, uses: &mut Uses) -> Result
         found.push(Package {
             name: name.to_string(),
             version: own,
+            reference: None,
             origin,
             used_by: Vec::new(),
         });
@@ -202,6 +203,7 @@ fn project(path: &str, version: String, file: &Value, uses: &mut Uses) -> Result
                         found.push(Package {
                             name: name.clone(),
                             version: None,
+                            reference: None,
                             origin: Origin::Path,
                             used_by: vec![mine],
                         });

@@ -2,6 +2,7 @@
 //! each came from, and the versions of tools it asks for (ADR-033). Holds no address, token, integrity
 //! hash or path from a file.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
@@ -51,8 +52,12 @@ impl Reading {
     /// Whether there can be more owners of the kind this manager's packages have than it names.
     pub fn owners_unknown(&self, manager: Manager) -> bool {
         match manager {
-            Manager::Go => self.module_owners_unknown,
-            _ => self.scopes_unknown,
+            // An action has the owner a module on github.com has.
+            Manager::Go | Manager::GithubActions => self.module_owners_unknown,
+            Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => {
+                self.scopes_unknown
+            }
+            Manager::Cargo | Manager::Uv | Manager::Poetry | Manager::Python => false,
         }
     }
 
@@ -168,6 +173,8 @@ pub enum Manager {
     Poetry,
     /// The files every Python tool reads: `pylock.toml`, and `pyproject.toml` without a lock file.
     Python,
+    /// The actions and reusable workflows that GitHub Actions' workflows, and a repository's own actions, use.
+    GithubActions,
 }
 
 impl Manager {
@@ -181,23 +188,34 @@ impl Manager {
             Self::Uv => "uv",
             Self::Poetry => "poetry",
             Self::Python => "python",
+            Self::GithubActions => "github-actions",
         }
+    }
+
+    /// Whether single files name its packages, and no folder asks for them: a project's members are then files.
+    pub fn by_file(self) -> bool {
+        self == Self::GithubActions
     }
 
     /// How the versions of its packages compare.
     pub fn scheme(self) -> Scheme {
         match self {
             Self::Cargo | Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => Scheme::Semver,
-            Self::Go => Scheme::Go,
+            Self::Go | Self::GithubActions => Scheme::Go,
             Self::Uv | Self::Poetry | Self::Python => Scheme::Pep440,
         }
     }
 
-    /// The part of a package's name that says whose it is. `None` where names say nothing about that.
-    pub fn owner(self, name: &str) -> Option<&str> {
+    /// What of a package's name says whose it is. `None` where names say nothing about that. The owner of an action
+    /// is written as that of a Go module: `github.com/acme` for `acme/tool`.
+    pub fn owner(self, name: &str) -> Option<Cow<'_, str>> {
         match self {
-            Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => scope(name),
-            Self::Go => module_owner(name),
+            Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => scope(name).map(Cow::from),
+            Self::Go => module_owner(name).map(Cow::from),
+            Self::GithubActions => {
+                let (owner, _) = name.split_once('/')?;
+                Some(format!("github.com/{owner}").into())
+            }
             Self::Cargo | Self::Uv | Self::Poetry | Self::Python => None,
         }
     }
@@ -211,14 +229,16 @@ pub struct Project {
     pub dir: String,
     /// `None`: only what the manifest declares, so no package has a version.
     pub lock: Option<Lock>,
-    /// The project's own packages, by folder relative to the repository.
+    /// The project's own packages, by folder relative to the repository. Files where single ones name the packages
+    /// ([`Manager::by_file`]).
     pub members: Vec<String>,
     pub packages: Vec<Package>,
     /// The lock file also covers a package from a local folder or a folder outside the repository. What
     /// no member asks for can be what that one needs.
     pub covers_others: bool,
     /// Folders of the repository that the lock file covers and whose manifest was not read: another
-    /// repository inside this one, for example. What they ask for is theirs.
+    /// repository inside this one, for example. What they ask for is theirs. For GitHub Actions the lock file that pins
+    /// the tags of its workflows, when there is one: steward does not read it.
     pub unread: Vec<String>,
 }
 
@@ -239,7 +259,21 @@ impl Project {
         match (&self.lock, self.manager) {
             (Some(l), Manager::Go) => format!("{} (go {})", l.file, l.version),
             (Some(l), _) => format!("{} (format {})", l.file, l.version),
+            (None, Manager::GithubActions) => "what its workflows and own actions use".into(),
             (None, _) => "no lock file read: only what the manifests declare".into(),
+        }
+    }
+
+    /// `782 packages, 66 direct`, `5 actions in 3 files`.
+    pub fn counted(&self) -> String {
+        let plural = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+        let n = self.packages.len();
+        match self.manager {
+            Manager::GithubActions => {
+                let files = plural(self.members.len(), "file");
+                format!("{} in {files}", plural(n, "action"))
+            }
+            _ => format!("{}, {} direct", plural(n, "package"), self.direct()),
         }
     }
 
@@ -307,16 +341,41 @@ pub struct Lock {
 pub struct Package {
     pub name: String,
     pub version: Option<String>,
+    /// What the file names in the place of a version: a tag, a branch or a commit. None of them is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
     pub origin: Origin,
     /// The members that ask for it themselves. Empty: only another package needs it.
     pub used_by: Vec<Use>,
 }
 
 impl Package {
+    /// The version, or the reference in its place.
+    pub fn named(&self) -> Option<&str> {
+        self.version.as_deref().or(self.reference.as_deref())
+    }
+
+    /// [`Self::named`] for a line: `1.2.3`, `v4`, `commit 3d3c42e5aac5`.
+    pub fn shown(&self) -> Option<String> {
+        self.named().map(short)
+    }
+
     /// How it is asked for and where it is from when that is not the public registry: `normal ^1.2`,
     /// `indirect`, `git`. `own_scopes`: [`Reading::own_scopes`].
     pub fn about(&self, manager: Manager, own_scopes: &[String]) -> Vec<String> {
         let mut about: Vec<String> = Vec::new();
+        if manager.by_file() {
+            const NAMED: usize = 3;
+            let files: Vec<&str> = self.used_by.iter().map(|u| u.member.as_str()).collect();
+            let more = files.len().saturating_sub(NAMED);
+            let first = files[..files.len() - more].join(", ");
+            about.push(match more {
+                0 => format!("in {first}"),
+                n => format!("in {first} and {n} more"),
+            });
+            about.extend(self.own(manager, own_scopes).map(String::from));
+            return about;
+        }
         for u in &self.used_by {
             let text = match &u.requirement {
                 Some(req) => format!("{} {req}", u.kind.as_str()),
@@ -341,12 +400,27 @@ impl Package {
         let owner = manager.owner(&self.name)?;
         own_scopes
             .iter()
-            .any(|o| o.eq_ignore_ascii_case(owner))
+            .any(|o| o.eq_ignore_ascii_case(&owner))
             .then_some(match manager {
-                Manager::Go => "of the owner of the repository's own modules",
+                Manager::Go | Manager::GithubActions => {
+                    "of the owner of the repository's own modules"
+                }
                 _ => "in a scope of the repository's own",
             })
     }
+}
+
+/// A commit cut to what people compare: `commit 3d3c42e5aac5`. Anything else as it is.
+pub fn short(named: &str) -> String {
+    match is_commit(named) {
+        true => format!("commit {}", &named[..12]),
+        false => named.to_string(),
+    }
+}
+
+/// Whether a reference is a whole commit, by SHA-1 or SHA-256. GitHub Actions takes no shorter one.
+pub fn is_commit(reference: &str) -> bool {
+    matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The scope of an npm package's name, `@acme`.
@@ -379,6 +453,9 @@ pub struct Use {
 impl Use {
     /// `^1.2.0 (normal)`.
     pub fn text(&self) -> String {
+        if self.kind == UseKind::Named {
+            return self.kind.as_str().into();
+        }
         let requirement = self.requirement.as_deref();
         let requirement = requirement.unwrap_or("not a plain version range");
         format!("{requirement} ({})", self.kind.as_str())
@@ -392,6 +469,8 @@ pub enum UseKind {
     Dev,
     Build,
     Optional,
+    /// A file names it, and says nothing else about it.
+    Named,
 }
 
 impl UseKind {
@@ -401,6 +480,7 @@ impl UseKind {
             Self::Dev => "dev",
             Self::Build => "build",
             Self::Optional => "optional",
+            Self::Named => "named there",
         }
     }
 }
@@ -469,6 +549,7 @@ mod tests {
         let package = |name: &str, version: Option<&str>, origin| Package {
             name: name.into(),
             version: version.map(String::from),
+            reference: None,
             origin,
             used_by: Vec::new(),
         };
@@ -518,8 +599,9 @@ mod tests {
             (Manager::Go, "go.acme.example/x", Some("go.acme.example")),
             (Manager::Go, "go.acme.example", Some("go.acme.example")),
             (Manager::Go, "mytool/x", None),
+            (Manager::GithubActions, "acme/tool", Some("github.com/acme")),
         ] {
-            assert_eq!(manager.owner(name), owner, "{name}");
+            assert_eq!(manager.owner(name).as_deref(), owner, "{name}");
         }
     }
 

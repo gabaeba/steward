@@ -13,6 +13,7 @@ use steward_core::version::compare;
 use crate::exec::{CommandOutput, Exec, OUTPUT_LIMIT, sh};
 use crate::windows::strip_verbatim;
 
+mod actions;
 mod cargo;
 mod demands;
 mod go;
@@ -22,9 +23,9 @@ mod python;
 mod yaml;
 mod yarn;
 
-/// The only files steward opens in a repository, with the most it reads of each. The scripts
+/// The only files steward opens in a repository, with the most it reads of each, besides workflows ([`limit`]). The scripts
 /// below name them too.
-const FILES: [(&str, u64); 17] = [
+const FILES: [(&str, u64); 19] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
@@ -37,6 +38,8 @@ const FILES: [(&str, u64); 17] = [
     ("uv.lock", LOCK),
     ("poetry.lock", LOCK),
     ("pylock.toml", LOCK),
+    (actions::ACTION[0], MANIFEST),
+    (actions::ACTION[1], MANIFEST),
     (demands::FILES[0], VERSION_FILE),
     (demands::FILES[1], VERSION_FILE),
     (demands::FILES[2], VERSION_FILE),
@@ -66,6 +69,9 @@ const MAX_TOTAL: u64 = 24 * MIB;
 /// a file with packages.
 const MAX_VERSION_FILES: usize = 400;
 const MAX_VERSION_TOTAL: u64 = MIB;
+/// So do the files that name actions.
+const MAX_NAMING_FILES: usize = 400;
+const MAX_NAMING_TOTAL: u64 = 4 * MIB;
 /// The paths of one call of [`READ_SCRIPT`], in characters: Windows allows 32,767 for the whole
 /// command line.
 const MAX_PATHS: usize = 16_000;
@@ -94,6 +100,10 @@ const FOLDER_NOT_HERE: &str = "a folder that is not on this disk";
 const UV_TOML: &str = "uv.toml";
 const NOT_OPENED: &str =
     "it can name another index for uv; steward does not open it, since it can hold passwords";
+const PINS_ACTIONS: &str = "GitHub's lock file: it pins the tags in the workflows to commits, and steward does not read it";
+const ODD_NAME: &str = "a name steward does not accept";
+const NAMING_LIMIT: &str =
+    "the first of those over the limits for workflows and actions, 400 files and 4 MiB together";
 const OTHER_CASE: &str =
     "its name is written with other capitals; steward reads it only when it is written like this";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
@@ -103,14 +113,42 @@ const INDIRECT: &str = "indirect packages, since a professional folder can be wh
 const ODD_ENTRIES: &str =
     "entries left out for a name, a version or a folder steward does not accept";
 
-fn limit(name: &str) -> Option<u64> {
+/// The most steward reads of the file at `path`. `None`: it is never opened. Of `.github` only the workflows and the
+/// repository's own actions are.
+fn limit(path: &str) -> Option<u64> {
+    if in_github(path) {
+        let own = path.starts_with(".github/actions/") && names_actions(path);
+        return (own || actions::is_workflow(path)).then_some(MANIFEST);
+    }
+    let name = file_name(path);
     FILES.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+}
+
+/// The one hidden folder steward enters, at the top of a repository alone.
+fn in_github(path: &str) -> bool {
+    path == ".github" || path.starts_with(".github/")
+}
+
+/// Whether a folder of this name is one like any other: it can be called `rust-toolchain` or `action.yml`. A folder with
+/// the name of a file that names packages is named as left out instead, since that file can be missing for it.
+fn can_be_folder(path: &str) -> bool {
+    is_version_file(file_name(path)) || names_actions(path)
+}
+
+/// Whether the file only says which actions are used. It names no package and no owner of the repository's own, so what is
+/// wrong with it never holds back a package.
+fn names_actions(path: &str) -> bool {
+    actions::is_workflow(path) || actions::ACTION.contains(&file_name(path))
 }
 
 /// A file that is named as left out and never opened: the name to tell, and why. `uv.toml` can set another index and hold
 /// passwords. Where a name differs from a listed one only in capitals, Windows and macOS open the file for it all the same,
 /// and WSL on a drive of Windows. Not for a file with versions of tools: it proves nothing about a package.
-fn only_named(name: &str) -> Option<(&'static str, &'static str)> {
+fn only_named(path: &str) -> Option<(&'static str, &'static str)> {
+    if in_github(path) {
+        return (path == actions::LOCK).then_some(("actions.lock", PINS_ACTIONS));
+    }
+    let name = file_name(path);
     if name.eq_ignore_ascii_case(UV_TOML) {
         return Some((UV_TOML, NOT_OPENED));
     }
@@ -135,6 +173,9 @@ pub(crate) fn larger_than(bytes: u64) -> String {
 /// Whether steward does not enter the folder at `path`, below the repository: by its name, or because Unity fills it
 /// with packages it downloads.
 fn closed(path: &str) -> bool {
+    if in_github(path) && !path.starts_with(".github/actions/") {
+        return ![".github", ".github/actions", actions::WORKFLOWS].contains(&path);
+    }
     let name = file_name(path);
     let mut last = path.rsplit('/');
     let unity = ["PackageCache", "Library"]
@@ -431,7 +472,10 @@ fn reading(
         mut demands,
     } = parse_beside(
         &files,
-        !withheld.is_empty() || left_out.iter().any(hides_index),
+        Beside {
+            manifest_hidden: !withheld.is_empty() || left_out.iter().any(hides_index),
+            actions_locked: left_out.iter().any(|l| l.file == actions::LOCK),
+        },
     );
     // One for `.` stands for all: there were too many.
     if let Some(all) = demands
@@ -510,6 +554,7 @@ fn hides(l: &LeftOut, names: &[&str]) -> bool {
     // A folder in the cloud can hold one, and a path that is not accepted can be cut before its name.
     let anything = [FOLDER_NOT_HERE, ODD_PATH].contains(&l.why.as_str());
     match l.file.as_str() {
+        f if in_github(f) => false,
         _ if anything => true,
         "." => l.why != TOO_DEEP,
         f => names.contains(&file_name(f)),
@@ -521,6 +566,7 @@ pub fn hides_demands(l: &LeftOut) -> bool {
     // A whole folder, or a path cut before its name.
     let anything = [FOLDER_NOT_HERE, ODD_PATH].contains(&l.why.as_str());
     match l.file.as_str() {
+        f if in_github(f) => false,
         _ if anything => true,
         "." => l.why != TOO_DEEP && !l.why.starts_with(INDIRECT),
         // Entries that are left out are packages; the rest of the file was read.
@@ -583,9 +629,8 @@ fn list_host(root: &Path, withheld: &Withheld) -> Listing {
                     kind: Kind::Git,
                     size: 0,
                 });
-            // A folder can be called `rust-toolchain`, and is one like any other.
-            } else if limit(&name).is_some() && !(kind.is_dir() && is_version_file(&name))
-                || !kind.is_dir() && only_named(&name).is_some()
+            } else if limit(&path).is_some() && !(kind.is_dir() && can_be_folder(&path))
+                || !kind.is_dir() && only_named(&path).is_some()
             {
                 let meta = e.metadata().ok().filter(on_this_disk);
                 out.entries.push(Entry {
@@ -675,7 +720,11 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             good.push(e);
         } else if e.kind != Kind::Git && is_version_file(name) {
             odd.push(e.path.as_str());
-        } else if e.kind != Kind::Git && (limit(name).is_some() || only_named(name).is_some()) {
+        // Also in other capitals, since nothing is read of either.
+        } else if e.kind != Kind::Git && names_actions(&e.path.to_ascii_lowercase()) {
+            out.left_out.push(LeftOut::new(shown(&e.path), ODD_NAME));
+        } else if e.kind != Kind::Git && (limit(&e.path).is_some() || only_named(&e.path).is_some())
+        {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
     }
@@ -699,11 +748,11 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     }
 
     let levels = |path: &str| path.matches('/').count();
-    let (mut files, mut versions) = (Vec::new(), Vec::new());
+    let (mut files, mut versions, mut naming) = (Vec::new(), Vec::new(), Vec::new());
     for e in good {
         let name = file_name(&e.path);
-        let Some(limit) = limit(name) else {
-            let told = only_named(name).filter(|_| e.kind != Kind::Git && !hidden(&e.path));
+        let Some(limit) = limit(&e.path) else {
+            let told = only_named(&e.path).filter(|_| e.kind != Kind::Git && !hidden(&e.path));
             if let Some((n, why)) = told {
                 let file = format!("{}{n}", e.path.strip_suffix(name).unwrap_or_default());
                 out.left_out.push(LeftOut::new(file, why));
@@ -725,6 +774,8 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         } else {
             let list = if is_version {
                 &mut versions
+            } else if names_actions(&e.path) {
+                &mut naming
             } else {
                 &mut files
             };
@@ -738,7 +789,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
         }
     }
     // The limits keep what is nearest the top, where a workspace has its lock file.
-    for list in [&mut files, &mut versions] {
+    for list in [&mut files, &mut versions, &mut naming] {
         list.sort_by_cached_key(|(path, _)| (levels(path), path.clone()));
         list.dedup_by(|a, b| a.0 == b.0);
     }
@@ -760,6 +811,25 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
             out.files.push((path, size));
         }
     }
+    let mut total = 0;
+    let mut fits = |(_, size): &(String, u64)| {
+        total += size;
+        total <= MAX_NAMING_TOTAL
+    };
+    let kept = naming
+        .iter()
+        .take(MAX_NAMING_FILES)
+        .take_while(|f| fits(f))
+        .count();
+    let over = naming.split_off(kept);
+    // Under the name of the first: `.` would count as a file that can have named an owner.
+    if let Some((first, _)) = over.first() {
+        out.left_out.push(LeftOut::new(
+            first,
+            format!("{NAMING_LIMIT}: {}", over.len()),
+        ));
+    }
+    out.files.extend(naming);
     // All or none: the nearest file counts, so one that is missing makes another one look like it.
     let count = versions.len() + out.unread.len();
     if count > MAX_VERSION_FILES {
@@ -794,9 +864,7 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
 /// another name, a path that is not plainly below the root, a link on the way, and more than the
 /// file's limit, whatever [`select`] said.
 pub fn read_file(root: &Path, file: &str) -> Result<Vec<u8>, String> {
-    let limit = limit(file_name(file))
-        .filter(|_| relative(file))
-        .ok_or(ODD_PATH)?;
+    let limit = limit(file).filter(|_| relative(file)).ok_or(ODD_PATH)?;
     let mut path: PathBuf = root.to_path_buf();
     path.extend(file.split('/'));
     let real = std::fs::canonicalize(&path).map_err(|_| CHANGED)?;
@@ -842,13 +910,19 @@ pub const LIST_SCRIPT: &str = concat!(
     r#"shift
 exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -iname .git -printf '%y %s %P\0' -prune \) -o \
-  \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
+  \( -path './.github/*' ! -path ./.github/workflows ! -path './.github/workflows/*' \
+     ! -path ./.github/actions ! -path './.github/actions/*' -prune \) -o \
+  \( -path './.github/workflows/*' \( \( -name '*.yml' -o -name '*.yaml' -o -name actions.lock \) \
+     -printf '%y %s %P\0' -prune -o -type d -prune -o -true \) \) -o \
+  \( -path './.github/actions/*' ! -type d ! -iname action.yml ! -iname action.yaml \) -o \
+  \( -type d \( -name '.*' ! -path ./.github -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata -o -iname site-packages \
      -o -ipath '*/Library/PackageCache' \) -prune \) -o \
   \( \( -type d -o -iname Cargo.toml -o -iname Cargo.lock -o -iname package.json \
      -o -iname package-lock.json -o -iname pnpm-lock.yaml -o -iname yarn.lock \
      -o -iname go.mod -o -iname go.work -o -iname pyproject.toml -o -iname uv.lock -o -iname uv.toml \
-     -o -iname poetry.lock -o -iname pylock.toml -o -iname rust-toolchain.toml -o -iname rust-toolchain -o -iname .nvmrc -o -iname .node-version \
+     -o -iname poetry.lock -o -iname pylock.toml -o -iname action.yml -o -iname action.yaml \
+     -o -iname rust-toolchain.toml -o -iname rust-toolchain -o -iname .nvmrc -o -iname .node-version \
      -o -iname .tool-versions \) \
      -printf '%y %s %P\0' \)
 "#
@@ -982,7 +1056,7 @@ pub async fn read_wsl<E: Exec>(
 }
 
 /// The files of each call of [`READ_SCRIPT`]. [`select`] already keeps all of them together under
-/// 25 MiB, below what one command may print.
+/// 29 MiB, below what one command may print.
 fn chunks(files: &[(String, u64)]) -> Vec<Vec<&str>> {
     let mut out: Vec<Vec<&str>> = Vec::new();
     let mut chars = MAX_PATHS;
@@ -1024,7 +1098,7 @@ fn parse_listing(bytes: &[u8]) -> Result<Listing, String> {
         let size = size.parse().map_err(|_| bad)?;
         let kind = match kind {
             _ if is_git(file_name(path)) => Kind::Git,
-            "d" if limit(file_name(path)).is_none() || is_version_file(file_name(path)) => {
+            "d" if limit(path).is_none() || can_be_folder(path) => {
                 deep |= path.matches('/').count() >= MAX_LEVELS;
                 continue;
             }
@@ -1065,7 +1139,7 @@ fn parse_frames(mut bytes: &[u8], files: &[&str]) -> Result<Vec<Result<Vec<u8>, 
             .ok_or(bad)?;
         let content = rest.get(..size).ok_or(bad)?;
         bytes = &rest[size..];
-        let limit = limit(file_name(f)).unwrap_or(0);
+        let limit = limit(f).unwrap_or(0);
         out.push(if size as u64 > limit {
             Err(larger_than(limit))
         } else {
@@ -1085,15 +1159,23 @@ fn parse_frames(mut bytes: &[u8], files: &[&str]) -> Result<Vec<Result<Vec<u8>, 
 /// each key, so about 6,600 levels from a few hundred bytes, and reads and drops them recursively.
 /// That overflows a usual stack, which ends the process.
 pub fn parse(files: &[(String, Vec<u8>)]) -> Reading {
-    parse_beside(files, false)
+    parse_beside(files, Beside::default())
 }
 
-/// `manifest_hidden`: see [`Parsed`].
-fn parse_beside(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
+/// What there is besides the files that were read.
+#[derive(Default, Clone, Copy)]
+struct Beside {
+    /// See [`Parsed`].
+    manifest_hidden: bool,
+    /// GitHub's lock file for actions.
+    actions_locked: bool,
+}
+
+fn parse_beside(files: &[(String, Vec<u8>)], beside: Beside) -> Reading {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(STACK)
-            .spawn_scoped(scope, || parse_here(files, manifest_hidden))
+            .spawn_scoped(scope, || parse_here(files, beside))
             .ok()
             .and_then(|t| t.join().ok())
     })
@@ -1105,9 +1187,9 @@ fn parse_beside(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
     })
 }
 
-fn parse_here(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
+fn parse_here(files: &[(String, Vec<u8>)], beside: Beside) -> Reading {
     let mut out = Parsed {
-        manifest_hidden,
+        manifest_hidden: beside.manifest_hidden,
         ..Parsed::default()
     };
     cargo::projects(files, &mut out);
@@ -1120,6 +1202,7 @@ fn parse_here(files: &[(String, Vec<u8>)], manifest_hidden: bool) -> Reading {
     npm::manifests(&manifests, &covered, &mut out);
     go::modules(files, &mut out);
     python::projects(files, &mut out);
+    actions::project(files, beside.actions_locked, &mut out);
     out.demands.extend(demands::version_files(files));
     demands::settle(&mut out.demands);
     out.complete();
@@ -1228,7 +1311,8 @@ impl Parsed {
         project.members.sort();
         project.members.dedup();
         let scheme = project.manager.scheme();
-        let mut merged: BTreeMap<(String, Option<String>, Origin), Vec<Use>> = BTreeMap::new();
+        type Same = (String, Option<String>, Option<String>, Origin);
+        let mut merged: BTreeMap<Same, Vec<Use>> = BTreeMap::new();
         for mut p in found {
             let valid = |v: &String| v.len() <= 256 && compare(scheme, v, v).is_some();
             // Without a lock file no package has a version.
@@ -1243,18 +1327,19 @@ impl Parsed {
                 continue;
             }
             merged
-                .entry((p.name, p.version, p.origin))
+                .entry((p.name, p.version, p.reference, p.origin))
                 .or_default()
                 .extend(p.used_by);
         }
         project.packages = merged
             .into_iter()
-            .map(|((name, version, origin), mut used_by)| {
+            .map(|((name, version, reference, origin), mut used_by)| {
                 used_by.sort();
                 used_by.dedup();
                 Package {
                     name,
                     version,
+                    reference,
                     origin,
                     used_by,
                 }
@@ -1332,6 +1417,7 @@ fn manifest(manager: Manager) -> &'static str {
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => "package.json",
         Manager::Go => "go.mod",
         Manager::Uv | Manager::Poetry | Manager::Python => "pyproject.toml",
+        Manager::GithubActions => actions::ACTION[0],
     }
 }
 
@@ -1350,6 +1436,14 @@ fn valid_name(manager: Manager, name: &str) -> bool {
             // As the reader writes them (PEP 503).
             (Manager::Uv | Manager::Poetry | Manager::Python, _) => chars(name, "-"),
             (Manager::Go, _) => name.split('/').all(|e| chars(e, "-_.~")),
+            // An organization's own workflows are in its repository `.github`.
+            (Manager::GithubActions, _) => {
+                name.split_once('/').is_some_and(|(owner, repository)| {
+                    chars(owner, "-_")
+                        && !matches!(repository, "." | "..")
+                        && chars(repository.trim_start_matches('.'), "-_.")
+                })
+            }
             (_, Some(scoped)) => scoped
                 .split_once('/')
                 .is_some_and(|(scope, n)| chars(scope, "-_.~") && chars(n, "-_.~")),

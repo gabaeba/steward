@@ -518,19 +518,20 @@ A reading (`repos::scan`, `steward repo scan`):
 3. The listing. The host walks with `read_dir` and never enters a link or a junction; a distro runs
    `LIST_SCRIPT` (`find` with `-printf`, NUL-separated, on one file system, kept out of withheld folders
    by `-ipath` arguments). Both give entries of path, kind (file, link, `.git`, other) and size. A
-   Windows file that is only in the cloud is "other", and such a folder is not entered. Both also list a file whose name differs only in capitals, such as `PyProject.toml`, and `uv.toml`. The host's walk
+   Windows file that is only in the cloud is "other", and such a folder is not entered. Both also list a file whose name differs only in capitals, such as `PyProject.toml`, and `uv.toml`. Both enter `.github` at the top and no other hidden folder (`closed`), and there only `workflows` and `actions`. The host's walk
    stops after 20,000 folders and says so; `find` is bounded by the 15 s timeout, and a listing as long
    as the output `exec` takes is refused, since its end may be missing.
 4. The choice. `select` is pure and alone decides what is opened. It checks every path again
    before it does anything else with it (at most 512 bytes and 32 parts, relative, no empty, `.` or `..`
-   part, no control character, backslash or colon), takes only the names in `FILES`, names a file whose name differs in capitals without opening it, since Windows, macOS and WSL on a drive of Windows open it for the usual name, and a `uv.toml`, which can hold passwords, leaves out skipped and withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
+   part, no control character, backslash or colon), takes only the names in `FILES` and the workflows (`limit`, which looks at the whole path), names a file whose name differs in capitals without opening it, since Windows, macOS and WSL on a drive of Windows open it for the usual name, and a `uv.toml`, which can hold passwords, leaves out skipped and withheld folders, links, other kinds and everything below a nested `.git`, and applies the limits:
    8 folder levels, 800 files, 8 MiB per lock file, 1 MiB per
    manifest, 24 MiB together. Files nearest the top are kept first. The five names that only give versions of
    tools have limits of their own (400 files, 64 KiB each, 1 MiB together), so they never take a manifest's
    place. What is wrong with one goes into its `Demand` and never into `left_out`, which is part of the printed
    list of an online check and decides `scopes_unknown`. With more than 400 of them none is read, because the
    nearest one counts. Those at a path that is not accepted are only counted: a cleaned path can be the one of
-   another file. A folder named `rust-toolchain` is searched like any other.
+   another file. A folder named `rust-toolchain` is searched like any other. The workflows and action files (`names_actions`) have limits of their own too, 400 files
+   and 4 MiB together. What is wrong with one is in `left_out`, under its own name and with reasons that `hides` does not take for a file with an owner.
 5. The reading. On the host `read_file` requires that the file's real path is its listed one, then
    reads at most the limit and one byte. In a distro `READ_SCRIPT` gets the paths as positional
    arguments, at most 16,000 characters of them per call, checks each the same way and prints
@@ -538,7 +539,7 @@ A reading (`repos::scan`, `steward repo scan`):
 6. The parsers. `parse(files)` gives the projects and what was left out, from bytes alone.
    `Cargo.lock` 1 to 4, `package-lock.json` 2 and 3, `pnpm-lock.yaml` 9 (its last YAML document), `yarn.lock` (`repo::yarn`: Yarn 1's own
    format line by line, formats 4 to 10 of the later ones as YAML), `uv.lock` 1, `poetry.lock` 1 and 2 and
-   `pylock.toml` 1 (`repo::python`), and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
+   `pylock.toml` 1 (`repo::python`), and `go.mod` with `go.work` (`repo::go`, line by line as Go's own lexer reads them), and workflows and action files (`repo::actions`, YAML with aliases: `yaml::documents`). Members' declarations give kind and requirement. A manifest no lock file lists as a member is a
    project without a lock file, and its packages have no version. The parsers run on a thread with a
    64 MiB stack: `toml` accepts about 6,600 levels from a few hundred bytes and reads and drops them
    recursively. At most 100,000 packages in a lock file, 2,000 declared dependencies in a manifest and
@@ -581,6 +582,9 @@ files.pythonhosted.org. Another registry,
 git, a download address, a local folder and "registry not known" are told apart, and no address, hash or path
 from a lock file is kept. Names must be ones the ecosystem accepts, versions of its scheme (`Manager::scheme`), requirements
 plain ranges.
+
+Where single files name the packages (`Manager::by_file`: GitHub Actions), there is one project in the top folder, its members are those files, `Use::kind` is `named`, and what a file names in the place of a version is
+`Package::reference`. `Package::named` is the version or that, and tells the packages of one name apart. `Project::unread` then has GitHub's lock file when there is one.
 
 ## Environment diagnostics (`steward_app::health`, `core::project`)
 
@@ -1199,6 +1203,7 @@ is refused. WAL journal, foreign keys on, deleted content overwritten
 | 13 | New table `config_snapshots (id, environment, path, taken_at, format, text, filter)`, indexed by `(environment, path, id)`: the snapshots of registered configuration files, `text` without what looked like a secret, `format` as JSON (`config::Format`), `filter` the filter it went through. The oldest over the limit are deleted when one is stored. |
 | 14 | New table `scan_history (id, environment_id, scan_id, started_at, day, sample)`, indexed by `(environment_id, day, id, scan_id)`, so that thinning reads only the rows it deletes: what is kept of each scan, `sample` as JSON (`history::Sample`), `day` the UTC day. No foreign key, since deleting scans must not reach it. A row stays while its scan does; then only the last one of each day does, for the newest 1,825 days of an environment. The migration fills it from the stored scans (`fill_history`), without steward's version, hardware and registration, which they do not say, and leaves out one that is damaged. It reads them before its transaction, since SQLite writes nothing more in one that met a damaged page, and starts again when a scan was stored meanwhile. |
 | 15 | No change of a table. Stored readings can name managers an earlier steward cannot read, which now refuses the file. A reading without `reader` was made before that and counts as outdated (`Reading::outdated`) |
+| 16 | No change of a table, for the same reason: stored readings can name GitHub Actions |
 
 ## Environments
 

@@ -261,11 +261,11 @@ enum Command {
     },
     /// Register repositories and show which packages they use.
     ///
-    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm, Yarn, Go and Python in the folders you
-    /// register, and nothing else in them. It runs nothing from a repository, no package manager
-    /// either, and writes nothing into it. `steward scan` leaves repositories out, and an online check
-    /// asks about one only when `steward check --repo` names it. They are listed in
-    /// repositories.json beside the settings file.
+    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm, Yarn, Go and Python and the workflows of
+    /// GitHub Actions in the folders you register, and nothing else in them. It runs nothing from a
+    /// repository, no package manager either, and writes nothing into it. `steward scan` leaves
+    /// repositories out, and an online check asks about one only when `steward check --repo` names it.
+    /// They are listed in repositories.json beside the settings file.
     Repo {
         #[command(subcommand)]
         command: RepoCommand,

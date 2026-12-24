@@ -15,7 +15,7 @@ use steward_app::settings::{Settings, UpdateSettings};
 use steward_app::updates::{self, Judged, RepositoryUpdates, Rest};
 use steward_core::Finding;
 use steward_core::evidence::Facts;
-use steward_core::repo::{Package, Project, Reading, Show, Use, alike, places};
+use steward_core::repo::{Manager, Package, Project, Reading, Show, Use, alike, places};
 use steward_store::{Store, StoredReading};
 
 use super::{Selection, ago, attention_counts, capitalized, plural, utc};
@@ -289,8 +289,8 @@ impl Row {
             ),
             State::NeverRead => (
                 "Not read yet",
-                "Read opens the manifests, the lock files and the files that name versions of tools in \
-                 this folder, and nothing else. It is offline, runs nothing and changes nothing there."
+                "Read opens the manifests, the lock files, the files that name versions of tools and the \
+                 workflows and actions of GitHub Actions in this folder, and nothing else. It is offline, runs nothing and changes nothing there."
                     .into(),
             ),
             State::Failed(why) => ("What is stored of it cannot be shown", why.clone()),
@@ -420,17 +420,17 @@ pub fn used(u: &Use) -> String {
 
 /// `cargo · Cargo.lock (format 4) · 782 packages, 66 direct`.
 pub fn project_about(p: &Project) -> String {
-    let n = plural(p.packages.len(), "package", "packages");
     format!(
-        "{} · {} · {n}, {} direct",
+        "{} · {} · {}",
         p.manager.as_str(),
         p.lock_text(),
-        p.direct()
+        p.counted()
     )
 }
 
-pub fn version(p: &Package) -> &str {
-    p.version.as_deref().unwrap_or("no version")
+/// Its version, or what its file names in the place of one.
+pub fn version(p: &Package) -> String {
+    p.shown().unwrap_or_else(|| "no version".into())
 }
 
 /// A name, a value, and whether the value is to be read exactly.
@@ -445,19 +445,38 @@ pub fn project_facts(p: &Project) -> Vec<Known> {
     };
     vec![
         ("Project", project_about(p), false),
-        ("Members", members, true),
+        (
+            if p.manager.by_file() {
+                "Files"
+            } else {
+                "Members"
+            },
+            members,
+            true,
+        ),
     ]
 }
 
 /// Everything about a package, for a dialog: what its row says, whole, and what the updates say about it.
 pub fn package_facts(o: &Opened, project: &Project, p: &Package) -> Vec<Known> {
     let members: Vec<String> = p.used_by.iter().map(used).collect();
-    let mut from = capitalized(p.origin.text());
+    let mut from = match project.manager {
+        Manager::GithubActions => "GitHub; no file says whether it is public".into(),
+        _ => capitalized(p.origin.text()),
+    };
     if let Some(own) = p.own(project.manager, &o.read.reading.own_scopes) {
         from.push_str(&format!(", {own}"));
     }
     let mut out = vec![
-        ("Version", version(p).to_string(), true),
+        match &p.reference {
+            // Whole, unlike in its row.
+            Some(named) => (
+                "Version",
+                format!("Not known; the file names {named}"),
+                false,
+            ),
+            None => ("Version", version(p), true),
+        },
         match members.is_empty() {
             true => ("Asked for by", "Only by other packages".into(), false),
             false => ("Asked for by", members.join("\n"), true),
@@ -483,7 +502,7 @@ pub fn package_facts(o: &Opened, project: &Project, p: &Package) -> Vec<Known> {
     let same = |j: &&Judged| {
         let r = &j.report;
         r.package == p.name
-            && Some(&r.installed) == p.version.as_ref()
+            && p.named() == Some(&r.installed)
             && r.dependency.as_ref().is_some_and(|d| d.is_in(project))
     };
     if let Some(j) = u.items.iter().find(same) {
@@ -652,7 +671,7 @@ mod tests {
     use serde_json::{Value, json};
     use std::path::PathBuf;
     use steward_core::evidence::{Advisory, Evidence, EvidenceKind, Release, Releases, Subject};
-    use steward_core::repo::{Demand, DemandKind, LeftOut, Lock, Manager, Origin, Use, UseKind};
+    use steward_core::repo::{Demand, DemandKind, LeftOut, Lock, Origin, Use, UseKind};
     use steward_core::{
         Capability, CapabilityStatus, Component, ComponentKind, Environment, Machine, ScanReport,
         ToolSearch,
@@ -864,6 +883,7 @@ mod tests {
         Package {
             name: name.into(),
             version: Some(version.into()),
+            reference: None,
             origin: Origin::Public,
             used_by: used.into_iter().collect(),
         }
@@ -1373,6 +1393,57 @@ mod tests {
         assert!(of(&fork, "Online check").ends_with("from a module that replaces it"));
         let sys = facts(&s, "golang.org/x/sys");
         assert_eq!(of(&sys, "Asked for by"), "Only by other packages");
+    }
+
+    /// An action is named by files and has no version, and the page says both.
+    #[test]
+    fn actions_say_what_names_them_and_why_they_stay() {
+        let mut s = Setup::new();
+        let commit = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+        let ci = format!(
+            "jobs: {{a: {{steps: [{{uses: actions/checkout@{commit}}}, {{uses: actions/cache@v5}}]}}}}"
+        );
+        let web = format!("jobs: {{a: {{steps: [{{uses: actions/checkout@{commit}}}]}}}}");
+        let files = [("ci", &ci), ("web", &web)]
+            .map(|(f, t)| (format!(".github/workflows/{f}.yml"), t.as_bytes().to_vec()));
+        s.add(
+            "app",
+            "host",
+            personal(),
+            Some(steward_discovery::repo::parse(&files)),
+        );
+        let o = s.load(Some("app")).opened.unwrap();
+        let project = &o.read.reading.projects[0];
+        assert_eq!(
+            project_about(project),
+            "github-actions · what its workflows and own actions use · 2 actions in 2 files"
+        );
+        assert_eq!(
+            project_facts(project)[1],
+            (
+                "Files",
+                ".github/workflows/ci.yml, .github/workflows/web.yml".into(),
+                true
+            )
+        );
+        let checkout = &project.packages[1];
+        assert_eq!(version(checkout), "commit 3d3c42e5aac5");
+        assert_eq!(
+            checkout.about(project.manager, &[]),
+            ["in .github/workflows/ci.yml, .github/workflows/web.yml"]
+        );
+        let facts = package_facts(&o, project, checkout);
+        let of = |what: &str| facts.iter().find(|(w, _, _)| *w == what).unwrap().1.clone();
+        assert_eq!(of("Version"), format!("Not known; the file names {commit}"));
+        assert_eq!(
+            of("Asked for by"),
+            ".github/workflows/ci.yml: named there\n.github/workflows/web.yml: named there"
+        );
+        assert_eq!(of("From"), "GitHub; no file says whether it is public");
+        assert_eq!(
+            of("Online check"),
+            "No source is asked about it: no source is asked about actions"
+        );
     }
 
     /// Two Python tools in one folder, and what each says about where a package is from.

@@ -231,6 +231,7 @@ fn project(
         found.push(Package {
             name: name.to_string(),
             version: field("version").map(String::from),
+            reference: None,
             origin,
             used_by: Vec::new(),
         });
@@ -328,6 +329,7 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
                 found.push(Package {
                     name: name.to_string(),
                     version: None,
+                    reference: None,
                     origin,
                     used_by: vec![Use {
                         member: dir.to_string(),

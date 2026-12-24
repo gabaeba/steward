@@ -250,6 +250,8 @@ CREATE INDEX scan_history_by_environment ON scan_history (environment_id, day, i
     // it now says so (ADR-037). The stored ones stay, since they say which npm scopes are private, and the lack of
     // `Reading::reader` marks them.
     "",
+    // v16 (Phase 4, milestone 6b): no change of a table, for the same reason: readings can name GitHub Actions (ADR-038).
+    "",
 ];
 
 /// The schema whose migration ends with [`fill_history`].
@@ -1553,10 +1555,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 15,
+                    found: 16,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 15 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 16 > {supported}, got {other:?}"),
             }
         }
     }

@@ -317,6 +317,7 @@ fn classic_project(
         found.push(Package {
             name,
             version: entry.version.clone(),
+            reference: None,
             origin,
             used_by: Vec::new(),
         });
@@ -505,6 +506,7 @@ fn later_project(
         found.push(Package {
             name: what.name,
             version: what.version.or(own.map(String::from)),
+            reference: None,
             origin,
             used_by: Vec::new(),
         });

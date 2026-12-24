@@ -350,6 +350,7 @@ fn project(
             name: name.to_string(),
             // What is built of a replaced one is another version.
             version: by_folder.is_none().then(|| r.version.clone()),
+            reference: None,
             origin,
             used_by: kind
                 .map(|kind| Use {

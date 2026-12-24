@@ -32,12 +32,7 @@ fn lines(p: &Project) -> Vec<String> {
     p.packages
         .iter()
         .map(|p| {
-            let mut line = format!(
-                "{} {} {:?}",
-                p.name,
-                p.version.as_deref().unwrap_or("-"),
-                p.origin
-            );
+            let mut line = format!("{} {} {:?}", p.name, p.named().unwrap_or("-"), p.origin);
             for u in &p.used_by {
                 let wants = u.requirement.as_deref().unwrap_or("-");
                 line.push_str(&format!(" {}:{}:{wants}", u.member, u.kind.as_str()));
@@ -1669,6 +1664,114 @@ fn odd_lines_of_go_mod_are_read_as_go_does() {
     );
 }
 
+/// What a repository's workflows and its own actions use, with the file that names it. A tag, a branch and a commit are no
+/// version, and a comment behind one proves nothing.
+#[test]
+fn the_actions_that_workflows_and_own_actions_use() {
+    let ci = fixture("workflow.yml");
+    let setup = "name: setup\nruns:\n  using: composite\n  steps:\n    - uses: actions/cache@v5\n    \
+                 - uses: actions/setup-node@v6\n    - run: true\n";
+    let docker = "runs:\n  using: docker\n  image: Dockerfile\n";
+    let r = parsed(&[
+        (".github/workflows/ci.yml", &ci),
+        (".github/actions/setup/action.yml", setup),
+        ("tool/action.yaml", docker),
+        // The same name anywhere else is no workflow.
+        ("docs/ci.yml", &ci),
+    ]);
+    let [p] = &r.projects[..] else {
+        panic!("{:?}", r.projects)
+    };
+    assert_eq!((p.manager, p.dir.as_str()), (Manager::GithubActions, "."));
+    assert_eq!(p.counted(), "6 actions in 2 files");
+    let commit = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+    let ci = ".github/workflows/ci.yml:named there:-";
+    let own = ".github/actions/setup/action.yml:named there:-";
+    assert_eq!(
+        lines(p),
+        [
+            format!("actions/aws main Unnamed {ci}"),
+            format!("actions/cache v5 Unnamed {own}"),
+            format!("actions/checkout {commit} Unnamed {ci}"),
+            format!("actions/setup-node v6 Unnamed {own} {ci}"),
+            format!("github/codeql-action v4.39.7 Unnamed {ci}"),
+            format!("octo-org/.github release/v2 Unnamed {ci}"),
+        ]
+        .to_vec()
+    );
+    assert!(p.packages.iter().all(|p| p.version.is_none()));
+    assert_eq!(p.packages[2].shown().unwrap(), "commit 3d3c42e5aac5");
+    assert!(p.unread.is_empty());
+    let missing = "actions of the repository's own that steward read no file of";
+    let odd = "entries left out for a name, a version or a folder steward does not accept";
+    assert_eq!(
+        left_out(&r),
+        [
+            format!(".github/workflows/ci.yml: {odd}: 5"),
+            format!(".github/workflows/ci.yml: {missing}: 2"),
+        ]
+    );
+    // Inputs, scripts, comments, images and what is only known when it runs.
+    let json = serde_json::to_string(&r).unwrap();
+    for text in ["marker", "v7.0.1", "alpine", "matrix", "node:24", "sha256"] {
+        assert!(!json.contains(text), "{text} in {json}");
+    }
+}
+
+/// Nothing that is wrong with such a file says anything about a package, so none is held back for it.
+#[test]
+fn a_workflow_steward_cannot_use_is_named_and_holds_nothing_back() {
+    let bomb: String = (1..18).fold("a0: &a0 [x, x]\n".into(), |t, i| {
+        t + &format!("a{i}: &a{i} [*a{0}, *a{0}]\n", i - 1)
+    });
+    let deep = format!("jobs: {}1{}", "[".repeat(40), "]".repeat(40));
+    let many = "- uses: a/b@v1\n".repeat(60_000);
+    let files = [
+        ("alias.yml", bomb.as_str()),
+        ("deep.yml", &deep),
+        ("empty.yml", ""),
+        ("itself.yml", "jobs: &a\n  b: *a\n"),
+        (
+            "many.yml",
+            &format!("jobs:\n  a:\n    steps:\n{}", many.replace("- ", "    - ")),
+        ),
+        ("no-jobs.yml", "on: push\n"),
+        ("tag.yml", "jobs: !hunter2 {}\n"),
+        ("text.yml", "hunter2: [\n"),
+        ("twice.yml", "jobs: {}\njobs: {}\n"),
+    ];
+    let files = files.map(|(f, text)| (format!(".github/workflows/{f}"), text));
+    let mut files: Vec<(&str, &str)> = files.iter().map(|(f, t)| (f.as_str(), *t)).collect();
+    files.push(("x/action.yml", "name: hunter2\n"));
+    let own = "jobs: {a: {steps: [{uses: ./x/package.json}, {uses: ./x/go.mod}, {uses: ./x/Cargo.toml}, {uses: ./}]}}";
+    files.push((".github/workflows/own.yml", own));
+    files.push(("package.json", r#"{"name": "@acme/x"}"#));
+    let r = parsed(&files);
+    let why = left_out(&r);
+    for (n, says) in [
+        "alias.yml: not valid YAML (line 14): its aliases make too much of it",
+        "deep.yml: not valid YAML (line 1): nested too deep",
+        "empty.yml: no workflow: it has no `jobs`",
+        "itself.yml: not valid YAML (line 2): an alias of what it is in",
+        "no-jobs.yml: no workflow: it has no `jobs`",
+        "own.yml: actions of the repository's own that steward read no file of: 4",
+        "tag.yml: not valid YAML (line 1): steward reads no tag",
+        "text.yml: not valid YAML (line 2)",
+        "twice.yml: not valid YAML (line 2): a repeated key",
+        "x/action.yml: not the metadata of an action: it has no `runs`",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(why[n].ends_with(says), "{says}: {why:?}");
+    }
+    assert_eq!((why.len(), r.projects.len()), (10, 1));
+    assert_eq!(r.projects[0].packages.len(), 1);
+    assert_eq!(r.own_scopes, ["@acme"]);
+    assert!(!r.scopes_unknown && !r.module_owners_unknown);
+    assert!(!r.left_out.iter().any(hides_demands));
+}
+
 /// Each names the file, the reason and at most a line, never what the file says there; the rest
 /// is still read.
 #[test]
@@ -1949,6 +2052,8 @@ fn damaged_files_never_panic() {
         ("rust-toolchain.toml", "rust-toolchain.toml.txt"),
         ("rust-toolchain", "rust-toolchain.toml.txt"),
         (".tool-versions", "tool-versions.txt"),
+        (".github/workflows/a.yml", "workflow.yml"),
+        ("action.yml", "workflow.yml"),
     ] {
         let whole = fixture(name).into_bytes();
         let step = whole.len() / 120 + 1;
@@ -2739,6 +2844,24 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "requirements.txt",
         "pylock.dev.toml",
         "venv/Lib/site-packages/x/yarn.lock",
+        ".github/package.json",
+        ".github/action.yml",
+        ".github/x.yml",
+        ".github/x/action.yml",
+        ".github/workflows/a.json",
+        ".github/workflows/a.YML",
+        ".github/workflows/sub/a.yml",
+        ".github/workflows/action.yml/a.yml",
+        ".github/actions/a.yml",
+        ".github/actions/x/package.json",
+        ".github/actions/x/node_modules/y/action.yml",
+        ".github/actions/.x/action.yml",
+        ".github/actions-old/action.yml",
+        ".GitHub/workflows/a.yml",
+        "a/.github/workflows/a.yml",
+        "a/.github/actions/x/action.yml",
+        "workflows/a.yml",
+        ".gitea/workflows/a.yml",
         "Library/PackageCache/x/package.json",
         "game/library/packagecache/x/package.json",
         ".nvmrc.bak",
@@ -2759,12 +2882,18 @@ fn only_listed_names_at_plain_paths_are_selected() {
         assert_eq!(selected(&[entry(path, Kind::File, 1)]), [""; 0], "{path:?}");
     }
     let good = [
+        ".github/actions/a/b/action.yaml",
+        ".github/actions/action.yml",
+        ".github/workflows/a b.yaml",
+        ".github/workflows/action.yml",
         "Cargo.lock",
         "Cargo.toml",
         "Library/x/package.json",
         "PackageCache/x/package.json",
+        "a/action.yml",
         "a/b/package-lock.json",
         "a/package.json",
+        "action.yaml",
         "go.mod",
         "go.work",
         "poetry.lock",
@@ -2781,6 +2910,57 @@ fn only_listed_names_at_plain_paths_are_selected() {
     ];
     let entries: Vec<Entry> = good.iter().rev().map(|p| entry(p, Kind::File, 1)).collect();
     assert_eq!(selected(&entries), good, "sorted by path");
+}
+
+/// Of a file that only says which actions are used, everything that is wrong is told by its name, and never as something that
+/// can have named an owner of the repository's own packages.
+#[test]
+fn files_that_name_actions_have_limits_of_their_own() {
+    const MIB: u64 = 1024 * 1024;
+    let over = "the first of those over the limits for workflows and actions, 400 files and 4 MiB together";
+    let why = |entries: &[Entry]| -> Vec<String> {
+        let all = selection(entries).left_out.into_iter();
+        all.map(|l| format!("{}: {}", l.file, l.why)).collect()
+    };
+    let workflow =
+        |n: usize, size: u64| entry(&format!(".github/workflows/{n:03}.yml"), Kind::File, size);
+    let mut many: Vec<Entry> = (0..700).map(|n| workflow(n, 1)).collect();
+    many.extend((0..800).map(|n| entry(&format!("p/{n}/package.json"), Kind::File, 1)));
+    assert_eq!(
+        selection(&many).files.len(),
+        1200,
+        "no other file goes for one"
+    );
+    assert_eq!(
+        why(&many),
+        [format!(".github/workflows/400.yml: {over}: 300")]
+    );
+    let large: Vec<Entry> = (0..5).map(|n| workflow(n, MIB)).collect();
+    assert_eq!(
+        why(&large),
+        [format!(".github/workflows/004.yml: {over}: 1")]
+    );
+    assert_eq!(
+        why(&[
+            entry(".github/workflows/actions.lock", Kind::File, 1),
+            entry(".github/workflows/a.yml", Kind::Link, 1),
+            entry(".github/workflows/a\nb.yml", Kind::File, 1),
+            entry(".github/workflows/big.yml", Kind::File, MIB + 1),
+            entry(".github/workflows/f.yml", Kind::Other, 0),
+            entry("a:b/Action.yml", Kind::File, 1),
+            entry("x/actions.lock", Kind::File, 1),
+            entry("x/Action.yml", Kind::File, 1),
+        ]),
+        [
+            ".github/workflows/a.yml: a link",
+            ".github/workflows/ab.yml: a name steward does not accept",
+            ".github/workflows/actions.lock: GitHub's lock file: it pins the tags in the workflows to commits, and steward does not read it",
+            ".github/workflows/big.yml: larger than 1 MiB",
+            ".github/workflows/f.yml: not a regular file on this disk",
+            "a:b/Action.yml: a name steward does not accept",
+            "x/action.yml: its name is written with other capitals; steward reads it only when it is written like this",
+        ]
+    );
 }
 
 #[test]
@@ -2973,6 +3153,93 @@ fn names(r: &Reading) -> Vec<&str> {
     packages.map(|p| p.name.as_str()).collect()
 }
 
+/// A workflow that uses one action.
+fn workflow(action: &str) -> String {
+    format!("jobs: {{a: {{steps: [{{uses: {action}@v1}}]}}}}")
+}
+
+/// Files in and around `.github`, those that may be read and those that may not, for the host's walk and the script's.
+fn github(t: &Temp) {
+    t.write("repo/.github/workflows/a.yml", &workflow("shown/a"));
+    t.write("repo/.github/workflows/b.yaml", &workflow("shown/b"));
+    t.write("repo/.github/workflows/broken.yml", "jobs: [");
+    t.write("repo/.github/workflows/actions.lock", MARKER);
+    let own = "runs: {steps: [{uses: shown/c@v1}]}";
+    t.write("repo/.github/actions/x/action.yml", own);
+    for file in [
+        "x.yml",
+        "package.json",
+        "action.yml",
+        "other/action.yml",
+        "workflows/a.json",
+        "workflows/sub/a.yml",
+        "workflows/dir.yml/a.yml",
+        "actions/x/package.json",
+        "actions/x/a.yml",
+        "actions/x/node_modules/y/action.yml",
+        "actions/.x/action.yml",
+    ] {
+        t.write(&format!("repo/.github/{file}"), &workflow(MARKER));
+    }
+    t.write("repo/a/.github/workflows/a.yml", &workflow(MARKER));
+}
+
+/// What `github` gives: the workflow that is damaged is named, and holds nothing back.
+fn has_github(r: &Reading) {
+    let found: Vec<&Project> = r
+        .projects
+        .iter()
+        .filter(|p| p.manager == Manager::GithubActions)
+        .collect();
+    let [p] = &found[..] else { panic!("{r:?}") };
+    assert_eq!(
+        lines(p),
+        [
+            "shown/a v1 Unnamed .github/workflows/a.yml:named there:-",
+            "shown/b v1 Unnamed .github/workflows/b.yaml:named there:-",
+            "shown/c v1 Unnamed .github/actions/x/action.yml:named there:-",
+        ]
+    );
+    assert_eq!(p.unread, [".github/workflows/actions.lock"]);
+    let left: Vec<String> = left_out(r)
+        .into_iter()
+        .filter(|l| l.starts_with(".github"))
+        .collect();
+    assert_eq!(
+        left,
+        [
+            ".github/workflows/actions.lock: GitHub's lock file: it pins the tags in the workflows to commits, and steward does not read it",
+            ".github/workflows/broken.yml: not valid YAML (line 2)",
+        ]
+    );
+    assert!(!r.scopes_unknown && !r.module_owners_unknown);
+    assert!(!serde_json::to_string(r).unwrap().contains(MARKER));
+}
+
+#[test]
+fn of_github_only_workflows_and_own_actions_are_read() {
+    let t = Temp::new();
+    t.write("repo/.git/config", "");
+    github(&t);
+    has_github(&read_host(&t.path(), &[]).unwrap());
+
+    // A link in the way is not followed.
+    let t = Temp::new();
+    t.write("repo/.git/config", "");
+    t.write("outside/workflows/a.yml", &workflow(MARKER));
+    link_folder(&t.0.join("outside"), &t.root().join(".github"));
+    assert_eq!(read_host(&t.path(), &[]).unwrap().projects, []);
+    std::fs::remove_dir(t.root().join(".github"))
+        .or_else(|_| std::fs::remove_file(t.root().join(".github")))
+        .unwrap();
+    std::fs::create_dir(t.root().join(".github")).unwrap();
+    link_folder(
+        &t.0.join("outside/workflows"),
+        &t.root().join(".github/workflows"),
+    );
+    assert_eq!(read_host(&t.path(), &[]).unwrap().projects, []);
+}
+
 /// Every other file and folder holds a marker, most of them as a package that would show.
 #[test]
 fn only_the_listed_files_of_the_repository_itself_are_read() {
@@ -2995,6 +3262,7 @@ fn only_the_listed_files_of_the_repository_itself_are_read() {
     // A folder can have the name of a file with versions. What is in it counts.
     t.write("repo/rust-toolchain/package.json", "{\"name\": \"@own/x\"}");
     t.write("repo/rust-toolchain/.nvmrc", "22");
+    t.write("repo/action.yml/package.json", "{\"name\": \"@own-too/x\"}");
     for folder in [
         ".git",
         "node_modules/x",
@@ -3017,7 +3285,8 @@ fn only_the_listed_files_of_the_repository_itself_are_read() {
     t.write("repo/other/package.json", &manifest(MARKER));
     let r = read_host(&t.path(), &[]).unwrap();
     assert_eq!(names(&r), ["shown", "also-shown"]);
-    assert_eq!(r.own_scopes, ["@own"]);
+    assert_eq!(r.own_scopes, ["@own", "@own-too"]);
+    assert!(!r.scopes_unknown);
     assert_eq!(
         asks(r.demands.as_ref().unwrap()),
         ["rust-toolchain/.nvmrc: node 22"]
@@ -3307,6 +3576,19 @@ fn a_file_that_is_only_in_the_cloud_is_not_opened() {
         r.left_out.len() == 1 && r.scopes_unknown,
         "the folder can hold one"
     );
+    // Only workflows are looked for there, and they name no owner.
+    std::fs::remove_dir_all(t.root().join("cloud")).unwrap();
+    t.write("repo/.github/workflows/a.yml", &workflow("a/b"));
+    let folder = file.replace("package.json", ".github");
+    let done = std::process::Command::new("attrib")
+        .args(["+O", &folder, "/D"])
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let r = read_host(&t.path(), &[]).unwrap();
+    assert_eq!(left_out(&r), [".github: a folder that is not on this disk"]);
+    assert!(!r.scopes_unknown && !r.module_owners_unknown);
+    assert!(!r.left_out.iter().any(hides_demands));
 }
 
 /// uv can put another index in the place of PyPI, and a `pyproject.toml` anywhere in the repository can say so.
@@ -3763,6 +4045,37 @@ async fn the_scripts_read_only_what_they_should() {
     )
     .unwrap();
     let e = HostExec::new("/".into());
+    let g = Temp::new();
+    g.write("repo/.git/config", "");
+    github(&g);
+    let r = read_wsl(&e, &g.path(), &[]).await.unwrap();
+    has_github(&r);
+    assert_eq!(r, read_host(&g.path(), &[]).unwrap());
+    let args = ["-c", LIST_SCRIPT, "sh", &g.path()];
+    let listed = e.run("/bin/sh", &args).await.unwrap().stdout_text();
+    let mut listed: Vec<&str> = listed
+        .split_terminator('\0')
+        .map(|l| l.splitn(3, ' ').nth(2).unwrap())
+        .collect();
+    listed.sort_unstable();
+    assert_eq!(
+        listed,
+        [
+            ".git",
+            ".github",
+            ".github/actions",
+            ".github/actions/x",
+            ".github/actions/x/action.yml",
+            ".github/workflows",
+            ".github/workflows/a.yml",
+            ".github/workflows/actions.lock",
+            ".github/workflows/b.yaml",
+            ".github/workflows/broken.yml",
+            ".github/workflows/dir.yml",
+            "a",
+        ]
+    );
+
     let path = t.path();
     let r = read_wsl(&e, &path, &[]).await.unwrap();
     assert_eq!(names(&r), ["oddly-named", "shown"]);

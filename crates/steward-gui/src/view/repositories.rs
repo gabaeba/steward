@@ -1103,7 +1103,7 @@ impl Root {
                 let about = package
                     .about(project.manager, &o.read.reading.own_scopes)
                     .join("; ");
-                let version = shown::version(package).to_string();
+                let version = shown::version(package);
                 (package.name.clone(), about, Some(version))
             }
         };

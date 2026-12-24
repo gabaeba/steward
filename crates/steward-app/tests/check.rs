@@ -2287,6 +2287,7 @@ fn package(name: &str, version: &str, origin: Origin, requirement: &str) -> Pack
     Package {
         name: name.into(),
         version: Some(version.into()),
+        reference: None,
         origin,
         used_by: (!requirement.is_empty())
             .then_some(used)
@@ -3275,6 +3276,18 @@ fn a_package_of_poetry_is_sent_only_after_the_confirmation() {
         [""; 0],
         "without its pyproject.toml"
     );
+}
+
+/// No source is asked about an action, whatever the entry confirms.
+#[test]
+fn no_action_is_sent() {
+    let ci = "jobs: {a: {steps: [{uses: actions/checkout@v6}, {uses: marker/x@v1.2.3}]}}";
+    let files = [(".github/workflows/ci.yml", ci), ("action.yml", ci)];
+    let all =
+        json!({ "public_npm_registry": true, "public_go_modules": true, "public_pypi": true });
+    for more in [json!({}), all] {
+        assert_eq!(would_send(&files, &more, &[]), [""; 0]);
+    }
 }
 
 /// (package, version) of every question to OSV.dev.

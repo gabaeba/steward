@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
-use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use};
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, short};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
@@ -160,9 +160,9 @@ pub fn choose(
         (package, _) if !names.contains(package) => package.1.clone(),
         (package, None) => format!("{} of {}", package.1, s.project),
         (package, Some(v)) if versions.contains(&(package.clone(), v.clone())) => {
-            format!("{} {v} (another use of it is sent)", package.1)
+            format!("{} {} (another use of it is sent)", package.1, short(v))
         }
-        (package, Some(v)) => format!("{} {v}", package.1),
+        (package, Some(v)) => format!("{} {}", package.1, short(v)),
     };
     let not_sent = |left: &Vec<Stays>| -> Vec<NotAsked> {
         let mut by_reason: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
@@ -198,6 +198,7 @@ struct Stays {
     of: Option<(Manager, Origin)>,
     /// The ecosystem, empty for a file, and the name.
     package: (&'static str, String),
+    /// Or the reference in its place ([`Package::named`]).
     version: Option<String>,
     project: String,
 }
@@ -220,7 +221,7 @@ fn sorted_out(
                     why,
                     of: Some((p.manager, package.origin)),
                     package: (registry(p.manager).0, package.name.clone()),
-                    version: package.version.clone(),
+                    version: package.named().map(String::from),
                     project: p.dir.clone(),
                 }),
             }
@@ -246,7 +247,9 @@ fn sendable(
     owners_unknown: bool,
     opts: &CheckOptions,
 ) -> Result<Locked, String> {
-    let (_, source) = registry(project.manager);
+    let Some(source) = registry(project.manager).1 else {
+        return Err("no source is asked about actions".into());
+    };
     match package.origin {
         Origin::Public | Origin::Unnamed => {}
         Origin::Registry | Origin::Git | Origin::Url | Origin::Path | Origin::Replaced => {
@@ -265,7 +268,7 @@ fn sendable(
     let owner = project.manager.owner(&package.name);
     if let Some(owner) = owner.filter(|o| !entry.frees(o)) {
         let (own, unknown) = match project.manager {
-            Manager::Go => (
+            Manager::Go | Manager::GithubActions => (
                 "of the owner of a registered repository's own modules, which counts as private unless \
                  \"public_scopes\" in this repository's entry names it",
                 "of an owner that can be the repository's own: not every file that names one was read, or a \
@@ -333,6 +336,8 @@ fn confirmation(
         Manager::Cargo | Manager::Npm | Manager::YarnClassic | Manager::Uv | Manager::Python => {
             return None;
         }
+        // Nothing of one gets here: [`registry`] has no source for it.
+        Manager::GithubActions => (false, "not known to be public"),
         Manager::Pnpm => (
             entry.public_npm_registry,
             "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
@@ -395,15 +400,16 @@ fn known_owners(repos: &Repositories, store: &Store) -> Result<Owners> {
     Ok(out)
 }
 
-/// The ecosystem of a manager's packages, and the registry that serves it.
-pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
+/// The ecosystem of a manager's packages, and the registry that serves it. Without one nothing is ever asked.
+pub(crate) fn registry(manager: Manager) -> (&'static str, Option<Source>) {
     match manager {
-        Manager::Cargo => (ecosystem::CRATES_IO, Source::CratesIo),
+        Manager::Cargo => (ecosystem::CRATES_IO, Some(Source::CratesIo)),
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => {
-            (ecosystem::NPM, Source::Npm)
+            (ecosystem::NPM, Some(Source::Npm))
         }
-        Manager::Go => (ecosystem::GO, Source::GoProxy),
-        Manager::Uv | Manager::Poetry | Manager::Python => (ecosystem::PYPI, Source::PyPi),
+        Manager::Go => (ecosystem::GO, Some(Source::GoProxy)),
+        Manager::Uv | Manager::Poetry | Manager::Python => (ecosystem::PYPI, Some(Source::PyPi)),
+        Manager::GithubActions => (ecosystem::GITHUB_ACTIONS, None),
     }
 }
 
@@ -449,7 +455,7 @@ impl Chosen {
             s.of == Some((project.manager, package.origin))
                 && s.project == project.dir
                 && s.package.1 == package.name
-                && s.version == package.version
+                && s.version.as_deref() == package.named()
         };
         self.stays.iter().find(this).map(|s| s.why.as_str())
     }
@@ -506,6 +512,7 @@ pub(crate) fn newest_allowed(
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
         Manager::Go => Range::go,
         Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
+        Manager::GithubActions => return Err("a reference is no range".into()),
     };
     let mut ranges = Vec::new();
     for u in used_by {
@@ -542,7 +549,10 @@ pub(crate) fn newest_allowed(
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
-    let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
+    let deprecated = || {
+        of().next()
+            .filter(|_| registry(manager).1 == Some(Source::Npm))
+    };
     match best.or_else(deprecated).filter(newer) {
         Some(r) => Ok(r.version.clone()),
         None if is_prerelease(scheme, locked) == Some(true) => Err(PRE_RELEASE.into()),

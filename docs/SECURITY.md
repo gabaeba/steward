@@ -233,7 +233,8 @@ What is read:
 - In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`,
   `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.work`, `pyproject.toml`, `uv.lock`, `poetry.lock` and
   `pylock.toml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
-  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`, `site-packages`,
+  `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. So are `action.yml` and `action.yaml`, and the workflows of GitHub Actions: `*.yml` and `*.yaml` directly in
+  `.github/workflows` at the top of the repository. Of `.github` steward looks at nothing else but the action files below `.github/actions`. All other hidden folders, `node_modules`, `site-packages`,
   `target`, `vendor`, `dist`, Unity's `Library/PackageCache` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
   folder is left alone.
@@ -245,7 +246,7 @@ A hostile file cannot end steward or fill the memory: sizes, counts and names ar
 over a limit is left out by name.
 
 What is stored, in the local database and in an export: the repository's path, and of its last reading
-the project folders, the package names, versions and requirements, a word for where each package
+the project folders, the package names, versions and requirements, for an action the tag, branch or commit its file names and that file, a word for where each package
 came from, the npm scopes and owners of Go modules of the repository's own packages and whether there can be more, whether a lock file
 covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
 leads out of the repository. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
@@ -302,6 +303,7 @@ What is sent (ADR-032):
   path dependency on a folder beside it, another repository inside it, a local tarball. Such a folder can be a
   professional project, and a lock file does not say whose the packages are.
 - No name in `check.exclude`.
+- No action of GitHub Actions. steward asks no source about them.
 - Never the repository's name, path, address, project folders or requirements.
 
 Everything that stays is in the printed list with its reason. Entries with a name or version that is not valid, and

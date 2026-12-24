@@ -355,6 +355,7 @@ mod tests {
             let package = |version: &str| Package {
                 name: "syn".into(),
                 version: Some(version.into()),
+                reference: None,
                 origin: Origin::Public,
                 used_by: Vec::new(),
             };

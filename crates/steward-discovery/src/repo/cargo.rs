@@ -116,6 +116,7 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                 found.extend(declared.into_iter().map(|d| Package {
                     name: name.clone(),
                     version: None,
+                    reference: None,
                     origin: d.origin,
                     used_by: vec![Use {
                         member: dir.to_string(),
@@ -209,6 +210,7 @@ fn project(
         .map(|((p, _), used_by)| Package {
             name: p.name.clone(),
             version: Some(p.version.clone()),
+            reference: None,
             origin: origin(p.source.as_deref()),
             used_by,
         })

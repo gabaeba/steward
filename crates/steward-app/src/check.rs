@@ -592,7 +592,7 @@ fn dependency_items(named: &Named) -> Vec<Item> {
                 package: p.name.clone(),
                 version: p.version.clone(),
                 scheme: p.manager.scheme(),
-                registry: (!p.used_by.is_empty()).then_some(source),
+                registry: source.filter(|_| !p.used_by.is_empty()),
                 candidate: None,
                 origin: None,
                 as_of_ms: None,

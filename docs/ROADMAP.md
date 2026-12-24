@@ -412,7 +412,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | 4 | Configuration snapshots and diffs of files registered one by one | a value that looks like a secret is never stored; steward never writes to the file | done on `development` 2026-12-23 (ADR-035, schema 13): `steward file` and the window's Config files page; tried with made-up files only, on Windows, from Windows in a distro and on Linux; the window not opened on Linux or macOS |
 | 5 | Performance history from what scans already store (schema 14) | compared only within one environment; never a regression from fewer than five values on each side | done on `development` 2026-12-23 (ADR-036): `steward performance` and the window's Performance page; all series of more than a few days were made up, since no real history is that long yet; the window not opened on Linux or macOS |
 | 6 | More ecosystems: Go, Yarn, Python (schema 15) | the rules of milestones 1 and 2 for each; one test for each way a package can be private | done on `development` 2026-12-24 (ADR-037): Go read for real in one repository, Yarn and Python in none yet; the readers of `go.mod`, `yarn.lock` and `uv.lock` compared with the tools' own; no check was sent; the page's model compared with the commands |
-| 6b | GitHub Actions and Docker files | rules of their own for what a version is, and a decision about Docker Hub as a source, first | planned |
+| 6b | GitHub Actions and Docker files (ADR-038) | the actions of workflows and own actions, offline first, then in the online check; the images of Dockerfiles and Compose files, only listed | the actions are listed |
 
 ## Phase 5: Advanced
 

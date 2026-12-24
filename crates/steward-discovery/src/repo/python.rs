@@ -456,6 +456,7 @@ fn uv_project(
         found.push(Package {
             name: pep503(name),
             version: version_of(p),
+            reference: None,
             origin,
             used_by: Vec::new(),
         });
@@ -601,6 +602,7 @@ fn flat_project(
         found.push(Package {
             name: pep503(name),
             version: version_of(p),
+            reference: None,
             origin,
             used_by: Vec::new(),
         });
@@ -662,6 +664,7 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
             .map(|d| Package {
                 name: d.name,
                 version: None,
+                reference: None,
                 origin: d.origin,
                 used_by: vec![Use {
                     member: dir.to_string(),

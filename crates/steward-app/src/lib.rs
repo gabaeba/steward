@@ -691,7 +691,7 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered, &files::Files::default()).unwrap();
-        assert_eq!(doc["schema_version"], 15);
+        assert_eq!(doc["schema_version"], 16);
         assert_eq!(
             doc["repositories"],
             json!([{

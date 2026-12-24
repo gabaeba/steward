@@ -1589,3 +1589,23 @@ repository runs, no address and no token is stored, and only `dependencies::choo
 19. Folders named `site-packages` are skipped, as `node_modules` is: installed packages bring lock files of their own.
 20. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.
 21. A file whose name differs only in capitals from one that names packages, such as `PyProject.toml`, is named as left out and not read. Windows, macOS and WSL on a drive of Windows open it for the usual name, so it can hold what steward would have to know: an own scope, an owner, an index. It counts like any file that was not read. On a disk that tells capitals apart it so holds packages back without need, which is rare.
+
+## ADR-038: GitHub Actions and Docker files of registered repositories (Phase 4, milestone 6b)
+
+Decided on 2026-12-24, before it was built. It completes ADR-031, ADR-032 and ADR-037, whose rules hold as they are: only registered folders and listed names,
+nothing of a repository runs, no address and no token is stored, and only `dependencies::choose` decides what a check may send.
+
+The files:
+
+1. steward reads the workflows, which are `*.yml` and `*.yaml` directly in `.github/workflows` at the top of a repository, where GitHub looks for them, and `action.yml` and `action.yaml`, since an action of the repository's own uses others.
+   `.github` is the one hidden folder steward enters, and of what is in it only the workflows and what is below `.github/actions` are looked at. Of these folders only the files named here are opened: a `package.json` there stays unread, as in any hidden folder.
+2. What stands behind the `@` of an action, a tag, a branch or a commit, is no version. It is kept as `Package::reference`, and the version stays "not known". A comment behind a commit (`# v7`) proves nothing and is not kept.
+   The path of an action inside its repository is not kept either: `github/codeql-action/init` and `/analyze` are one package, as they are for OSV.dev and in GitHub's advisories.
+3. Only the documented places are read: `jobs.<id>.uses`, `jobs.<id>.steps[].uses` and `runs.steps[].uses`. An input can be called `uses` too. What GitHub does not document, and what is only known when it runs (`${{ }}`), is counted, and so are actions of the repository's own that steward read no file of.
+4. All of it is one project in the top folder. Its members are the files that name an action, not folders. There is none when no file names one.
+5. These files say nothing about whose packages are in a repository. So they have limits of their own (400 files, 4 MiB together, 1 MiB each), as those with versions of tools have, and nothing that is wrong with such a file holds back a package.
+6. GitHub's documentation allows anchors and aliases in workflows. They are read as copies, up to about 8 MiB for one file, since aliases of aliases double with every line. Tags stay refused, and the files package managers write are read as strictly as before.
+7. GitHub's lock file `.github/workflows/actions.lock` (since 2026-10-28) says which commit a tag stands for. steward names it and does not read it: no repository it was built for has one, and its format is still called v0.0.3. It does not say whether an action is public.
+8. An action has the owner a Go module on github.com has: `github.com/me` for `me/tool`. So the rules of ADR-037 item 3 hold for it, and an owner that is private for modules is for actions.
+9. Schema 16 changes no table. An earlier steward cannot read a reading with the new manager, and now says "upgrade steward".
+10. Unity's `Library/PackageCache` is skipped, and no other folder named `Library`: Unity fills it with the packages it downloads, and each showed up as an npm project without a lock file.
