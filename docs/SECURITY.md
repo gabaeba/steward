@@ -287,7 +287,7 @@ What is sent (ADR-032):
 - No Go module of the owner of the repository's own modules, or of those of another registered repository, by the same rules as an npm scope. The owner is the first two
   parts of the path on github.com, gitlab.com and bitbucket.org, and the host everywhere else.
 - No Go module and no scoped npm package of any repository while an earlier steward made the reading of a registered one: it did not look for all
-  owners and does not say so. The list names the command that reads it again.
+  owners and does not say so. An owner that `"public_scopes"` of the checked repository names is the exception. The list names the command that reads the other one again.
 - No npm package in a scope that is the repository's own, or the own one of another registered repository steward has
   read, unless `"public_scopes"` in the entry of the repository that is checked, or of the one that owns the
   scope, names it. The scope of a package from a local folder or another registry counts as own, except where that

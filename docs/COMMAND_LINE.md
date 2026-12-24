@@ -467,8 +467,8 @@ says why:
   npm's; `public_scopes` can name the public ones, such as `@types`;
 - every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not, unless
   `public_scopes` names its owner;
-- every Go module and scoped npm package, while one of your registered repositories was last read by an earlier steward; the list
-  names the command that reads it again;
+- every Go module and scoped npm package, while one of your registered repositories was last read by an earlier steward, unless
+  `public_scopes` names its owner; the list names the command that reads that one again;
 - packages that only other packages need, when the lock file also covers another folder or one that was not read,
   such as a path dependency on the folder beside it: they can be that project's;
 - names in `check.exclude`.

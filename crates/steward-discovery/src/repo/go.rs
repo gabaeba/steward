@@ -4,16 +4,22 @@
 //! No file of Go's says whether a module is public, so none is ever [`Origin::Public`]. `go.sum` is not read:
 //! it lists versions that are not used and says nothing about that either.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use steward_core::repo::{
     LeftOut, Lock, Manager, Origin, Package, Project, Use, UseKind, module_owner,
 };
+use steward_core::version::{Scheme, compare};
 
-use super::{Parsed, dir_of, each, join, relative, too_many_packages, valid_name};
+use super::{
+    Parsed, dir_of, each, join, plain_range, relative, too_many_declared, too_many_packages,
+    valid_name,
+};
 
 /// As `valid_name` has it.
 const LONGEST: usize = 214;
+/// Of a requirement with the versions it rules out.
+const LONGEST_RANGE: usize = 300;
 /// From this version of Go on, `go.mod` lists everything that is needed, not only what the project asks for.
 /// <https://go.dev/ref/mod#graph-pruning>
 const LISTS_ALL: u32 = 17;
@@ -68,6 +74,8 @@ const GO_WORK: [&str; 5] = ["go", "toolchain", "godebug", "use", "replace"];
 fn module(text: &str) -> Result<Statements, String> {
     let file = statements(text, &GO_MOD)?;
     too_many_packages(file.require.len())?;
+    too_many_declared(file.exclude.len())?;
+    too_many_declared(file.replace.len())?;
     match file.module {
         Some(_) => Ok(file),
         None => Err("no module is named".into()),
@@ -75,7 +83,9 @@ fn module(text: &str) -> Result<Statements, String> {
 }
 
 fn workspace(text: &str) -> Result<Statements, String> {
-    statements(text, &GO_WORK)
+    let file = statements(text, &GO_WORK)?;
+    too_many_declared(file.replace.len())?;
+    Ok(file)
 }
 
 fn statements(text: &str, first_words: &[&str]) -> Result<Statements, String> {
@@ -239,7 +249,10 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
         let replaced = file.replace.iter();
         let replaced = replaced.map(|r| (r.module.as_str(), r.folder.is_some()));
         shared.replaced.extend(replaced);
-        shared.folders.extend(folders(path, file));
+        for (module, version) in &file.exclude {
+            shared.excluded.entry(module).or_default().push(version);
+        }
+        shared.folders.add(path, file, &out.manifests);
     }
     for (path, file) in &modules {
         for r in file.replace.iter().filter(|r| r.folder.is_some()) {
@@ -249,9 +262,12 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
         if !file.require.is_empty() && !lists_all(file.go.as_deref()) {
             out.left_out.push(LeftOut::new(*path, LISTS_NOT_ALL));
         }
+        let mut folders = Folders::default();
+        folders.add(path, file, &out.manifests);
         out.attempt(path, |uses| {
             uses.count(file.require.len())?;
-            Ok(project(path, file, shared))
+            uses.count(shared.map_or(0, |s| s.folders.unread.len()))?;
+            Ok(project(path, file, folders, shared))
         });
     }
     for (_, file) in &works {
@@ -266,26 +282,45 @@ pub fn modules(files: &[(String, Vec<u8>)], out: &mut Parsed) {
 struct Shared<'a> {
     /// The modules that are replaced, and whether by a folder.
     replaced: HashMap<&'a str, bool>,
-    /// See [`folders`].
-    folders: Vec<Option<String>>,
+    excluded: HashMap<&'a str, Vec<&'a str>>,
+    folders: Folders,
 }
 
-/// The folders a file puts in the place of modules: where in the repository, or `None` for elsewhere.
-fn folders(path: &str, file: &Statements) -> Vec<Option<String>> {
-    let named = file.replace.iter().filter_map(|r| r.folder.as_deref());
-    named.map(|to| folder(dir_of(path), to)).collect()
+/// The folders that stand in the place of modules and whose own needs steward does not know.
+#[derive(Default)]
+struct Folders {
+    /// Those in the repository whose `go.mod` was not read.
+    unread: BTreeSet<String>,
+    outside: bool,
+}
+
+impl Folders {
+    fn add(&mut self, path: &str, file: &Statements, read: &HashSet<(&'static str, String)>) {
+        for to in file.replace.iter().filter_map(|r| r.folder.as_deref()) {
+            match folder(dir_of(path), to) {
+                Some(dir) if read.contains(&("go.mod", dir.clone())) => {}
+                Some(dir) => {
+                    self.unread.insert(dir);
+                }
+                None => self.outside = true,
+            }
+        }
+    }
 }
 
 /// `shared`: of the workspace it is in.
 fn project(
     path: &str,
     file: &Statements,
+    mut folders: Folders,
     shared: Option<&Shared>,
 ) -> (Project, Vec<Package>, usize) {
     let dir = dir_of(path);
-    let mut replaced: HashMap<&str, Vec<&Replace>> = HashMap::new();
+    // By module and version. An empty version is any.
+    let mut replaced: HashMap<(&str, &str), bool> = HashMap::new();
     for r in &file.replace {
-        replaced.entry(&r.module).or_default().push(r);
+        let version = r.version.as_deref().unwrap_or_default();
+        replaced.insert((&r.module, version), r.folder.is_some());
     }
     let at: HashMap<&str, usize> = file
         .require
@@ -309,14 +344,14 @@ fn project(
     for (module, version) in &file.exclude {
         excluded.entry(module).or_default().push(version);
     }
+    let excluded = shared.map_or(&excluded, |s| &s.excluded);
     let mut found = Vec::new();
     for (i, r) in file.require.iter().enumerate() {
         let name = r.module.as_str();
-        let own = replaced.get(name).into_iter().flatten();
-        let mut own = own.filter(|x| x.version.as_ref().is_none_or(|v| *v == r.version));
-        let by_folder = own
-            .next()
-            .map(|x| x.folder.is_some())
+        let exactly = replaced.get(&(name, r.version.as_str()));
+        let by_folder = exactly
+            .or_else(|| replaced.get(&(name, "")))
+            .copied()
             .or_else(|| shared?.replaced.get(name).copied());
         let origin = match by_folder {
             None => Origin::Unnamed,
@@ -327,9 +362,16 @@ fn project(
             false => Some(UseKind::Normal),
             true => tools.contains(&i).then_some(UseKind::Dev),
         };
+        // Older ones are not enough anyway.
+        let ruled_out = excluded.get(name).into_iter().flatten();
+        let ruled_out = ruled_out
+            .filter(|v| compare(Scheme::Go, v, &r.version).is_none_or(std::cmp::Ordering::is_gt));
         let mut wants = format!(">={}", r.version);
-        for version in excluded.get(name).into_iter().flatten() {
+        for version in ruled_out {
             wants.push_str(&format!(", !={version}"));
+            if wants.len() > LONGEST_RANGE {
+                break;
+            }
         }
         found.push(Package {
             name: name.to_string(),
@@ -342,15 +384,17 @@ fn project(
                     kind,
                     requirement: by_folder
                         .is_none()
-                        .then(|| super::requirement(&wants))
+                        .then(|| plain_range(&wants, LONGEST_RANGE))
                         .flatten(),
                 })
                 .into_iter()
                 .collect(),
         });
     }
-    let shared = shared.map(|s| s.folders.as_slice()).unwrap_or_default();
-    let folders = [&folders(path, file)[..], shared].concat();
+    if let Some(shared) = shared {
+        folders.unread.extend(shared.folders.unread.iter().cloned());
+        folders.outside |= shared.folders.outside;
+    }
     let project = Project {
         manager: Manager::Go,
         dir: dir.to_string(),
@@ -364,9 +408,8 @@ fn project(
         }),
         members: vec![dir.to_string()],
         packages: Vec::new(),
-        covers_others: folders.contains(&None),
-        // A folder counts as read when its `go.mod` was.
-        unread: folders.into_iter().flatten().collect(),
+        covers_others: folders.outside,
+        unread: folders.unread.into_iter().collect(),
     };
     (project, found, 0)
 }

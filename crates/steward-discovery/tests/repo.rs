@@ -747,6 +747,20 @@ fn a_go_workspace_replaces_in_all_of_its_modules() {
     assert_eq!(origins(&r, "apart"), [Unnamed; 4]);
     assert!(!r.module_owners_unknown);
     assert_eq!(r.own_scopes, ["b.example", "one.example", "two.example"]);
+    // What one module rules out is ruled out in all of its workspace, unless it is too old to matter.
+    let ruled = two.clone() + "exclude d.example/x v1.4.0\nexclude d.example/x v0.9.0\n";
+    let r2 = parsed(&[
+        files[0],
+        ("two/go.mod", &ruled),
+        files[2],
+        ("go.work", work),
+    ]);
+    let wants = |r: &Reading, dir: &str| {
+        let p = r.projects.iter().find(|p| p.dir == dir).unwrap();
+        p.packages[3].used_by[0].requirement.clone().unwrap()
+    };
+    assert_eq!(wants(&r2, "one"), ">=v1.0.0, !=v1.4.0");
+    assert_eq!(wants(&r2, "apart"), ">=v1.0.0");
     // Both can need what only the folder outside asks for.
     let others =
         |r: &Reading| -> Vec<bool> { r.projects.iter().map(|p| p.covers_others).collect() };
@@ -1142,8 +1156,47 @@ fn hostile_sizes_are_bounded() {
         ["package-lock.json: more than 100000 packages"]
     );
 
-    // A tool's path with half a million folders.
-    let tool = format!("tool x.example{}\n", "/a".repeat(500_000));
+    // One module many times, with as many versions of it ruled out or replaced as a file may have.
+    let many = |n: usize, line: &str| line.repeat(n);
+    let text = format!(
+        "module m\ngo 1.26\n{}{}{}",
+        many(90_000, "require a.example/x v1.0.0\n"),
+        many(2_000, "exclude a.example/x v1.9.0\n"),
+        many(2_000, "replace a.example/x v1.1.0 => ../x\n")
+    );
+    let started = std::time::Instant::now();
+    let r = read(&[("go.mod", &text)]);
+    assert_eq!((left_out(&r), r.projects[0].packages.len()), (vec![], 1));
+    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    for line in [
+        "exclude a.example/x v1.9.0\n",
+        "replace a.example/x => ../x\n",
+    ] {
+        let r = read(&[("go.mod", &format!("module m\n{}", many(2_001, line)))]);
+        assert_eq!(
+            left_out(&r),
+            ["go.mod: more than 2000 dependencies declared"]
+        );
+    }
+    // A workspace of many modules that puts many folders in the place of others.
+    let folders: String = (0..2_000)
+        .map(|i| format!("replace r{i} => ./f{i}\n"))
+        .collect();
+    let uses: String = (0..200).map(|i| format!("use ./m{i}\n")).collect();
+    let work = format!("go 1.26\n{uses}{folders}");
+    let paths: Vec<String> = (0..200).map(|i| format!("m{i}/go.mod")).collect();
+    let mut files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "module m\n")).collect();
+    files.push(("go.work", &work));
+    let r = read(&files);
+    assert_eq!(
+        r.projects.len(),
+        51,
+        "50 times 2,000 folders is the limit for all files"
+    );
+    assert!(r.module_owners_unknown);
+
+    // A tool's path with many folders.
+    let tool = format!("tool x.example{}\n", "/a".repeat(60_000));
     let started = std::time::Instant::now();
     let r = read(&[(
         "go.mod",

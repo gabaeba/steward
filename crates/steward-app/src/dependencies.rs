@@ -11,7 +11,7 @@ use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
 use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use};
-use steward_core::version::{compare, is_prerelease};
+use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
 use steward_store::Store;
@@ -283,8 +283,9 @@ fn sendable(
         }
         if !owners.outdated.is_empty() {
             return Err(format!(
-                "can be of a registered repository's own scope or owner: an earlier steward read {0}, which did \
-                 not look for all of them; `steward repo scan {0}` reads again",
+                "can be of a registered repository's own scope or owner: an earlier steward read {0} and did not \
+                 look for all of them; `steward repo scan {0}` reads again, and `steward repo remove` forgets one \
+                 that is gone",
                 owners.outdated.join(" ")
             ));
         }
@@ -514,14 +515,8 @@ pub(crate) fn newest_allowed(
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
-    if manager == Manager::Go
-        && let Some(latest) = releases.releases.iter().find(newer)
-        && !allowed(&latest)
-    {
-        return Err(format!(
-            "its go.mod excludes {}, and Go's proxy names only the latest version",
-            latest.version
-        ));
+    if let Some(why) = latest_excluded(releases, locked, used_by) {
+        return Err(why);
     }
     let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
@@ -531,6 +526,24 @@ pub(crate) fn newest_allowed(
         }
         None => Ok(locked.to_string()),
     }
+}
+
+/// Why nothing newer is known although the registry names something: `go.mod` rules out that version, and Go's proxy
+/// names no other.
+pub(crate) fn latest_excluded(
+    releases: &Releases,
+    locked: &str,
+    used_by: &[Use],
+) -> Option<String> {
+    let latest = releases.latest.as_ref()?;
+    let excludes = |u: &Use| match Range::go(u.requirement.as_deref()?)? {
+        Range::Go(_, excluded) => excluded.contains(latest).then_some(()),
+        _ => None,
+    };
+    let newer = compare(Scheme::Go, latest, locked)?.is_gt();
+    (newer && used_by.iter().any(|u| excludes(u).is_some())).then(|| {
+        format!("its go.mod excludes {latest}, and Go's proxy names only the latest version")
+    })
 }
 
 /// `the top project` or the member's folder.

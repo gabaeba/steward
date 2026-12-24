@@ -2525,6 +2525,16 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
                 package("marker.example/commit", "1.0.0", Unnamed, ""),
             ],
         ),
+        project(
+            Go,
+            "pinned",
+            vec![package(
+                "golang.org/x/tools/gopls",
+                "v0.20.0",
+                Unnamed,
+                ">=v0.20.0, !=v0.25.0",
+            )],
+        ),
     ];
     r.add(store, "site", "site", (confirmed, Some("@me")), site);
     let marker = |name: &str| {
@@ -3177,6 +3187,11 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
     let gopls = dependency(&r, "golang.org/x/tools/gopls", "tool");
     assert_eq!(versions(gopls), (v("v0.25.0"), v("v0.25.0"), v("v0.25.0")));
     assert_eq!(gopls.major, Some(true), "0.20 to 0.25");
+    // This project excludes the only version the proxy names, so nothing is known that it could move to.
+    let pinned = dependency(&r, "golang.org/x/tools/gopls", "pinned");
+    assert_eq!(versions(pinned), (None, None, v("v0.25.0")));
+    let why = "its go.mod excludes v0.25.0, and Go's proxy names only the latest version";
+    assert_eq!(missing(pinned), [(Topic::Versions, why)]);
     // npm does not have it: that is not "up to date".
     let gone = dependency(&r, "@me/public", ".");
     assert_eq!(
@@ -3218,6 +3233,11 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
             ("lodash", ".", Some(SecurityUpdateRecommended)),
             ("@me/public", ".", Some(InsufficientInformation)),
             ("golang.org/x/tools/gopls", "tool", Some(UpdateWithCaution)),
+            (
+                "golang.org/x/tools/gopls",
+                "pinned",
+                Some(InsufficientInformation)
+            ),
             ("ms", "web", None),
             ("@me/icons", "web", None),
             ("memchr", "core", None),
