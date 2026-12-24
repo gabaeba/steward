@@ -23,16 +23,20 @@ pub enum Scheme {
     Go,
     /// Numeric parts separated by dots (Windows and app versions); missing parts are 0.
     Dotted,
+    /// Git tags of GitHub Actions: as Go, and the `v` can be missing. Whether a tag is a version at all says
+    /// [`is_release_tag`]: `v4` is a name that moves.
+    Tag,
 }
 
 impl Scheme {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Semver,
         Self::Pep440,
         Self::Debian,
         Self::Rpm,
         Self::Go,
         Self::Dotted,
+        Self::Tag,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -43,6 +47,7 @@ impl Scheme {
             Self::Rpm => "rpm",
             Self::Go => "go",
             Self::Dotted => "dotted",
+            Self::Tag => "tag",
         }
     }
 
@@ -57,6 +62,7 @@ pub fn compare(scheme: Scheme, a: &str, b: &str) -> Option<Ordering> {
     match scheme {
         Scheme::Semver => Some(cmp_semver(&parse_semver(a)?, &parse_semver(b)?)),
         Scheme::Go => Some(cmp_semver(&parse_go(a)?, &parse_go(b)?)),
+        Scheme::Tag => Some(cmp_semver(&parse_tag(a)?, &parse_tag(b)?)),
         Scheme::Pep440 => Some(parse_pep440(a)?.cmp(&parse_pep440(b)?)),
         Scheme::Debian => {
             let (a, b) = (parse_debian(a)?, parse_debian(b)?);
@@ -99,6 +105,7 @@ pub fn is_prerelease(scheme: Scheme, v: &str) -> Option<bool> {
     match scheme {
         Scheme::Semver => Some(!parse_semver(v)?.pre.is_empty()),
         Scheme::Go => Some(!parse_go(v)?.pre.is_empty()),
+        Scheme::Tag => Some(!parse_tag(v)?.pre.is_empty()),
         Scheme::Pep440 => {
             let v = parse_pep440(v)?;
             Some(v.pre != Pre::Final || v.dev != Dev::None)
@@ -125,6 +132,7 @@ pub fn is_major(scheme: Scheme, from: &str, to: &str) -> Option<bool> {
     match scheme {
         Scheme::Semver => Some(differ(&parse_semver(from)?.core, &parse_semver(to)?.core)),
         Scheme::Go => Some(differ(&parse_go(from)?.core, &parse_go(to)?.core)),
+        Scheme::Tag => Some(differ(&parse_tag(from)?.core, &parse_tag(to)?.core)),
         Scheme::Pep440 => {
             let (a, b) = (parse_pep440(from)?, parse_pep440(to)?);
             let numbers = |v: &Pep440| v.release.iter().map(|n| n.0.clone()).collect::<Vec<_>>();
@@ -216,7 +224,19 @@ fn cmp_semver(a: &Semver, b: &Semver) -> Ordering {
 /// Go module versions (`golang.org/x/mod/semver`): a required `v`, and `vX` or `vX.Y`
 /// shorthands for `vX.0.0` and `vX.Y.0` when there is no pre-release or build suffix.
 fn parse_go(s: &str) -> Option<Semver<'_>> {
-    let rest = s.strip_prefix('v')?;
+    parse_short(s.strip_prefix('v')?)
+}
+
+fn parse_tag(s: &str) -> Option<Semver<'_>> {
+    parse_short(s.strip_prefix('v').unwrap_or(s))
+}
+
+/// Whether a tag names one version, with all three numbers. `v4` and `v4.1` move from one to the next.
+pub fn is_release_tag(tag: &str) -> bool {
+    parse_semver(tag.strip_prefix('v').unwrap_or(tag)).is_some()
+}
+
+fn parse_short(rest: &str) -> Option<Semver<'_>> {
     parse_semver(rest).or_else(|| {
         let parts: Vec<&str> = rest.split('.').collect();
         let short = parts.len() < 3 && parts.iter().all(|p| semver_number(p));
@@ -722,6 +742,39 @@ mod tests {
     #[test]
     fn dotted_order() {
         check(Scheme::Dotted, "dotted");
+    }
+
+    /// The `v` of a tag can be missing, and only three numbers name one version.
+    #[test]
+    fn tags_of_actions() {
+        let order = |a, b| compare(Scheme::Tag, a, b);
+        assert_eq!(order("v4.10.0", "v4.9.1"), Some(Ordering::Greater));
+        assert_eq!(order("1.0.0", "v1.0.0"), Some(Ordering::Equal));
+        assert_eq!(order("41", "v41.0.0"), Some(Ordering::Equal));
+        assert_eq!(order("v2.0.0-beta.1", "v2.0.0"), Some(Ordering::Less));
+        for no in [
+            "main",
+            "v6-beta",
+            "release/v2",
+            "",
+            "v",
+            "v1.2.3.4",
+            "V1.2.3",
+        ] {
+            assert_eq!(order(no, "v1.0.0"), None, "{no}");
+        }
+        for (tag, is) in [
+            ("v7.0.1", true),
+            ("7.0.1", true),
+            ("v7.0.1-rc.1", true),
+            ("v7", false),
+            ("v7.0", false),
+            ("nextest", false),
+        ] {
+            assert_eq!(is_release_tag(tag), is, "{tag}");
+        }
+        assert_eq!(is_major(Scheme::Tag, "v6.1.0", "v7.0.1"), Some(true));
+        assert_eq!(is_major(Scheme::Tag, "6.1.0", "v6.2.0"), Some(false));
     }
 
     #[test]

@@ -346,6 +346,7 @@ mod tests {
                 public_npm_registry: false,
                 public_pypi: false,
                 public_go_modules: false,
+                public_github_actions: false,
                 public_scopes: Vec::new(),
             });
             self.read(name, environment, demands);

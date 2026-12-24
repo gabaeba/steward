@@ -1081,7 +1081,7 @@ fn updates_text(items: &[&Judged]) -> String {
         out.push_str(&format!("  {what}: {}: {why}\n", update_text(i, n)));
     }
     if !rest.covered.is_empty() {
-        out.push_str("  locked versions with listed advisories (`steward explain` names them):\n");
+        out.push_str("  versions in use with listed advisories (`steward explain` names them):\n");
         // The same name and version of two registries is told once.
         let names: BTreeSet<String> = covered(&rest.covered).into_iter().collect();
         out.push_str(&wrapped(&names.into_iter().collect::<Vec<_>>(), ","));
@@ -1190,20 +1190,37 @@ fn dependency_text(d: &DependencyNotes) -> String {
     for u in &d.required_by {
         out.push_str(&format!("  required by {}: {}\n", u.member, u.text()));
     }
+    if let Some((reference, version)) = &d.reference {
+        out.push_str(&match version {
+            Some(v) => format!("  the files name {reference}, which is {v} by GitHub's tags\n"),
+            None => format!("  the files name {reference}\n"),
+        });
+    }
+    let locked = if d.reference.is_some() {
+        "used"
+    } else {
+        "locked"
+    };
     if let Some(allowed) = &d.allowed {
         out.push_str(&format!("  newest allowed: {allowed}\n"));
     }
     if let Some(newest) = &d.newest {
-        out.push_str(&format!("  its registry's latest: {newest}\n"));
+        let whose = match d.reference {
+            Some(_) => "newest version GitHub lists",
+            None => "its registry's latest",
+        };
+        out.push_str(&format!("  {whose}: {newest}\n"));
     }
     match d.advisories.as_deref() {
         // Among the reasons.
         None => {}
-        Some([]) => out.push_str(
-            "  no listed advisory covers the locked version; that is not proof that there is none\n",
-        ),
+        Some([]) => out.push_str(&format!(
+            "  no listed advisory covers the {locked} version; that is not proof that there is none\n",
+        )),
         Some(all) => {
-            out.push_str("  advisories that cover the locked version (one problem can have several):\n");
+            out.push_str(&format!(
+                "  advisories that cover the {locked} version (one problem can have several):\n"
+            ));
             for a in all {
                 out.push_str(&format!("    {a}\n"));
             }
@@ -2406,6 +2423,7 @@ mod tests {
             withdrawn: false,
             severity: Vec::new(),
             summary: Some("Reads past the end".into()),
+            affected: None,
         };
         let evidence = HashMap::from([
             (7, row(7, "osv", Facts::Advisories { ids: Vec::new() })),

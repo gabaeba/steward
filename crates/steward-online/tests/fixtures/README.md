@@ -13,6 +13,9 @@ not read, except a few that show what is ignored. Public packages only.
 | `endoflife.json` | `GET endoflife.date/api/v1/products/full` (3.1 MB), 11 of 490 products with some of their release lines |
 | `github-codex.json` | `GET api.github.com/repos/openai/codex/releases?per_page=5` (1.7 MB), one file per release, notes cut at 700 characters |
 | `github-node-tag.json` | `GET api.github.com/repos/nodejs/node/releases/tags/v24.24.0`, notes cut the same way |
+| `github-tags-checkout.json`, `github-tags-changed-files.json`, `github-tags-action-setup.json` | `GET api.github.com/repos/{actions/checkout,tj-actions/changed-files,reviewdog/action-setup}/tags?per_page=100`, 12 of 68 tags, all 100 with name and commit only, and 5 of 22 (2026-12-24) |
+| `github-releases-checkout.json` | `GET api.github.com/repos/actions/checkout/releases?per_page=15`, 3 releases, the first lines of their notes without names of people (2026-12-24) |
+| `osv-ghsa-mrrh-fwg8-r2c3.json`, `osv-ghsa-qmg3-hpqr-gqvc.json`, `osv-ghsa-vqf5-2xx6-9wfm.json` | `GET api.osv.dev/v1/vulns/<id>`: advisories about actions with a range, a single version and two ranges, details cut (2026-12-24) |
 | `npm-left-pad.json` | `GET registry.npmjs.org/left-pad`, 3 deprecated versions |
 | `crates-serde.txt` | `GET index.crates.io/se/rd/serde`, 5 lines, two of them yanked; `deps` and `features` emptied |
 | `pypi-requests.json` | `GET pypi.org/pypi/requests/json`, 5 releases, two of them yanked |

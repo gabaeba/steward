@@ -201,7 +201,8 @@ impl Manager {
     pub fn scheme(self) -> Scheme {
         match self {
             Self::Cargo | Self::Npm | Self::Pnpm | Self::Yarn | Self::YarnClassic => Scheme::Semver,
-            Self::Go | Self::GithubActions => Scheme::Go,
+            Self::Go => Scheme::Go,
+            Self::GithubActions => Scheme::Tag,
             Self::Uv | Self::Poetry | Self::Python => Scheme::Pep440,
         }
     }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use steward_core::evidence::{Advisory, Evidence, Facts};
-use steward_core::repo::Use;
+use steward_core::repo::{Use, short};
 use steward_core::text::format_day;
 use steward_online::Source;
 use steward_store::Store;
@@ -364,10 +364,10 @@ fn reasons(
     let later = r.newest_line.as_ref();
     // The label is about the later line.
     let moves = r.newer.is_none();
-    let installed = if r.dependency.is_some() {
-        "locked"
-    } else {
-        "installed"
+    let installed = match &r.dependency {
+        Some(d) if d.reference.is_some() => "used",
+        Some(_) => "locked",
+        None => "installed",
     };
 
     if s.withdrawn {
@@ -539,6 +539,8 @@ fn reasons(
     } else if let Some(d) = &r.dependency
         && d.newest.is_some()
         && !d.locked_listed
+        // GitHub says no such thing about a tag.
+        && d.reference.is_none()
     {
         // steward keeps no pre-releases and not every old release.
         let text = "not known: whether its source advises against the locked version";
@@ -587,6 +589,12 @@ fn requirement(d: &Dependency, newer: Option<&str>) -> Option<String> {
         ));
     }
     let (allowed, newer) = (d.allowed.as_deref()?, newer?);
+    if let Some(r) = &d.reference {
+        let named = short(r);
+        return Some(format!(
+            "the files name {named}, so they would have to change"
+        ));
+    }
     if allowed != newer {
         let requirement = d.requirement();
         return Some(format!(
@@ -838,6 +846,9 @@ fn not_renewed(items: &[&ItemReport]) -> Option<String> {
 /// What the requirements say about the newer version of a dependency, in a few words.
 pub fn requirement_note(i: &ItemReport) -> Option<String> {
     let (d, newer) = (i.dependency.as_ref()?, i.newer.as_ref()?);
+    if d.reference.is_some() {
+        return None;
+    }
     match (&d.allowed, &d.newest) {
         (None, _) => Some("what its requirement allows is not known".into()),
         (Some(allowed), _) if allowed != newer => {
@@ -895,6 +906,8 @@ pub struct Explanation {
 pub struct DependencyNotes {
     /// Empty: only another package needs it.
     pub required_by: Vec<Use>,
+    /// What the files name an action by, and the version that is by GitHub's tags, when that is known.
+    pub reference: Option<(String, Option<String>)>,
     /// The newest version all of them allow, when that is known.
     pub allowed: Option<String>,
     /// The one its registry calls the latest.
@@ -1071,7 +1084,9 @@ pub fn explanation(
         .collect();
     let dependency = r.dependency.as_ref().map(|d| DependencyNotes {
         required_by: d.used_by.clone(),
-        allowed: d.allowed.clone(),
+        reference: d.reference.clone().map(|r| (r, d.stands_for.clone())),
+        // A reference allows nothing but what it names.
+        allowed: d.allowed.clone().filter(|_| d.reference.is_none()),
         newest: d.newest.clone(),
         advisories: locked_advisories(r, evidence),
     });

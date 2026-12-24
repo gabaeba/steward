@@ -30,6 +30,7 @@ pub mod repos;
 pub mod settings;
 pub mod update;
 pub mod updates;
+mod workflows;
 
 use settings::{Settings, WslScan};
 
@@ -681,6 +682,7 @@ mod tests {
             public_npm_registry: false,
             public_pypi: false,
             public_go_modules: false,
+            public_github_actions: false,
             public_scopes: Vec::new(),
         };
         let registered = repos::Repositories {

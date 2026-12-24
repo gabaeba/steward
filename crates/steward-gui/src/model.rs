@@ -2950,6 +2950,7 @@ mod tests {
                 }],
                 older_left_out: false,
                 repository: None,
+                tags: Vec::new(),
             }),
             text: None,
             http_status: 200,

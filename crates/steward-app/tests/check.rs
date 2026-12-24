@@ -132,7 +132,21 @@ fn osv_ids(name: &str, version: &str) -> &'static [&'static str] {
         // Two of 28 and two of 15.
         ("stdlib", "1.26.5") => &["GO-2026-5026", "GO-2026-5942"],
         ("toolchain", "1.26.5") => &["GO-2026-6179", "GO-2026-6601"],
+        ("tj-actions/changed-files", "") => &["GHSA-mrrh-fwg8-r2c3"],
+        ("reviewdog/action-setup", "") => &["GHSA-qmg3-hpqr-gqvc"],
         _ => &[],
+    }
+}
+
+/// When OSV.dev's list says a record changed: as the recorded ones say themselves.
+fn modified(id: &str) -> String {
+    let file = format!("osv-{}.json", id.to_lowercase());
+    match file.as_str() {
+        "osv-ghsa-mrrh-fwg8-r2c3.json" | "osv-ghsa-qmg3-hpqr-gqvc.json" => {
+            let record: Value = serde_json::from_slice(&fixture(&file)).unwrap();
+            record["modified"].as_str().unwrap().into()
+        }
+        _ => "2026-10-17T02:55:38.085813Z".into(),
     }
 }
 
@@ -144,9 +158,12 @@ fn osv_batch(r: &Request) -> Result<Response, TransportError> {
         .iter()
         .map(|q| {
             let (name, version) = (&q["package"]["name"], &q["version"]);
-            let vulns: Vec<Value> = osv_ids(name.as_str().unwrap(), version.as_str().unwrap())
+            // Of an action OSV.dev knows nothing by a version, so none may be sent.
+            let action = q["package"]["ecosystem"] == "GitHub Actions";
+            assert_eq!(action, version.is_null(), "{q}");
+            let vulns: Vec<Value> = osv_ids(name.as_str().unwrap(), version.as_str().unwrap_or(""))
                 .iter()
-                .map(|id| json!({ "id": id, "modified": "2026-10-17T02:55:38.085813Z" }))
+                .map(|id| json!({ "id": id, "modified": modified(id) }))
                 .collect();
             json!({ "vulns": vulns })
         })
@@ -190,6 +207,26 @@ fn recorded(r: &Request) -> Result<Response, TransportError> {
         }
         "https://api.github.com/repos/nodejs/node/releases/tags/v24.24.0" => {
             ok(fixture("github-node-tag.json"))
+        }
+        // GitHub answers about another way to write a name too.
+        "https://api.github.com/repos/actions/checkout/tags?per_page=100"
+        | "https://api.github.com/repos/Actions/Checkout/tags?per_page=100" => {
+            ok(fixture("github-tags-checkout.json"))
+        }
+        "https://api.github.com/repos/actions/checkout/releases?per_page=15" => {
+            ok(fixture("github-releases-checkout.json"))
+        }
+        "https://api.github.com/repos/tj-actions/changed-files/tags?per_page=100" => {
+            ok(fixture("github-tags-changed-files.json"))
+        }
+        "https://api.github.com/repos/reviewdog/action-setup/tags?per_page=100" => {
+            ok(fixture("github-tags-action-setup.json"))
+        }
+        "https://api.osv.dev/v1/vulns/GHSA-mrrh-fwg8-r2c3" => {
+            ok(fixture("osv-ghsa-mrrh-fwg8-r2c3.json"))
+        }
+        "https://api.osv.dev/v1/vulns/GHSA-qmg3-hpqr-gqvc" => {
+            ok(fixture("osv-ghsa-qmg3-hpqr-gqvc.json"))
         }
         "https://api.osv.dev/v1/querybatch" => osv_batch(r),
         url if url.starts_with("https://api.osv.dev/v1/vulns/") => {
@@ -429,7 +466,11 @@ fn names_sent(sent: &[Request]) -> BTreeSet<(String, String)> {
             None if host == "api.github.com" => {
                 let parts: Vec<&str> = path.split('/').collect();
                 assert_eq!(parts[0], "repos");
-                assert!(parts[3].starts_with("releases"), "{path}");
+                let what = parts[3];
+                assert!(
+                    what.starts_with("releases") || what == "tags?per_page=100",
+                    "{path}"
+                );
                 vec![format!("{}/{}", parts[1], parts[2])]
             }
             // steward's own feed: a constant address too.
@@ -2296,6 +2337,28 @@ fn package(name: &str, version: &str, origin: Origin, requirement: &str) -> Pack
     }
 }
 
+/// The actions `names`, each used by the tag `v4` and by the commit of `v7.0.1` of actions/checkout.
+fn actions(names: &[&str]) -> Project {
+    let used = |name: &str, reference: &str| Package {
+        version: None,
+        reference: Some(reference.into()),
+        used_by: vec![Use {
+            member: ".github/workflows/marker.yml".into(),
+            kind: UseKind::Named,
+            requirement: None,
+        }],
+        ..package(name, "", Origin::Unnamed, "")
+    };
+    let all = names.iter().flat_map(|n| [used(n, "v4"), used(n, V7)]);
+    Project {
+        lock: None,
+        ..project(Manager::GithubActions, ".", all.collect())
+    }
+}
+
+/// The commit of `v7.0.1` and `v7` of actions/checkout.
+const V7: &str = "3d3c42e5aac5ba805825da76410c181273ba90b1";
+
 fn project(manager: Manager, dir: &str, packages: Vec<Package>) -> Project {
     Project {
         manager,
@@ -2504,6 +2567,7 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             "poetry",
             vec![package("marker-poetry", "1.0.0", Unnamed, "^1.0")],
         ),
+        actions(&["marker/unconfirmed"]),
         declared,
         beside,
         nested,
@@ -2515,6 +2579,7 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
         "public_npm_registry": true,
         "public_go_modules": true,
         "public_pypi": true,
+        "public_github_actions": true,
         "public_scopes": ["@me", "github.com/me"],
     });
     let site = vec![
@@ -2590,6 +2655,7 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
                 ">=v0.20.0, some excluded",
             )],
         ),
+        actions(&["actions/checkout", "Marker-Client/tool"]),
     ];
     r.add(store, "site", "site", (confirmed, Some("@me")), site);
     let marker = |name: &str| {
@@ -3278,16 +3344,421 @@ fn a_package_of_poetry_is_sent_only_after_the_confirmation() {
     );
 }
 
-/// No source is asked about an action, whatever the entry confirms.
+/// No file says whether an action is public, so each way one can be private has its row (ADR-038).
 #[test]
-fn no_action_is_sent() {
-    let ci = "jobs: {a: {steps: [{uses: actions/checkout@v6}, {uses: marker/x@v1.2.3}]}}";
-    let files = [(".github/workflows/ci.yml", ci), ("action.yml", ci)];
-    let all =
-        json!({ "public_npm_registry": true, "public_go_modules": true, "public_pypi": true });
-    for more in [json!({}), all] {
-        assert_eq!(would_send(&files, &more, &[]), [""; 0]);
+fn an_action_is_sent_only_when_nothing_speaks_against_it() {
+    let ci = |more: &str| {
+        format!(
+            "jobs: {{a: {{steps: [{{uses: a/one@v1}}, {{uses: a/two/path/to/it@main}}{more}]}}}}"
+        )
+    };
+    let yes = json!({ "public_github_actions": true });
+    let with = |k: &str, v: Value| {
+        let mut all = yes.clone();
+        all[k] = v;
+        all
+    };
+    let both = [
+        "api.github.com a/one",
+        "api.github.com a/two",
+        "api.osv.dev a/one",
+        "api.osv.dev a/two",
+    ];
+    let none: [&str; 0] = [];
+    let module = "module github.com/me/app\ngo 1.26\n";
+    let own = ci(", {uses: me/tool@v1}, {uses: ME/other/x@v1}, {uses: github.com/me/x@v1}");
+    let odd = ci(
+        ", {uses: \"marker/${{ x }}@v1\"}, {uses: marker/x}, {uses: ./marker/x}, {uses: $/marker}, {uses: marker x/y@v1}, {uses: -/marker@v1/ x}, {uses: docker://marker/x:1}",
+    );
+    let only = ci("");
+    let file = ".github/workflows/ci.yml";
+    // What it is about, the files, what the entry says, and what is sent.
+    type Row<'a> = (&'a str, Vec<(&'a str, &'a str)>, Value, &'a [&'a str]);
+    let rows: &[Row] = &[
+        ("confirmed", vec![(file, &only)], yes.clone(), &both),
+        ("not confirmed", vec![(file, &only)], json!({}), &none),
+        (
+            "every other confirmation",
+            vec![(file, &only)],
+            json!({ "public_npm_registry": true, "public_go_modules": true, "public_pypi": true }),
+            &none,
+        ),
+        (
+            "own owner",
+            vec![(file, &own), ("go.mod", module)],
+            yes.clone(),
+            &both,
+        ),
+        (
+            "what is no name of an action",
+            vec![(file, &odd)],
+            yes.clone(),
+            &both,
+        ),
+        (
+            "an owner that is not known",
+            vec![(file, &only), ("go.mod", "damaged")],
+            yes.clone(),
+            &none,
+        ),
+        (
+            "an owner the entry frees",
+            vec![(file, &only), ("go.mod", "damaged")],
+            with("public_scopes", json!(["github.com/a"])),
+            &both,
+        ),
+        // Which commit a tag is there does not make its name private.
+        (
+            "an action file that cannot be read",
+            vec![(file, &only), ("action.yml", "damaged")],
+            yes.clone(),
+            &both,
+        ),
+    ];
+    for (what, files, more, want) in rows {
+        assert_eq!(would_send(files, more, &[]), *want, "{what}");
     }
+    let mine = [(file, only.as_str())];
+    let theirs = [("go.mod", "module github.com/A/lib\ngo 1.26\n")];
+    assert_eq!(
+        would_send(&mine, &yes, &theirs),
+        none,
+        "private in another repository"
+    );
+    // A confirmation of actions is none of anything else.
+    let go = [(
+        "go.mod",
+        "module x.example/a\ngo 1.26\nrequire b.example/y v1.0.0\n",
+    )];
+    assert_eq!(would_send(&go, &yes, &[]), none);
+}
+
+/// A check of one repository with these workflows, and what the stored answers say then.
+fn check_actions(
+    net: &Net,
+    uses: &[&str],
+    more: &[(&str, &str)],
+) -> (Plan, Vec<Request>, Vec<Judged>) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let yes = json!({ "kind": "personal", "public_github_actions": true });
+    r.add(&store, "mine", "mine", (yes, None), Vec::new());
+    save_actions(&store, uses, more);
+    let (p, _) = check_repos(&mut store, &[], &r, &["mine"], net);
+    let sent = net.take();
+    let items = repo_updates_at(&store, &r, &["mine"], net.now_ms()).items;
+    (p, sent, items)
+}
+
+fn save_actions(store: &Store, uses: &[&str], more: &[(&str, &str)]) {
+    let steps: Vec<String> = uses.iter().map(|u| format!("{{uses: {u}}}")).collect();
+    let ci = format!("jobs: {{a: {{steps: [{}]}}}}", steps.join(", "));
+    let files = more
+        .iter()
+        .copied()
+        .chain([(".github/workflows/ci.yml", ci.as_str())]);
+    let files: Vec<(String, Vec<u8>)> = files.map(|(f, t)| (f.into(), t.into())).collect();
+    store
+        .save_reading(&StoredReading {
+            environment: "host".into(),
+            path: format!("{CODE}/mine"),
+            read_at_ms: 990 * HOUR,
+            reading: steward_discovery::repo::parse(&files),
+        })
+        .unwrap();
+}
+
+/// GitHub's tags say what a reference is, its releases since when the newest version is there, and OSV.dev's records what
+/// they cover. Whatever one of them does not say is "not known".
+#[test]
+fn an_action_is_judged_by_its_tags_and_the_ranges_of_its_advisories() {
+    let net = Net::new(recorded);
+    // Long after the recorded release.
+    net.clock
+        .store(parse_utc("2026-12-24T12:00:00Z").unwrap(), Ordering::SeqCst);
+    let at_v7 = format!("actions/checkout@{V7}");
+    let gone = format!("actions/checkout@{}", "1".repeat(40));
+    let (_, sent, items) = check_actions(
+        &net,
+        &[
+            &at_v7,
+            &gone,
+            "actions/checkout@v4",
+            "actions/checkout@v4.1.2",
+            "actions/checkout@v6-beta",
+            "actions/checkout@main",
+            "Actions/Checkout@v7",
+            "tj-actions/changed-files/sub@v45",
+            "tj-actions/changed-files@v47.0.6",
+            "reviewdog/action-setup@v1",
+            "ghost/none@v1",
+        ],
+        &[],
+    );
+    let judged = |named: &str| -> &Judged {
+        let found = items
+            .iter()
+            .filter(|j| j.report.installed.starts_with(named));
+        let all: Vec<&Judged> = found.collect();
+        assert_eq!(
+            all.len(),
+            1,
+            "{named}: {:?}",
+            items
+                .iter()
+                .map(|j| &j.report.installed)
+                .collect::<Vec<_>>()
+        );
+        all[0]
+    };
+    let of = |package: &str, named: &str| -> &Judged {
+        let same =
+            |j: &&Judged| j.report.package == package && j.report.installed.starts_with(named);
+        items.iter().find(same).unwrap()
+    };
+    let says = |j: &Judged, text: &str| {
+        let reasons: Vec<&str> = j.verdict.reasons.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            reasons.iter().any(|r| r.contains(text)),
+            "{text}: {reasons:?}"
+        );
+    };
+
+    // The newest version, by its commit: nothing to do, and no advisory at all is listed for the name.
+    let now = judged("commit 3d3c42e5aac5");
+    assert_eq!(now.report.installed, "commit 3d3c42e5aac5 (v7.0.1)");
+    assert_eq!((now.verdict.label, &now.report.newer), (None, &None));
+    assert_eq!(now.report.advisories, Some(vec![]));
+
+    // A tag that moves is what it is on now.
+    let old = of("actions/checkout", "v4 ");
+    assert_eq!(old.report.installed, "v4 (v4.4.0)");
+    assert_eq!(old.report.newer.as_deref(), Some("v7.0.1"));
+    assert_eq!(old.verdict.label, Some(Label::UpdateWithCaution));
+    assert_eq!(
+        old.report.newer_published_ms,
+        parse_utc("2026-07-20T15:10:05Z")
+    );
+    assert_eq!(old.report.fixed_by_newer, Some(vec![]));
+    says(old, "the files name v4, so they would have to change");
+    says(old, "without covering the used version too");
+    assert_eq!(judged("v4.1.2").report.newer.as_deref(), Some("v7.0.1"));
+
+    // What is on no version.
+    for (named, why) in [
+        ("commit 111111111111", "no tag on its commit is a version"),
+        ("v6-beta", "no tag on its commit is a version"),
+        ("main", "it is a branch, or a tag that is gone"),
+    ] {
+        let j = judged(named);
+        assert_eq!(
+            j.verdict.label,
+            Some(Label::InsufficientInformation),
+            "{named}"
+        );
+        assert_eq!(j.report.newer, None);
+        says(j, why);
+        // For this name nothing is listed, whichever version it is.
+        assert_eq!(j.report.advisories, Some(vec![]));
+    }
+
+    // OSV.dev has nothing by a version. The record's range says it.
+    let hit = judged("v45");
+    // The tag did not move on to v45.0.9.
+    assert_eq!(hit.report.installed, "v45 (v45.0.2)");
+    assert_eq!(hit.verdict.label, Some(Label::SecurityUpdateRecommended));
+    let ghsa = || Some(vec!["GHSA-mrrh-fwg8-r2c3".to_string()]);
+    assert_eq!(
+        (&hit.report.advisories, &hit.report.fixed_by_newer),
+        (&ghsa(), &ghsa())
+    );
+    // It has 100 tags or more, so that nothing newer was seen says little.
+    let cut = judged("v47.0.6");
+    assert_eq!(cut.report.advisories, Some(vec![]));
+    assert_eq!(cut.verdict.label, Some(Label::InsufficientInformation));
+    says(cut, "more tags than the 100");
+
+    // The record is about `v1` as it was on one day.
+    let moved = of("reviewdog/action-setup", "v1");
+    assert_eq!(moved.report.advisories, None);
+    says(
+        moved,
+        "whether v1 (v1.5.0) is covered by GHSA-qmg3-hpqr-gqvc",
+    );
+
+    // OSV.dev tells capitals apart, so nothing it says about this name counts, and it is not asked.
+    let other = of("Actions/Checkout", "v7");
+    assert_eq!(other.report.installed, "v7 (v7.0.1)");
+    assert_eq!(other.report.advisories, None);
+    says(other, "GitHub calls it actions/checkout");
+    let ghost = of("ghost/none", "v1");
+    assert_eq!(ghost.report.advisories, None);
+    assert_eq!(ghost.verdict.label, Some(Label::InsufficientInformation));
+    says(ghost, "GitHub has no public repository of that name");
+    let asked: BTreeSet<String> = osv_versions(&sent).into_iter().map(|(n, _)| n).collect();
+    let known = [
+        "actions/checkout",
+        "reviewdog/action-setup",
+        "tj-actions/changed-files",
+    ];
+    assert_eq!(asked, known.map(String::from).into());
+    // GitHub's answer decides what OSV.dev is asked, so it comes first.
+    let first_osv = sent.iter().position(|r| r.source == Source::Osv).unwrap();
+    let tags = |r: &Request| r.url.ends_with("/tags?per_page=100");
+    assert!(!sent[first_osv..].iter().any(tags));
+    assert!(!format!("{sent:?}").contains("sub"));
+}
+
+/// GitHub's lock file decides which commit a tag is, and steward does not read it. A commit is one with or without it.
+#[test]
+fn a_tag_that_a_lock_file_pins_is_no_version() {
+    let net = Net::new(recorded);
+    let mut p = actions(&["actions/checkout"]);
+    p.unread = vec![".github/workflows/actions.lock".into()];
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let yes = json!({ "kind": "personal", "public_github_actions": true });
+    r.add(&store, "mine", "mine", (yes, None), vec![p]);
+    check_repos(&mut store, &[], &r, &["mine"], &net);
+    let items = repo_updates_at(&store, &r, &["mine"], net.now_ms()).items;
+    let installed: Vec<&str> = items.iter().map(|j| j.report.installed.as_str()).collect();
+    assert_eq!(installed, ["v4", "commit 3d3c42e5aac5 (v7.0.1)"]);
+    let why = missing(&items[0].report);
+    assert!(
+        why.iter().any(|(_, w)| w.contains("actions.lock pins it")),
+        "{why:?}"
+    );
+}
+
+/// The tags of actions and all releases share the 30 requests of a check, and what does not fit waits for the next one.
+#[test]
+fn a_check_asks_github_at_most_thirty_times_for_actions_too() {
+    let net = Net::new(|r: &Request| {
+        let repository = r.url.strip_prefix("https://api.github.com/repos/");
+        let Some(repository) = repository.and_then(|p| p.strip_suffix("/tags?per_page=100")) else {
+            return recorded(r);
+        };
+        let tag = |name: &str, sha: char| {
+            let sha = sha.to_string().repeat(40);
+            json!({ "name": name, "commit": { "sha": sha,
+                "url": format!("https://api.github.com/repos/{repository}/commits/{sha}") } })
+        };
+        ok(json!([tag("v2.0.0", 'b'), tag("v1.0.0", 'a')]).to_string())
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let yes = json!({ "kind": "personal", "public_github_actions": true });
+    r.add(&store, "mine", "mine", (yes, None), Vec::new());
+    let uses: Vec<String> = (0..25).map(|n| format!("a/n{n:02}@v1.0.0")).collect();
+    let uses: Vec<&str> = uses.iter().map(String::as_str).collect();
+    save_actions(&store, &uses, &[]);
+    // Once a day, when every answer is old again.
+    let mut asked = BTreeSet::new();
+    for (tags, releases) in [(20, 10), (20, 10), (20, 10)] {
+        check_repos(&mut store, &[], &r, &["mine"], &net);
+        let sent = net.take();
+        let github = sent.iter().filter(|r| r.source == Source::GitHub);
+        let github: Vec<&str> = github.map(|r| r.url.as_str()).collect();
+        let of_tags = github.iter().filter(|u| u.contains("/tags?")).count();
+        assert_eq!((of_tags, github.len() - of_tags), (tags, releases));
+        asked.extend(github.into_iter().map(String::from));
+        net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+    }
+    assert_eq!(asked.len(), 25 + 25, "the tags and the releases of each");
+}
+
+/// OSV.dev is asked about an action only after GitHub, so without GitHub not at all.
+#[test]
+fn without_github_no_action_is_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let yes = json!({ "kind": "personal", "public_github_actions": true });
+    r.add(
+        &store,
+        "mine",
+        "mine",
+        (yes, None),
+        vec![actions(&["actions/checkout"])],
+    );
+    r.settings(json!({ "exclude": ["@acme/*"], "disabled_sources": ["github"] }));
+    let opts = CheckOptions {
+        disabled: vec![Source::GitHub],
+        ..options()
+    };
+    let net = Net::new(recorded);
+    let named = r.choose(&store, &["mine"], &opts);
+    let p = plan_with(&store, &[], named, &opts, net.now_ms()).unwrap();
+    let names: BTreeSet<(String, String)> = names_listed(&p);
+    assert!(
+        !names.iter().any(|(_, n)| n == "actions/checkout"),
+        "{names:?}"
+    );
+    let report = run(&mut store, &p, &opts, &net, &GO).unwrap();
+    assert!(!format!("{:?}", net.take()).contains("checkout"));
+    let why = missing(&report.dependencies[0]);
+    assert!(why.iter().any(|(_, w)| w.contains("turned off")), "{why:?}");
+    assert_eq!(report.dependencies[0].advisories, None);
+}
+
+/// A record an earlier steward read does not say what it covers of an action. It is asked for again, and whole.
+#[test]
+fn an_advisory_read_by_an_earlier_steward_is_read_again_for_an_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let yes = json!({ "kind": "personal", "public_github_actions": true });
+    r.add(&store, "mine", "mine", (yes, None), Vec::new());
+    save_actions(&store, &["tj-actions/changed-files@v45"], &[]);
+    let net = Net::new(recorded);
+    check_repos(&mut store, &[], &r, &["mine"], &net);
+    let record = "https://api.osv.dev/v1/vulns/GHSA-mrrh-fwg8-r2c3";
+    let mut old = store
+        .evidence(record, &Subject::default())
+        .unwrap()
+        .unwrap();
+    let Facts::Advisory(a) = &mut old.facts else {
+        panic!("{old:?}")
+    };
+    a.affected = None;
+    store.save_evidence(&[old]).unwrap();
+    net.take();
+    net.clock.fetch_add(2 * HOUR, Ordering::SeqCst);
+    check_repos(&mut store, &[], &r, &["mine"], &net);
+    let again: Vec<Request> = net.take().into_iter().filter(|r| r.url == record).collect();
+    assert!(
+        again.len() == 1 && again[0].if_none_match.is_none(),
+        "{again:?}"
+    );
+    let j = &repo_updates_at(&store, &r, &["mine"], net.now_ms()).items[0];
+    assert_eq!(j.verdict.label, Some(Label::SecurityUpdateRecommended));
+
+    // The record changed, and could not be read again: what it covered before says nothing about today.
+    let changed = Net::new(move |r: &Request| {
+        if r.url == record {
+            return status(500);
+        }
+        let mut answer = recorded(r)?;
+        if r.body.is_some() {
+            let new = String::from_utf8(answer.body).unwrap();
+            let new = new.replace(&modified("GHSA-mrrh-fwg8-r2c3"), "2026-12-01T00:00:00Z");
+            answer.body = new.into_bytes();
+        }
+        Ok(answer)
+    });
+    changed
+        .clock
+        .store(net.now_ms() + 2 * HOUR, Ordering::SeqCst);
+    check_repos(&mut store, &[], &r, &["mine"], &changed);
+    let j = &repo_updates_at(&store, &r, &["mine"], changed.now_ms()).items[0];
+    assert_eq!(
+        (&j.report.advisories, &j.report.fixed_by_newer),
+        (&None, &None)
+    );
+    assert_eq!(j.verdict.label, Some(Label::InsufficientInformation));
 }
 
 /// (package, version) of every question to OSV.dev.
@@ -3300,7 +3771,8 @@ fn osv_versions(sent: &[Request]) -> Vec<(String, String)> {
         })
         .map(|q| {
             let text = |v: &Value| v.as_str().unwrap().to_string();
-            (text(&q["package"]["name"]), text(&q["version"]))
+            let version = q["version"].as_str().unwrap_or_default();
+            (text(&q["package"]["name"]), version.to_string())
         })
         .collect()
 }
@@ -3341,12 +3813,14 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
             .map(String::from)
             .into()
     );
+    assert_eq!(list("api.github.com"), ["actions/checkout".into()].into());
     assert_eq!(
         list("api.osv.dev"),
         [
             "@me/icons",
             "@me/public",
             "@openai/codex",
+            "actions/checkout",
             "github.com/me/open",
             "golang.org/x/mod",
             "golang.org/x/tools/gopls",
@@ -3371,7 +3845,7 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
     let osv = p.disclosures.iter().find(|d| d.source == "osv").unwrap();
     versions.retain(|(name, version)| {
         let ask = osv.asks.iter().find(|a| a.package == *name).unwrap();
-        !ask.versions.contains(version)
+        !version.is_empty() && !ask.versions.contains(version)
     });
     let named = |n: &str, v: &str| (n.to_string(), v.to_string());
     assert_eq!(
@@ -3393,12 +3867,26 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
         let (p, _) = check_repos(&mut store, selectors, &repos, &ALL, &net);
         let sent = net.take();
         assert!(names_sent(&sent).is_subset(&names_listed(&p)), "{sent:?}");
-        // npm names a repository of codex. GitHub is asked about what is installed only.
-        let github = sent.iter().any(|r| r.source == Source::GitHub);
-        assert!(!github || !selectors.is_empty(), "{sent:?}");
+        // npm names a repository of codex. Of a repository's packages GitHub is asked about actions only.
+        let github =
+            |r: &&Request| r.source == Source::GitHub && !r.url.contains("/actions/checkout/");
+        assert!(
+            !sent.iter().any(|r| github(&r)) || !selectors.is_empty(),
+            "{sent:?}"
+        );
         everything.push_str(&format!("{sent:?}"));
     }
-    for private in ["marker", "acme", "code/", "declared", "client", "inner"] {
+    for private in [
+        "marker",
+        "acme",
+        "code/",
+        "declared",
+        "client",
+        "inner",
+        &V7[..7],
+        "v4",
+        "workflows",
+    ] {
         let found = everything.to_lowercase().contains(private);
         assert!(!found, "{private} was sent");
     }
@@ -3451,6 +3939,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ),
         ("marker-yarn-address", "\"public_npm_registry\": true"),
         ("marker-poetry", "\"public_pypi\": true"),
+        ("marker/unconfirmed", "\"public_github_actions\": true"),
         ("marker-index", "from another registry"),
         ("marker-form", "registry not known"),
         ("Marker_Name", "not a name its registry could have"),
@@ -3499,6 +3988,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("marker.example/folder", "from a local folder"),
         ("marker.example/forked", "from a module that replaces it"),
         ("github.com/marker-client/x", "own modules"),
+        ("Marker-Client/tool", "own modules"),
         ("marker", "not a name its registry could have"),
         ("marker.example/commit", "cannot be read"),
         // The other repository sends it.
@@ -3769,6 +4259,9 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
                 "pinned",
                 Some(InsufficientInformation)
             ),
+            // By a tag and by the commit of the newest version.
+            ("actions/checkout", ".", Some(UpdateWithCaution)),
+            ("actions/checkout", ".", None),
             ("ms", "web", None),
             ("@me/icons", "web", None),
             ("memchr", "core", None),

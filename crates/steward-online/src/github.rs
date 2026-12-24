@@ -2,8 +2,10 @@
 //! about; steward never guesses one from a package name.
 
 use serde::Deserialize;
-use steward_core::evidence::{Facts, ReleaseNotes};
+use steward_core::evidence::{Facts, ReleaseNotes, Releases, Tag};
+use steward_core::repo::is_commit;
 use steward_core::text::{clean_lines, parse_utc};
+use steward_core::version::{Scheme, compare, is_prerelease, is_release_tag};
 
 use crate::Source;
 use crate::parse::{MAX_TEXT, json, line};
@@ -76,6 +78,70 @@ pub fn releases_url(repository: &str, tag: Option<&str>) -> Option<String> {
     Some(format!("https://{host}/repos/{repository}/releases{what}"))
 }
 
+/// Tags of one answer, the most GitHub gives at once.
+const TAGS: usize = 100;
+
+/// Address of the first tags of a repository. GitHub does not document their order; the highest versions came first in
+/// every answer seen (2026-12-24).
+pub fn tags_url(repository: &str) -> Option<String> {
+    let host = Source::GitHub.host();
+    is_repository(repository)
+        .then(|| format!("https://{host}/repos/{repository}/tags?per_page={TAGS}"))
+}
+
+#[derive(Deserialize)]
+struct TagEntry {
+    name: String,
+    commit: TagCommit,
+}
+
+#[derive(Deserialize)]
+struct TagCommit {
+    sha: String,
+    url: String,
+}
+
+/// The tags of an action's repository, from an answer to [`tags_url`]: which are versions, and how GitHub itself writes the
+/// repository's name.
+pub fn tags(body: &[u8]) -> Result<Facts, String> {
+    let all: Vec<TagEntry> = json(body)?;
+    let start = format!("https://{}/repos/", Source::GitHub.host());
+    let repository = all.first().and_then(|t| {
+        let path = t.commit.url.strip_prefix(&start)?;
+        let (repository, _) = path.split_once("/commits/")?;
+        is_repository(repository).then(|| repository.to_string())
+    });
+    let older_left_out = all.len() >= TAGS;
+    let tags: Vec<Tag> = all
+        .iter()
+        .take(TAGS)
+        .filter(|t| is_commit(&t.commit.sha))
+        .map(|t| Tag {
+            name: line(&t.name),
+            commit: t.commit.sha.to_ascii_lowercase(),
+        })
+        .collect();
+    let stable = |v: &&str| is_release_tag(v) && is_prerelease(Scheme::Tag, v) == Some(false);
+    let mut versions: Vec<&str> = tags
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(stable)
+        .collect();
+    versions.sort_by(|a, b| compare(Scheme::Tag, b, a).unwrap_or(std::cmp::Ordering::Equal));
+    let releases = versions.iter().map(|v| steward_core::evidence::Release {
+        version: v.to_string(),
+        published_ms: None,
+        withdrawn: None,
+    });
+    Ok(Facts::Releases(Releases {
+        latest: versions.first().map(|v| v.to_string()),
+        releases: releases.collect(),
+        older_left_out,
+        repository,
+        tags,
+    }))
+}
+
 #[derive(Deserialize)]
 struct Release {
     tag_name: String,
@@ -107,6 +173,19 @@ pub fn notes(body: &[u8], package: &str, version: &str) -> Result<(Facts, Option
     let (Some(r), None) = (matching.next(), matching.next()) else {
         return Ok((Facts::NotFound, None));
     };
+    of_release(r)
+}
+
+/// The release of an action's tag, from an answer to [`releases_url`].
+pub fn release_of_tag(body: &[u8], tag: &str) -> Result<(Facts, Option<String>), String> {
+    let all: Vec<Release> = json(body)?;
+    match all.iter().find(|r| r.tag_name == tag) {
+        Some(r) => of_release(r),
+        None => Ok((Facts::NotFound, None)),
+    }
+}
+
+fn of_release(r: &Release) -> Result<(Facts, Option<String>), String> {
     let url = line(&r.html_url);
     if !url.starts_with("https://github.com/") {
         return Err("unrecognized answer: a release page outside GitHub".into());
@@ -236,6 +315,50 @@ mod tests {
             releases_url("nodejs/node", Some("v24.24.0")).as_deref(),
             Some("https://api.github.com/repos/nodejs/node/releases/tags/v24.24.0")
         );
+    }
+
+    #[test]
+    fn reads_the_tags_of_an_action() {
+        let read = |body: &[u8]| match tags(body).unwrap() {
+            Facts::Releases(r) => r,
+            other => panic!("{other:?}"),
+        };
+        let r = read(&fixture("github-tags-checkout.json"));
+        assert_eq!(r.latest.as_deref(), Some("v7.0.1"));
+        assert_eq!(r.repository.as_deref(), Some("actions/checkout"));
+        let versions: Vec<&str> = r.releases.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(
+            versions,
+            [
+                "v7.0.1", "v7.0.0", "v6.1.0", "v5.1.0", "v4.4.0", "v4.1.2", "1.0.0"
+            ],
+            "neither a name that moves nor a beta"
+        );
+        let on = |name: &str| &r.tags.iter().find(|t| t.name == name).unwrap().commit;
+        assert_eq!(on("v7"), "3d3c42e5aac5ba805825da76410c181273ba90b1");
+        assert_eq!((on("v7"), on("v4")), (on("v7.0.1"), on("v4.4.0")));
+        assert!(!r.older_left_out);
+        assert!(read(&fixture("github-tags-changed-files.json")).older_left_out);
+
+        assert_eq!(read(b"[]"), Releases::default());
+        let odd = r#"[{"name": "v1.0.0", "commit": {"sha": "short", "url": "https://example.com/repos/a/b/commits/1"}}]"#;
+        assert_eq!(read(odd.as_bytes()), Releases::default());
+        assert!(tags(b"{}").is_err());
+        assert_eq!(tags_url("a/b/c"), None);
+        assert_eq!(tags_url("a/.."), None);
+    }
+
+    #[test]
+    fn an_action_s_release_is_found_by_its_tag() {
+        let body = fixture("github-releases-checkout.json");
+        let (facts, text) = release_of_tag(&body, "v7.0.1").unwrap();
+        let Facts::ReleaseNotes(n) = facts else {
+            panic!("{facts:?}")
+        };
+        assert_eq!(n.published_ms, parse_utc("2026-07-20T15:10:05Z"));
+        assert!(text.unwrap().contains("What's Changed"));
+        let none = release_of_tag(&body, "v7").unwrap();
+        assert_eq!(none, (Facts::NotFound, None));
     }
 
     #[test]

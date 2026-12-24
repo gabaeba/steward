@@ -1,0 +1,50 @@
+{
+ "id": "GHSA-qmg3-hpqr-gqvc",
+ "summary": "Multiple Reviewdog actions were compromised during a specific time period",
+ "details": "### Summary\n\n`reviewdog/action-setup@v1` was compromised March 11, 2025, between 18:42 and 20:31 UTC, with malicious code added that dumps exposed secrets to Github Actions Workflow Logs.\n\nOther revie",
+ "aliases": [
+  "CVE-2025-30154"
+ ],
+ "modified": "2025-10-22T19:29:23Z",
+ "published": "2025-03-19T15:19:12Z",
+ "database_specific": {
+  "nvd_published_at": "2025-03-19T16:15:33Z",
+  "cwe_ids": [
+   "CWE-506"
+  ],
+  "severity": "HIGH",
+  "github_reviewed": true,
+  "github_reviewed_at": "2025-03-19T15:19:12Z"
+ },
+ "references": [
+  {
+   "type": "WEB",
+   "url": "https://github.com/reviewdog/reviewdog/security/advisories/GHSA-qmg3-hpqr-gqvc"
+  },
+  {
+   "type": "ADVISORY",
+   "url": "https://nvd.nist.gov/vuln/detail/CVE-2025-30154"
+  }
+ ],
+ "affected": [
+  {
+   "package": {
+    "name": "reviewdog/action-setup",
+    "ecosystem": "GitHub Actions"
+   },
+   "versions": [
+    "1"
+   ],
+   "database_specific": {
+    "source": "https://github.com/github/advisory-database/blob/main/advisories/github-reviewed/2025/03/GHSA-qmg3-hpqr-gqvc/GHSA-qmg3-hpqr-gqvc.json"
+   }
+  }
+ ],
+ "schema_version": "1.9.0",
+ "severity": [
+  {
+   "type": "CVSS_V3",
+   "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:N/A:N/E:H"
+  }
+ ]
+}

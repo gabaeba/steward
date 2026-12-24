@@ -1,0 +1,122 @@
+[
+ {
+  "name": "v7.0.1",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v7.0.1",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v7.0.1",
+  "commit": {
+   "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+   "url": "https://api.github.com/repos/actions/checkout/commits/3d3c42e5aac5ba805825da76410c181273ba90b1"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Ny4wLjE="
+ },
+ {
+  "name": "v7.0.0",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v7.0.0",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v7.0.0",
+  "commit": {
+   "sha": "9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0",
+   "url": "https://api.github.com/repos/actions/checkout/commits/9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Ny4wLjA="
+ },
+ {
+  "name": "v7",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v7",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v7",
+  "commit": {
+   "sha": "3d3c42e5aac5ba805825da76410c181273ba90b1",
+   "url": "https://api.github.com/repos/actions/checkout/commits/3d3c42e5aac5ba805825da76410c181273ba90b1"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Nw=="
+ },
+ {
+  "name": "v6.1.0",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v6.1.0",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v6.1.0",
+  "commit": {
+   "sha": "d23441a48e516b6c34aea4fa41551a30e30af803",
+   "url": "https://api.github.com/repos/actions/checkout/commits/d23441a48e516b6c34aea4fa41551a30e30af803"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Ni4xLjA="
+ },
+ {
+  "name": "v6",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v6",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v6",
+  "commit": {
+   "sha": "d23441a48e516b6c34aea4fa41551a30e30af803",
+   "url": "https://api.github.com/repos/actions/checkout/commits/d23441a48e516b6c34aea4fa41551a30e30af803"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Ng=="
+ },
+ {
+  "name": "v6-beta",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v6-beta",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v6-beta",
+  "commit": {
+   "sha": "71cf2267d89c5cb81562390fa70a37fa40b1305e",
+   "url": "https://api.github.com/repos/actions/checkout/commits/71cf2267d89c5cb81562390fa70a37fa40b1305e"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92Ni1iZXRh"
+ },
+ {
+  "name": "v5.1.0",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v5.1.0",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v5.1.0",
+  "commit": {
+   "sha": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+   "url": "https://api.github.com/repos/actions/checkout/commits/fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92NS4xLjA="
+ },
+ {
+  "name": "v5",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v5",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v5",
+  "commit": {
+   "sha": "fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09",
+   "url": "https://api.github.com/repos/actions/checkout/commits/fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92NQ=="
+ },
+ {
+  "name": "v4.4.0",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v4.4.0",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v4.4.0",
+  "commit": {
+   "sha": "11d5960a326750d5838078e36cf38b85af677262",
+   "url": "https://api.github.com/repos/actions/checkout/commits/11d5960a326750d5838078e36cf38b85af677262"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92NC40LjA="
+ },
+ {
+  "name": "v4.1.2",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v4.1.2",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v4.1.2",
+  "commit": {
+   "sha": "9bb56186c3b09b4f86b1c65136769dd318469633",
+   "url": "https://api.github.com/repos/actions/checkout/commits/9bb56186c3b09b4f86b1c65136769dd318469633"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92NC4xLjI="
+ },
+ {
+  "name": "v4",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/v4",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/v4",
+  "commit": {
+   "sha": "11d5960a326750d5838078e36cf38b85af677262",
+   "url": "https://api.github.com/repos/actions/checkout/commits/11d5960a326750d5838078e36cf38b85af677262"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy92NA=="
+ },
+ {
+  "name": "1.0.0",
+  "zipball_url": "https://api.github.com/repos/actions/checkout/zipball/refs/tags/1.0.0",
+  "tarball_url": "https://api.github.com/repos/actions/checkout/tarball/refs/tags/1.0.0",
+  "commit": {
+   "sha": "af513c7a016048ae468971c52ed77d9562c7c819",
+   "url": "https://api.github.com/repos/actions/checkout/commits/af513c7a016048ae468971c52ed77d9562c7c819"
+  },
+  "node_id": "MDM6UmVmMTk3ODE0NjI5OnJlZnMvdGFncy8xLjAuMA=="
+ }
+]

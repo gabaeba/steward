@@ -350,8 +350,12 @@ enum RepoCommand {
         /// name of one, since no file of Go's says it. For a personal one.
         #[arg(long)]
         public_go_modules: bool,
-        /// An npm scope or an owner of Go modules (github.com/me) whose packages are public (repeatable), such as
-        /// the one of its own packages, which would count as private. For a personal one.
+        /// Confirm that the actions its GitHub Actions workflows use are public. Without it an online check
+        /// sends no name of one, since no file says it. For a personal one.
+        #[arg(long)]
+        public_github_actions: bool,
+        /// An npm scope or an owner of Go modules and actions (github.com/me) whose packages are public
+        /// (repeatable), such as the one of its own packages, which would count as private. For a personal one.
         #[arg(long = "public-scope", value_name = "@SCOPE|OWNER")]
         public_scopes: Vec<String>,
         /// Where the folder is (default: the environment steward runs in).
@@ -1341,6 +1345,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             public_npm_registry,
             public_pypi,
             public_go_modules,
+            public_github_actions,
             public_scopes,
             env,
             name,
@@ -1361,6 +1366,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
                 public_npm_registry,
                 public_pypi,
                 public_go_modules,
+                public_github_actions,
                 public_scopes,
             };
             let added = repos::add(&file, db, name, new);

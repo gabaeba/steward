@@ -1473,9 +1473,24 @@ impl Root {
                 .self_start()
             }));
         if let Some(d) = &e.dependency {
+            let named = d.reference.as_ref().map(|(r, v)| match v {
+                Some(v) => format!("{r}, which is {v} by GitHub's tags"),
+                None => r.clone(),
+            });
+            let (newest, locked) = match &named {
+                Some(_) => (
+                    "Newest version GitHub lists",
+                    "Advisories on the used version",
+                ),
+                None => (
+                    "Latest version of its registry",
+                    "Advisories on the locked version",
+                ),
+            };
             let known = [
+                ("The files name", &named),
                 ("Newest version its requirements allow", &d.allowed),
-                ("Latest version of its registry", &d.newest),
+                (newest, &d.newest),
             ];
             let known = known
                 .into_iter()
@@ -1490,7 +1505,7 @@ impl Root {
                         .children(self.repos.asked_for_by(j).into_iter().map(|u| code(u, cx)))
                         .children(known),
                 )
-                .child(part("locked", "Advisories on the locked version"))
+                .child(part("locked", locked))
                 .children(match d.advisories.as_deref() {
                     None => vec![small(p).child("Not known; the reasons above say why.")],
                     Some([]) => vec![small(p).child(

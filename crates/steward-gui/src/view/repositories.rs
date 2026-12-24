@@ -920,7 +920,7 @@ impl Root {
         for (id, title, all) in [
             (
                 "covered",
-                "Locked versions with listed advisories",
+                "Versions in use with listed advisories",
                 &rest.covered,
             ),
             (

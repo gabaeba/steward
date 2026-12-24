@@ -502,10 +502,20 @@ pub fn package_facts(o: &Opened, project: &Project, p: &Package) -> Vec<Known> {
     let same = |j: &&Judged| {
         let r = &j.report;
         r.package == p.name
-            && p.named() == Some(&r.installed)
-            && r.dependency.as_ref().is_some_and(|d| d.is_in(project))
+            && r.dependency.as_ref().is_some_and(|d| {
+                let named = d.reference.as_ref().unwrap_or(&r.installed);
+                d.is_in(project) && p.named() == Some(named)
+            })
     };
     if let Some(j) = u.items.iter().find(same) {
+        let stands_for = j
+            .report
+            .dependency
+            .as_ref()
+            .and_then(|d| d.stands_for.as_ref());
+        if let (Some(v), Some(named)) = (stands_for, &p.reference) {
+            out[0].1 = format!("{v}, by GitHub's tags; the file names {named}");
+        }
         let label = match j.verdict.label {
             Some(l) => l.text(),
             None if updates::is_indirect(&j.report) => {
@@ -1299,6 +1309,7 @@ mod tests {
                 withdrawn: false,
                 severity: Vec::new(),
                 summary: Some("a summary".into()),
+                affected: None,
             });
             s.store.save_evidence(&[record]).unwrap();
         }
@@ -1440,10 +1451,71 @@ mod tests {
             ".github/workflows/ci.yml: named there\n.github/workflows/web.yml: named there"
         );
         assert_eq!(of("From"), "GitHub; no file says whether it is public");
+        let why = of("Online check");
+        assert!(why.contains("\"public_github_actions\": true"), "{why}");
+
+        // After a check: what GitHub's tags say the commit is.
+        s.entries[0]["public_github_actions"] = json!(true);
+        s.write();
+        let tag = |name: &str| steward_core::evidence::Tag {
+            name: name.into(),
+            commit: commit.into(),
+        };
+        let row = |source: &str, url: &str, subject, facts| steward_core::evidence::Evidence {
+            id: 0,
+            source: source.into(),
+            kind: steward_core::evidence::EvidenceKind::VendorClaim,
+            url: url.into(),
+            subject,
+            facts,
+            text: None,
+            http_status: 200,
+            content_sha256: String::new(),
+            etag: None,
+            last_modified: None,
+            retrieved_at_ms: NOW - 3_600_000,
+            expires_at_ms: NOW,
+        };
+        let tags = Facts::Releases(steward_core::evidence::Releases {
+            latest: Some("v7.0.1".into()),
+            repository: Some("actions/checkout".into()),
+            tags: vec![tag("v7.0.1"), tag("v7")],
+            ..Default::default()
+        });
+        let none = Facts::Advisories { ids: Vec::new() };
+        s.store
+            .save_evidence(&[
+                row(
+                    "github",
+                    "https://api.github.com/repos/actions/checkout/tags?per_page=100",
+                    Subject::new("github-actions", "actions/checkout", ""),
+                    tags,
+                ),
+                row(
+                    "osv",
+                    "https://api.osv.dev/v1/querybatch",
+                    Subject::new("GitHub Actions", "actions/checkout", ""),
+                    none,
+                ),
+            ])
+            .unwrap();
+        let o = s.load(Some("app")).opened.unwrap();
+        let project = &o.read.reading.projects[0];
+        let facts = package_facts(&o, project, &project.packages[1]);
+        let of = |what: &str| facts.iter().find(|(w, _, _)| *w == what).unwrap().1.clone();
         assert_eq!(
-            of("Online check"),
-            "No source is asked about it: no source is asked about actions"
+            of("Version"),
+            format!("v7.0.1, by GitHub's tags; the file names {commit}")
         );
+        assert_eq!(of("Updates"), "No newer version known");
+        assert_eq!(
+            of("Advisories on this version"),
+            "None listed, which is not proof that there is none"
+        );
+        // Never asked about the other one.
+        let facts = package_facts(&o, project, &project.packages[0]);
+        let version = &facts.iter().find(|(w, _, _)| *w == "Version").unwrap().1;
+        assert_eq!(version, "Not known; the file names v5");
     }
 
     /// Two Python tools in one folder, and what each says about where a package is from.

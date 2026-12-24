@@ -7,7 +7,7 @@ use quick_xml::{Reader, events::Event};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use steward_core::evidence::{Advisory, AdvisoryRef, Facts, Release, Releases};
+use steward_core::evidence::{Advisory, AdvisoryRef, Affected, Change, Facts, Release, Releases};
 use steward_core::text::{clean, clean_lines, parse_utc};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{OsInfo, ecosystem};
@@ -96,11 +96,12 @@ pub fn package_url(source: Source, name: &str) -> Option<String> {
                 name.to_ascii_lowercase()
             )
         })?,
+        // The tags of an action.
+        Source::GitHub => return github::tags_url(name),
         Source::NodeJs
         | Source::GoReleases
         | Source::EndOfLife
         | Source::Osv
-        | Source::GitHub
         | Source::Steward
         | Source::StewardPackage => return None,
     };
@@ -118,6 +119,7 @@ pub fn releases(source: Source, package: &str, body: &[u8]) -> Result<Facts, Str
             Some(found) => found,
             None => return Ok(Facts::NotFound),
         },
+        Source::GitHub => return github::tags(body),
         _ => return Err("not a registry".into()),
     };
     Ok(Facts::Releases(newest(source, found)))
@@ -157,6 +159,7 @@ fn newest(
         releases: kept,
         older_left_out,
         repository,
+        tags: Vec::new(),
     }
 }
 
@@ -423,6 +426,10 @@ fn chocolatey(package: &str, body: &[u8]) -> Result<Option<Found>, String> {
 
 // ---------------------------------------------------------------- OSV
 
+/// OSV.dev's name for GitHub Actions. It lists their advisories by name and cannot compare their versions: asked about one,
+/// it answers that there is nothing, also for a version its own record covers (tried on 2026-12-24).
+pub const ACTIONS: &str = "GitHub Actions";
+
 /// The OSV ecosystem of a package, or `None` when OSV does not cover it. dpkg packages are
 /// covered for Ubuntu and Debian themselves, never for a derivative.
 pub fn osv_ecosystem(ecosystem: &str, os: Option<&OsInfo>) -> Option<String> {
@@ -431,6 +438,7 @@ pub fn osv_ecosystem(ecosystem: &str, os: Option<&OsInfo>) -> Option<String> {
         ecosystem::CRATES_IO => "crates.io".into(),
         ecosystem::PYPI => "PyPI".into(),
         ecosystem::GO => "Go".into(),
+        ecosystem::GITHUB_ACTIONS => ACTIONS.into(),
         ecosystem::DEB => {
             let os = os?;
             let version = os.version.as_deref()?;
@@ -463,6 +471,8 @@ struct QueryPackage<'a> {
 #[derive(Serialize)]
 struct QueryBody<'a> {
     package: QueryPackage<'a>,
+    /// Without one OSV.dev lists every advisory of the package.
+    #[serde(skip_serializing_if = "str::is_empty")]
     version: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     page_token: Option<&'a str>,
@@ -578,6 +588,104 @@ struct OsvRecord {
     #[serde(default)]
     severity: Vec<OsvSeverity>,
     database_specific: Option<OsvDatabase>,
+    /// Read only for GitHub Actions, so that its form can never spoil a record of another ecosystem.
+    #[serde(default)]
+    affected: Value,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OsvAffected {
+    package: OsvPackage,
+    ranges: Vec<OsvRange>,
+    versions: Vec<String>,
+    database_specific: Option<OsvBound>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OsvPackage {
+    name: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OsvRange {
+    #[serde(rename = "type")]
+    kind: String,
+    events: Vec<BTreeMap<String, String>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct OsvBound {
+    last_known_affected_version_range: Option<String>,
+}
+
+/// Ranges, changes in a range, and single versions kept of one advisory. Far above what the records have.
+const MAX_COVERED: usize = 500;
+
+fn covered_actions(affected: &Value) -> Vec<Affected> {
+    let all = affected.as_array().into_iter().flatten();
+    let of_actions = all.filter(|a| a["package"]["ecosystem"] == ACTIONS);
+    let read = |a: &Value| {
+        serde_json::from_value(a.clone()).map_or_else(
+            |_| Affected {
+                package: line(a["package"]["name"].as_str().unwrap_or_default()),
+                unreadable: true,
+                ..Affected::default()
+            },
+            covered,
+        )
+    };
+    of_actions.take(MAX_COVERED).map(read).collect()
+}
+
+/// What an advisory covers of one action. GitHub ends a range without a fix in a field of its own (`< 3.0.0`): without it
+/// every later version would look covered.
+fn covered(a: OsvAffected) -> Affected {
+    let mut out = Affected {
+        package: line(&a.package.name),
+        unreadable: a.ranges.len() > MAX_COVERED || a.versions.len() > MAX_COVERED,
+        ..Affected::default()
+    };
+    let bound = a
+        .database_specific
+        .and_then(|d| d.last_known_affected_version_range);
+    for range in a.ranges.into_iter().take(MAX_COVERED) {
+        // One that steward cannot read whole is left out, or it would seem to cover what it does not.
+        let mut known = matches!(range.kind.as_str(), "ECOSYSTEM" | "SEMVER");
+        known &= range.events.len() <= MAX_COVERED;
+        let mut changes = Vec::new();
+        for (what, version) in range.events.into_iter().take(MAX_COVERED).flatten() {
+            let version = line(&version);
+            match what.as_str() {
+                "introduced" => changes.push(Change::Introduced(version)),
+                "fixed" => changes.push(Change::Fixed(version)),
+                "last_affected" => changes.push(Change::LastAffected(version)),
+                _ => known = false,
+            }
+        }
+        let begins = |c: &Change| matches!(c, Change::Introduced(_));
+        known &= changes.iter().any(begins);
+        if changes.iter().all(begins)
+            && let Some(bound) = &bound
+        {
+            match (bound.strip_prefix("<="), bound.strip_prefix('<')) {
+                (Some(v), _) => changes.push(Change::LastAffected(line(v.trim()))),
+                (None, Some(v)) => changes.push(Change::Fixed(line(v.trim()))),
+                // It ends somewhere, and where is not known.
+                _ => known = false,
+            }
+        }
+        out.unreadable |= !known;
+        out.ranges.extend(known.then_some(changes));
+    }
+    let versions = a.versions.iter().take(MAX_COVERED);
+    out.versions = versions.map(|v| line(v)).collect();
+    // One that lists nothing covers what nobody can tell.
+    out.unreadable |= out.ranges.is_empty() && out.versions.is_empty();
+    out
 }
 
 /// One advisory record: structured facts, and its description as capped plain text.
@@ -608,6 +716,7 @@ pub fn osv_advisory(body: &[u8]) -> Result<(Facts, Option<String>), String> {
             .take(20)
             .collect(),
         summary: r.summary.as_deref().map(line).filter(|s| !s.is_empty()),
+        affected: Some(covered_actions(&r.affected)),
     });
     let text = r.details.map(|d| clean_lines(&d, MAX_TEXT));
     Ok((facts, text.filter(|t| !t.is_empty())))
@@ -904,6 +1013,86 @@ mod tests {
         );
     }
 
+    /// OSV.dev cannot compare the versions of actions, so what a record covers is kept.
+    #[test]
+    fn reads_what_an_advisory_covers_of_an_action() {
+        use Change::{Fixed, Introduced, LastAffected};
+        let affected = |body: &[u8]| match osv_advisory(body).unwrap().0 {
+            Facts::Advisory(a) => a.affected.unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let one = |package: &str, ranges: Vec<Vec<Change>>, versions: &[&str]| Affected {
+            package: package.into(),
+            ranges,
+            versions: versions.iter().map(|v| v.to_string()).collect(),
+            unreadable: false,
+        };
+        let from = |v: &str| Introduced(v.into());
+        assert_eq!(
+            affected(&fixture("osv-ghsa-mrrh-fwg8-r2c3.json")),
+            [one(
+                "tj-actions/changed-files",
+                vec![vec![from("0"), Fixed("46.0.1".into())]],
+                &[]
+            )]
+        );
+        assert_eq!(
+            affected(&fixture("osv-ghsa-qmg3-hpqr-gqvc.json")),
+            [one("reviewdog/action-setup", vec![], &["1"])]
+        );
+        // GitHub says beside the second range where it ends. Without that every version since 3.0.0 would be in it.
+        let codeql = "github/codeql-action";
+        assert_eq!(
+            affected(&fixture("osv-ghsa-vqf5-2xx6-9wfm.json")),
+            [
+                one(
+                    codeql,
+                    vec![vec![from("3.26.11"), Fixed("3.28.3".into())]],
+                    &[]
+                ),
+                one(
+                    codeql,
+                    vec![vec![from("2.26.11"), Fixed("3.0.0".into())]],
+                    &[]
+                ),
+            ]
+        );
+        let record = |affected: &str| {
+            let body = format!(r#"{{"id": "X-1", "modified": "", "affected": {affected}}}"#);
+            super::osv_advisory(body.as_bytes()).unwrap().0
+        };
+        let action = |rest: &str| {
+            let package = r#""package": {"ecosystem": "GitHub Actions", "name": "a/b"}"#;
+            match record(&format!("[{{{package}, {rest}}}]")) {
+                Facts::Advisory(a) => a.affected.unwrap().remove(0),
+                other => panic!("{other:?}"),
+            }
+        };
+        let last = r#""ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "1"}]}],
+                      "database_specific": {"last_known_affected_version_range": "<= 1.4.0"}"#;
+        assert_eq!(
+            action(last).ranges,
+            [[from("1"), LastAffected("1.4.0".into())]]
+        );
+        for unreadable in [
+            r#""versions": []"#,
+            r#""versions": 1"#,
+            r#""ranges": [{"type": "GIT", "events": [{"introduced": "0"}]}]"#,
+            r#""ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}, {"limit": "2"}]}]"#,
+            r#""ranges": [{"type": "ECOSYSTEM", "events": []}]"#,
+            r#""ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "2"}]}]"#,
+            r#""ranges": [{"type": "ECOSYSTEM", "events": [{"introduced": "0"}]}],
+               "database_specific": {"last_known_affected_version_range": "until spring"}"#,
+        ] {
+            let a = action(unreadable);
+            assert!(a.unreadable && a.ranges.is_empty(), "{unreadable}");
+        }
+        // Whatever it looks like for others, the record is read.
+        for other in ["null", "7", r#"[{"package": 1}, {"ranges": 1}]"#] {
+            assert!(matches!(record(other), Facts::Advisory(a) if a.affected == Some(vec![])));
+        }
+    }
+
     #[test]
     fn asks_and_reads_osv_batches() {
         let q = |e: &str, p: &str, v: &str| OsvQuery {
@@ -945,6 +1134,11 @@ mod tests {
         assert!(!a.withdrawn);
         assert!(text.unwrap().starts_with("`lodash` versions prior to"));
 
+        assert_eq!(
+            a.affected,
+            Some(Vec::new()),
+            "npm's versions are OSV's matter"
+        );
         let (facts, _) = osv_advisory(&fixture("osv-ubuntu.json")).unwrap();
         let Facts::Advisory(a) = facts else {
             panic!("not an advisory")

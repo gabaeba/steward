@@ -265,7 +265,7 @@ finding said: files of the repository, versions, and where a tool was found.
 An export leaves out a reading that `repositories.json` does not allow any more, with its marks, and stops when that file
 is invalid.
 
-A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm, Yarn 2 and later, Poetry, Go),
+A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm, Yarn 2 and later, Poetry, Go, GitHub Actions),
 when the repository's entry confirms it. Whatever is unclear counts as private, and so does
 everything in a project without a usable lock file.
 
@@ -279,8 +279,7 @@ What is sent (ADR-032):
   again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
   the settings changed. The check itself compares them, whoever started it.
 - Names of direct packages to crates.io's index, the npm registry, PyPI or the Go module proxy. Names and locked versions of the
-  direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
-  GitHub.
+  direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. GitHub gets only the names of actions.
 - No name from a project with pnpm or with Yarn 2 or later without `"public_npm_registry": true` in the repository's entry, because their lock
   files do not say which registry was used. `.yarnrc.yml` would, and is never opened, since it can hold a token.
 - No name from a Poetry project without `"public_pypi": true` in the repository's entry, because poetry.lock names an index only when it is another one, and then none with
@@ -303,7 +302,9 @@ What is sent (ADR-032):
   path dependency on a folder beside it, another repository inside it, a local tarball. Such a folder can be a
   professional project, and a lock file does not say whose the packages are.
 - No name in `check.exclude`.
-- No action of GitHub Actions. steward asks no source about them.
+- No action of GitHub Actions without `"public_github_actions": true` in the repository's entry, because no file says whether one is public. With it the name `owner/repository` goes to api.github.com, which is asked for its tags and
+  releases, and then to OSV.dev, but only when GitHub answered without an account under exactly that name. Never the tag, branch or commit that is used, the path of the action, or the file.
+- No action of the owner of the repository's own Go modules, or of those of another registered repository (`github.com/me` for `me/tool`), by the same rules as a module.
 - Never the repository's name, path, address, project folders or requirements.
 
 Everything that stays is in the printed list with its reason. Entries with a name or version that is not valid, and
@@ -438,7 +439,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   nodejs.org at all still suggests it has Node.js.
 - api.github.com gets names of repositories, to read the release notes of newer
   versions. A repository comes only from the registry's own metadata, from a
-  `github.com/...` module path, or is Node.js's own; steward never guesses one.
+  `github.com/...` module path, is Node.js's own, or is an action of a repository the check names; steward never guesses one.
   The list names each repository, so one that a registry names for the first time
   during a check is not asked until the next check, whose list has it.
 - Of a repository that `--repo` or its page in the window names, the packages that count as public under the rules in "Registered
@@ -510,7 +511,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
 - One request at a time per host, at most 1 per second by default. Tighter
   per-source budgets where the source asks for them: GitHub's anonymous
   limit is 60 requests per hour per IP, so a check spends at most 30, retries
-  included; Chocolatey's community feed gets at most 10 per minute.
+  included, for release notes and the tags of actions together, about 20 of them for tags; Chocolatey's community feed gets at most 10 per minute.
 - `Retry-After` is honoured: up to 30 s by waiting, longer by leaving the
   source alone for the rest of the check. So does a 403 or 429, and a source
   that still fails after 2 retries with growing pauses. The exception is
@@ -770,6 +771,9 @@ and cannot change a classification or start an action.
 - Go's files do not say which modules are private, and steward does not read `GOPRIVATE` for a repository. With `public_go_modules` a private module of another owner than your own is sent, to the
   Go module proxy and to OSV.dev. The go command sends its path to the same proxy unless `GOPRIVATE` excludes it. Under a name of your own (`go.me.example/x`), or one without a host (`module myapp`), steward does not see that
   `github.com/me` is yours too. A `go.work` in a folder above the repository is not seen, nor what it replaces. Read the list first.
+- No file says that an action is private, or whose the repository itself is. With `public_github_actions` a private action is sent to GitHub, which answers that there is none, and not to OSV.dev. Only the owner of the repository's own Go modules is known and stays.
+  On a GitHub Enterprise Server a name means a repository there, and steward asks github.com about it. Read the list first, and add such names to `check.exclude`.
+- A tag can be moved to other contents. steward compares what GitHub says it is on at the time of the check, not what it was when a workflow ran.
 - steward knows the npm scopes and the owners of Go modules of a registered repository only from its reading. Until a repository is read,
   always for a professional one without `read_offline`, and where a registry stands in for npm's own, its private
   packages on npmjs.com are not recognized where another repository uses them. The list names such repositories.

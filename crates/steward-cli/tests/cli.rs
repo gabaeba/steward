@@ -584,6 +584,7 @@ fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::
                 releases,
                 older_left_out: false,
                 repository: None,
+                tags: Vec::new(),
             }),
             text: None,
             http_status: 200,

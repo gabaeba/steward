@@ -33,7 +33,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
   `github.com/me`, stay unless `--public-scope` names it. Modules that a `replace` line of the same `go.mod` or its workspace names always stay.
 - `steward repo` also lists the actions and reusable workflows that a repository's GitHub Actions workflows, and its own actions, use: each with the tag, branch or commit
-  and the files that name it. Read a repository again to see them. `Library/PackageCache`, which Unity fills itself, is skipped.
+  and the files that name it. Read a repository again to see them. `steward check --repo` asks about them after you confirm with `steward repo add --public-github-actions` or in the file that they are public.
+  Then `steward updates --repo` says which version a tag or a commit is, by GitHub's tags, which one is the newest, and which advisories cover it. `Library/PackageCache`, which Unity fills itself, is skipped.
 - `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
   of all, withdrawn locked versions (not for Go, whose proxy does not name them) and the advisories, also for packages only other packages need. They never
   become updates steward runs.

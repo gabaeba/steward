@@ -17,7 +17,7 @@ use serde::Serialize;
 use steward_core::evidence::{
     Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Releases, Subject,
 };
-use steward_core::repo::{Manager, Use};
+use steward_core::repo::{Manager, Use, short};
 use steward_core::text::{clean, format_day, parse_utc};
 use steward_core::version::{Scheme, compare, is_major, is_prerelease};
 use steward_core::{CapabilityStatus, Component, OsInfo, ScanReport, ecosystem};
@@ -38,6 +38,7 @@ use crate::latest;
 use crate::products::{self, Product};
 use crate::settings::Settings;
 use crate::update::{self, Latest};
+use crate::workflows;
 
 /// Queries per OSV batch. OSV accepts 1,000; smaller batches stay well inside the request
 /// timeout (a batch with Ubuntu's kernel in it took 4 s).
@@ -46,6 +47,9 @@ const OSV_BATCH: usize = 100;
 const OSV_PAGES: usize = 30;
 /// Advisory records read per check, at one per second. The next check reads the rest.
 const MAX_ADVISORIES: usize = 40;
+/// Requests to GitHub for the tags of actions, of all it gets in a check: the rest is for releases, which would never be
+/// asked for in a repository with many actions.
+const MAX_TAG_REQUESTS: u32 = 20;
 /// Answers nobody asked for again this long after they expired are deleted.
 const KEEP_EXPIRED_MS: i64 = 90 * DAY_MS;
 pub(crate) const DAY_MS: i64 = 24 * 3600 * 1000;
@@ -138,6 +142,8 @@ struct UsedBy {
     project: String,
     manager: Manager,
     members: Vec<Use>,
+    /// See [`dependencies::Locked`].
+    pinned_elsewhere: bool,
 }
 
 /// Components the check does not ask about, with the reason.
@@ -476,17 +482,24 @@ pub fn plan_with(
             } else {
                 let is_fresh = fresh(&q)?;
                 settled &= is_fresh;
-                let key = (i.ecosystem.clone(), i.package.clone());
+                // GitHub is asked about repositories, whatever is in them.
+                let ecosystem = match source {
+                    Source::GitHub => source.id(),
+                    _ => &i.ecosystem,
+                };
+                let key = (ecosystem.to_string(), i.package.clone());
                 let asks = asks.entry(source).or_default();
-                asks.insert(key, (BTreeSet::new(), is_fresh));
+                asks.entry(key).or_insert((BTreeSet::new(), true)).1 &= is_fresh;
             }
         }
-        for name in i.osv.iter().filter(|_| opts.on(Source::Osv)) {
+        // Before GitHub has answered, OSV.dev may be asked about an action, and after it only when GitHub knows it.
+        let known =
+            !i.is_action() || opts.on(Source::GitHub) && (!settled || reader.is_known(i)?);
+        for name in i.osv.iter().filter(|_| opts.on(Source::Osv) && known) {
             let asks = asks.entry(Source::Osv).or_default();
             let a = asks.entry(name.clone()).or_insert((BTreeSet::new(), true));
-            let newer = i.newer_for_advisories(newer.as_deref());
-            for v in [Some(i.version.as_str()), newer].into_iter().flatten() {
-                a.0.insert(v.to_string());
+            for v in i.versions_for_advisories(newer.as_deref()) {
+                a.0.extend((!v.is_empty()).then(|| v.to_string()));
                 a.1 &= settled && fresh(&osv_question(&name.0, &name.1, v))?;
             }
         }
@@ -605,6 +618,7 @@ fn dependency_items(named: &Named) -> Vec<Item> {
                     project: p.project.clone(),
                     manager: p.manager,
                     members: p.used_by.clone(),
+                    pinned_elsewhere: p.pinned_elsewhere,
                 }),
             });
         }
@@ -1032,6 +1046,12 @@ impl Reader<'_> {
                 return Ok(None);
             };
             // The latest can be one the project rules out, and then it could not move to it.
+            if i.is_action() {
+                let newest = r.latest.clone();
+                return Ok(i.stands_for(&r).ok().and_then(|v| {
+                    newest.filter(|n| compare(i.scheme, n, &v).is_some_and(|o| o.is_gt()))
+                }));
+            }
             let used = i.used.as_ref();
             if used.is_some_and(|u| u.latest_can_be_excluded(&r, i).is_some()) {
                 return Ok(None);
@@ -1047,6 +1067,18 @@ impl Reader<'_> {
                 Ok((i, n))
             })
             .collect()
+    }
+
+    /// Whether GitHub has answered about an action and writes its name as the file does. OSV.dev tells capitals apart, and a
+    /// renamed repository can have its advisories under either name, so under another one its answer says nothing.
+    fn is_known(&self, i: &Item) -> Result<bool> {
+        let Some(q) = registry_question(Source::GitHub, &i.ecosystem, &i.package) else {
+            return Ok(false);
+        };
+        Ok(match self.answer(&q)?.map(|e| e.facts) {
+            Ok(Facts::Releases(r)) => r.repository.as_ref() == Some(&i.package),
+            _ => false,
+        })
     }
 
     /// The advisories OSV lists for a version, with their evidence id.
@@ -1119,11 +1151,13 @@ impl Reader<'_> {
         items: &[(Item, Option<String>)],
     ) -> Result<Vec<(Question, Option<Evidence>)>> {
         let (mut first, mut later) = (Vec::new(), Vec::new());
+        let mut of_actions = HashSet::new();
         let names = items
             .iter()
             .flat_map(|(i, newer)| i.osv.iter().map(move |name| (i, newer, name)));
         for (i, newer, (eco, package)) in names {
-            let Ok((covering, _)) = self.listed(eco, package, &i.version)? else {
+            let version = if i.is_action() { "" } else { &i.version };
+            let Ok((covering, _)) = self.listed(eco, package, version)? else {
                 continue;
             };
             if let Some(v) = i.newer_for_advisories(newer.as_deref())
@@ -1135,6 +1169,9 @@ impl Reader<'_> {
                 later.extend(not_in(left, &covering));
             }
             if i.registry.is_some() || i.used.is_some() {
+                if i.is_action() {
+                    of_actions.extend(covering.iter().map(|a| a.id.clone()));
+                }
                 first.extend(covering);
             }
         }
@@ -1144,15 +1181,20 @@ impl Reader<'_> {
             let Some(url) = parse::advisory_url(&a.id) else {
                 continue;
             };
+            let of_action = of_actions.contains(&a.id);
             if !seen.insert(a.id) {
                 continue;
             }
             let q = (url, Subject::default());
-            let stored = self.store.evidence(&q.0, &q.1)?;
-            // The list gives microseconds, the record nanoseconds.
-            let listed = parse_utc(&a.modified);
+            let mut stored = self.store.evidence(&q.0, &q.1)?;
+            // One that an earlier steward read does not say what it covers of an action. Asked whole again, since a "not
+            // modified" would keep it.
+            if of_action {
+                stored = stored
+                    .filter(|e| matches!(&e.facts, Facts::Advisory(x) if x.affected.is_some()));
+            }
             let current = stored.as_ref().is_some_and(|e| match &e.facts {
-                Facts::Advisory(x) => listed.is_some() && parse_utc(&x.modified) == listed,
+                Facts::Advisory(x) => is_current(x, &a.modified),
                 _ => false,
             });
             if !current {
@@ -1163,9 +1205,12 @@ impl Reader<'_> {
     }
 
     /// The GitHub repository an item is published from. Only its registry's metadata or a Go
-    /// module's path can say so; Node.js is the one steward knows. GitHub is never asked about the
-    /// packages of a repository.
+    /// module's path can say so; Node.js is the one steward knows. Of the packages of a repository GitHub is asked only
+    /// about actions, whose names are repositories.
     fn repository(&self, i: &Item) -> Result<Option<String>> {
+        if i.is_action() {
+            return Ok(Some(i.package.clone()));
+        }
         if i.used.is_some() {
             return Ok(None);
         }
@@ -1274,6 +1319,11 @@ impl Reader<'_> {
             used_by: u.members.clone(),
             ..Dependency::default()
         });
+        if i.is_action() {
+            out.newer = newer.map(str::to_string);
+            self.read_action(i, newer, &mut out)?;
+            return Ok(out);
+        }
         if let Some(p) = &i.product {
             for s in p.sources().filter(|s| !self.opts.on(*s)) {
                 out.lacks(p.topic(s), off(s));
@@ -1346,6 +1396,194 @@ impl Reader<'_> {
         }
         self.read_advisories(i, i.newer_for_advisories(newer), &mut out)?;
         Ok(out)
+    }
+
+    /// What is known about an action: from GitHub's tags what its reference is and which version is the newest, from the
+    /// release of that one since when, and from OSV.dev's records, by their ranges, what covers either.
+    fn read_action(&self, i: &Item, newer: Option<&str>, out: &mut ItemReport) -> Result<()> {
+        const OSV_NEEDS: &str =
+            "OSV.dev is asked about an action only when GitHub confirms how its name is written";
+        let off = |s: Source| format!("{} is turned off in the settings", s.title());
+        let named = short(&i.version);
+        out.installed = named.clone();
+        if let Some(d) = &mut out.dependency {
+            d.reference = Some(i.version.clone());
+        }
+        let question = registry_question(Source::GitHub, &i.ecosystem, &i.package);
+        let answer = match question.filter(|_| self.opts.on(Source::GitHub)) {
+            None => Err(off(Source::GitHub)),
+            Some(q) => self.answer(&q)?.and_then(|e| match e.facts {
+                Facts::Releases(r) => Ok((r, e.id)),
+                _ => Err("GitHub has no public repository of that name".into()),
+            }),
+        };
+        let (tags, id) = match answer {
+            Ok(x) => x,
+            Err(why) => {
+                out.lacks(Topic::Versions, why);
+                out.lacks(Topic::Advisories, OSV_NEEDS.into());
+                return Ok(());
+            }
+        };
+        out.cite(Topic::Versions, id);
+        let version = i.stands_for(&tags);
+        if let Some(d) = &mut out.dependency {
+            d.newest = tags.latest.clone();
+            // It names one version, so no other is allowed.
+            d.allowed = version.clone().ok();
+            d.stands_for = version.clone().ok();
+            d.locked_listed = version.is_ok();
+        }
+        match &version {
+            Ok(v) if *v != i.version => out.installed = format!("{named} ({v})"),
+            Ok(_) => {}
+            Err(why) => out.lacks(
+                Topic::Comparison,
+                format!("which version {named} is not known: {why}"),
+            ),
+        }
+        out.installed_offered = version.is_ok();
+        if tags.latest.is_none() {
+            let why = "none of the tags GitHub gives is a version that is no pre-release";
+            out.lacks(Topic::Versions, why.into());
+        } else if newer.is_none() && version.is_ok() && tags.older_left_out {
+            let why = "it has more tags than the 100 GitHub gives at once, and a newer version can be among the others";
+            out.lacks(Topic::Versions, why.into());
+        }
+        if let (Some(n), Ok(v)) = (newer, &version) {
+            out.major = is_major(i.scheme, v, n);
+            self.read_release(i, n, out)?;
+        }
+        if !self.opts.on(Source::Osv) {
+            out.lacks(Topic::Advisories, off(Source::Osv));
+            return Ok(());
+        }
+        if tags.repository.as_ref() != Some(&i.package) {
+            out.lacks(
+                Topic::Advisories,
+                match &tags.repository {
+                    Some(r) => format!(
+                        "GitHub calls it {r}, and OSV.dev lists advisories only under the name as GitHub writes it"
+                    ),
+                    None => OSV_NEEDS.into(),
+                },
+            );
+            return Ok(());
+        }
+        self.read_action_advisories(i, &tags, version.ok().as_deref(), newer, out)
+    }
+
+    /// When an action's newer version was released, and its notes.
+    fn read_release(&self, i: &Item, newer: &str, out: &mut ItemReport) -> Result<()> {
+        let Some(q) = i.notes_question(&i.package, newer) else {
+            return Ok(());
+        };
+        let why = match self.answer(&q)? {
+            Ok(Evidence {
+                facts: Facts::ReleaseNotes(n),
+                id,
+                ..
+            }) => {
+                out.cite(Topic::Versions, id);
+                out.cite(Topic::ReleaseNotes, id);
+                out.newer_published_ms = n.published_ms;
+                out.notes = Some(Notes {
+                    tag: n.tag,
+                    url: n.url,
+                    evidence: id,
+                });
+                if n.published_ms.is_some() {
+                    return Ok(());
+                }
+                format!("GitHub gives no release date for {newer}")
+            }
+            Ok(_) => format!(
+                "{newer} is a tag, and none of the newest releases of its repository is of it"
+            ),
+            Err(why) => why,
+        };
+        out.notes_missing = out.notes.is_none().then(|| why.clone());
+        out.lacks(Topic::ReleaseDate, why);
+        Ok(())
+    }
+
+    /// OSV.dev cannot compare the versions of actions, so its records are read for the ranges they cover.
+    fn read_action_advisories(
+        &self,
+        i: &Item,
+        tags: &Releases,
+        version: Option<&str>,
+        newer: Option<&str>,
+        out: &mut ItemReport,
+    ) -> Result<()> {
+        let mut all = Vec::new();
+        for (eco, package) in &i.osv {
+            match self.listed(eco, package, "")? {
+                Ok((ids, id)) => {
+                    out.cite(Topic::Advisories, id);
+                    all.extend(ids);
+                }
+                Err(why) => {
+                    out.lacks(Topic::Advisories, why);
+                    return Ok(());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for a in all {
+            // One that changed since says what it covered then.
+            let record = self.record(&a.id)?;
+            let Some((record, row)) = record.filter(|(r, _)| is_current(r, &a.modified)) else {
+                found.push(Covered {
+                    id: a.id,
+                    used: None,
+                    newer: None,
+                });
+                continue;
+            };
+            if record.withdrawn {
+                continue;
+            }
+            out.cite(Topic::Advisories, row);
+            let covers = |reference: &str, version: &str| {
+                workflows::covers(&record, &i.package, tags, reference, version)
+            };
+            found.push(Covered {
+                id: a.id,
+                used: version.and_then(|v| covers(&i.version, v)),
+                newer: newer.and_then(|n| covers(n, n)),
+            });
+        }
+        let ids = |of: &dyn Fn(&Covered) -> bool| -> Vec<String> {
+            let of = found.iter().filter(|f| of(f));
+            of.map(|f| f.id.clone()).collect()
+        };
+        let open = ids(&|f| f.used.is_none());
+        if open.is_empty() {
+            out.advisories = Some(ids(&|f| f.used == Some(true)));
+        } else {
+            let why = format!(
+                "whether {} is covered by {}",
+                out.installed,
+                open.join(", ")
+            );
+            out.lacks(Topic::Advisories, why);
+        }
+        if newer.is_none() {
+            return Ok(());
+        }
+        let newer_open = ids(&|f| f.newer.is_none());
+        if open.is_empty() && newer_open.is_empty() {
+            out.fixed_by_newer = Some(ids(&|f| f.used == Some(true) && f.newer == Some(false)));
+            out.added_by_newer = Some(ids(&|f| f.used == Some(false) && f.newer == Some(true)));
+        } else if open.is_empty() {
+            let why = format!(
+                "whether the newer version is covered by {}",
+                newer_open.join(", ")
+            );
+            out.lacks(Topic::Advisories, why);
+        }
+        Ok(())
     }
 
     fn read_advisories(&self, i: &Item, newer: Option<&str>, out: &mut ItemReport) -> Result<()> {
@@ -1441,6 +1679,19 @@ impl Reader<'_> {
     }
 }
 
+/// Whether a record is the one OSV.dev lists as changed at `listed`. The list gives microseconds, the record nanoseconds.
+fn is_current(record: &Advisory, listed: &str) -> bool {
+    let listed = parse_utc(listed);
+    listed.is_some() && parse_utc(&record.modified) == listed
+}
+
+/// Whether an advisory covers the version of an action that is used, and the newer one. `None`: not known.
+struct Covered {
+    id: String,
+    used: Option<bool>,
+    newer: Option<bool>,
+}
+
 /// OSV answers "no advisories" for a distribution release it does not know. A release it does
 /// know always has some: when none of its packages has one, the answers mean nothing.
 fn mark_uncovered_releases(reports: &mut [ItemReport], distributions: Vec<Option<&str>>) {
@@ -1499,6 +1750,16 @@ pub fn run<T: Transport>(
         usage: Vec::new(),
     };
     run.registries_and_documents(plan)?;
+    let github = plan
+        .disclosures
+        .iter()
+        .find(|d| d.source == Source::GitHub.id() && d.contacted);
+    // One session, so that its share of requests holds for the tags of actions and for releases together.
+    let last = run.store.last_answer_ms(Source::GitHub.id())?;
+    let mut github = github.map(|d| (d, Session::new(transport, Source::GitHub).after(last)));
+    if let Some((disclosed, session)) = &mut github {
+        run.tags(session, disclosed, &plan.items)?;
+    }
 
     // The newer version decides what OSV is asked besides the installed one.
     let items = run.reader().with_newer(plan.items.clone())?;
@@ -1514,14 +1775,8 @@ pub fn run<T: Transport>(
         unread = run.advisories(&mut session, &items)?;
         run.usage.push(usage(Source::Osv, &session));
     }
-    let github = plan
-        .disclosures
-        .iter()
-        .find(|d| d.source == Source::GitHub.id() && d.contacted);
-    if let Some(github) = github {
-        let last = run.store.last_answer_ms(Source::GitHub.id())?;
-        let mut session = Session::new(transport, Source::GitHub).after(last);
-        run.release_notes(&mut session, github, &items)?;
+    if let Some((disclosed, mut session)) = github {
+        run.release_notes(&mut session, disclosed, &items)?;
         run.usage.push(usage(Source::GitHub, &session));
     }
     let asks_steward = plan
@@ -1620,6 +1875,10 @@ fn read(source: Source, subjects: &Subjects, body: &[u8]) -> Answer<Vec<(Facts, 
     }
     let one = |(s, _): &(Subject, _)| match source {
         Source::Osv => parse::osv_advisory(body),
+        Source::GitHub if s.version.is_empty() => Ok((github::tags(body)?, None)),
+        Source::GitHub if s.ecosystem == ecosystem::GITHUB_ACTIONS => {
+            github::release_of_tag(body, &s.version)
+        }
         Source::GitHub => github::notes(body, &s.package, &s.version),
         _ => Ok((parse::releases(source, &s.package, body)?, None)),
     };
@@ -1766,8 +2025,9 @@ impl<T: Transport> Run<'_, T> {
         // Source → (address, what it is asked about).
         let mut asks: BTreeMap<Source, Vec<(String, Subjects)>> = BTreeMap::new();
         for d in &plan.disclosures {
-            // steward's feed is asked at the end and never stored.
-            let Some(source) = Source::parse(d.source).filter(|s| *s != Source::Steward) else {
+            // steward's feed is asked at the end and never stored. GitHub is asked by itself, before OSV.dev and after it.
+            let apart = [Source::Steward, Source::GitHub];
+            let Some(source) = Source::parse(d.source).filter(|s| !apart.contains(s)) else {
                 continue;
             };
             let mut questions: Vec<(String, Vec<Subject>)> = Vec::new();
@@ -1776,7 +2036,7 @@ impl<T: Transport> Run<'_, T> {
                 let about = doc.used_for.iter().filter_map(question).map(|q| q.1);
                 questions.push((doc.url.to_string(), about.collect()));
             }
-            // OSV and GitHub have no registry address: they are asked later.
+            // OSV has no registry address: it is asked later.
             for a in d.asks.iter().filter(|a| !a.fresh) {
                 let q = registry_question(source, &a.ecosystem, &a.package);
                 questions.extend(q.map(|(url, subject)| (url, vec![subject])));
@@ -1820,6 +2080,43 @@ impl<T: Transport> Run<'_, T> {
         })
     }
 
+    /// Asks GitHub for the tags of the actions the plan lists. They say what may be asked of OSV.dev, and which release is
+    /// worth asking for.
+    fn tags(
+        &mut self,
+        session: &mut Session<T>,
+        disclosed: &Disclosure,
+        items: &[Item],
+    ) -> Result<()> {
+        let asks = disclosed.asks.iter().filter(|a| !a.fresh);
+        let listed: HashSet<&str> = asks.map(|a| a.package.as_str()).collect();
+        let now = self.transport.now_ms();
+        let mut queue = BTreeMap::new();
+        let actions = items.iter().filter(|i| i.is_action());
+        for i in actions.filter(|i| listed.contains(i.package.as_str())) {
+            for (_, (url, subject)) in i.questions(self.opts) {
+                let stored = self.store.evidence(&url, &subject)?;
+                if self.opts.refresh || stored.as_ref().is_none_or(|e| !e.is_fresh(now)) {
+                    queue.insert(url, (subject, stored));
+                }
+            }
+        }
+        // As for release notes: what was never answered first.
+        let mut queue: Vec<_> = queue.into_iter().collect();
+        queue.sort_by_key(|(_, (_, stored))| stored.as_ref().map(|e| e.retrieved_at_ms));
+        for (url, (subject, stored)) in queue {
+            let r = if session.requests < MAX_TAG_REQUESTS {
+                let about = vec![(subject.clone(), stored)];
+                ask(session, Source::GitHub, &url, about, self.stop)
+            } else {
+                let why = "a check asks GitHub about the tags of at most 20 actions; the next one goes on";
+                (Err(why.to_string()), false)
+            };
+            self.keep(Source::GitHub, &url, vec![subject], r)?;
+        }
+        Ok(())
+    }
+
     fn osv_queries(
         &mut self,
         session: &mut Session<T>,
@@ -1836,12 +2133,14 @@ impl<T: Transport> Run<'_, T> {
         let now = self.transport.now_ms();
         let mut subjects = BTreeSet::new();
         for (i, newer) in items {
-            let newer = i.newer_for_advisories(newer.as_deref());
+            if i.is_action() && !self.reader().is_known(i)? {
+                continue;
+            }
             for (eco, package) in &i.osv {
                 if !listed.contains(&(eco.as_str(), package.as_str())) {
                     continue;
                 }
-                for v in [Some(i.version.as_str()), newer].into_iter().flatten() {
+                for v in i.versions_for_advisories(newer.as_deref()) {
                     let (url, subject) = osv_question(eco, package, v);
                     let stored = self.store.evidence(&url, &subject)?;
                     if self.opts.refresh || stored.is_none_or(|e| !e.is_fresh(now)) {
@@ -2042,6 +2341,17 @@ impl Item {
         self.registry.is_none() && self.product.is_none() && self.used.is_none()
     }
 
+    fn is_action(&self) -> bool {
+        let used = self.used.as_ref();
+        used.is_some_and(|u| u.manager == Manager::GithubActions)
+    }
+
+    /// See [`workflows::stands_for`]. Of an action `version` is the reference.
+    fn stands_for(&self, tags: &Releases) -> Answer<String> {
+        let pinned = self.used.as_ref().is_some_and(|u| u.pinned_elsewhere);
+        workflows::stands_for(tags, &self.version, pinned)
+    }
+
     fn is_node(&self) -> bool {
         self.product.as_ref().is_some_and(|p| p.name == "nodejs")
     }
@@ -2052,6 +2362,19 @@ impl Item {
         let tag = self.is_node().then(|| format!("v{newer}"));
         let url = github::releases_url(repository, tag.as_deref())?;
         Some((url, Subject::new(&self.ecosystem, &self.package, newer)))
+    }
+
+    /// The versions OSV is asked about: the installed one and the newer one. None of an action, whose advisories it lists by
+    /// name.
+    fn versions_for_advisories<'a>(&'a self, newer: Option<&'a str>) -> Vec<&'a str> {
+        if self.is_action() {
+            return vec![""];
+        }
+        let newer = self.newer_for_advisories(newer);
+        [Some(self.version.as_str()), newer]
+            .into_iter()
+            .flatten()
+            .collect()
     }
 
     /// The newer version in the terms advisories use, when that is known.
@@ -2291,7 +2614,8 @@ pub fn disclosure_text(plan: &Plan) -> String {
             ));
             continue;
         }
-        out.push_str(&format!("  {host}{title}: {}\n", sent_to(d)));
+        let actions = plan.items.iter().any(Item::is_action);
+        out.push_str(&format!("  {host}{title}: {}\n", sent_to(d, actions)));
         if let Some(doc) = &d.document {
             let products: Vec<String> = doc.used_for.iter().map(|p| p.to_string()).collect();
             out.push_str(&wrapped(&products, ","));
@@ -2309,7 +2633,11 @@ pub fn disclosure_text(plan: &Plan) -> String {
                     format!("{} {versions}", a.package).trim_end().to_string()
                 })
                 .collect();
-            if osv {
+            if osv && e == parse::ACTIONS {
+                out.push_str(&format!(
+                    "   {e}, only the name, and only when GitHub has a public repository of exactly that name:\n"
+                ));
+            } else if osv {
                 out.push_str(&format!("   {e}:\n"));
             }
             out.push_str(&wrapped(&names, ","));
@@ -2360,8 +2688,8 @@ fn repository_text(c: &Chosen, now_ms: i64) -> String {
     out
 }
 
-/// What one host is sent, in a few words.
-fn sent_to(d: &Disclosure) -> String {
+/// What one host is sent, in a few words. `actions`: some of it is about GitHub Actions.
+fn sent_to(d: &Disclosure, actions: bool) -> String {
     if d.document.is_some() {
         return "one public list, the same for everybody, so no name is sent; read for".into();
     }
@@ -2369,12 +2697,20 @@ fn sent_to(d: &Disclosure) -> String {
     let s = if n == 1 { "" } else { "s" };
     let mut out = match d.source {
         "osv" if n == 0 => "ids of advisories to read".to_string(),
+        "osv" if d.asks.iter().all(|a| a.ecosystem == parse::ACTIONS) => {
+            format!("{n} package name{s}, and ids of advisories to read")
+        }
         "osv" => format!(
             "{n} package name{s} with versions, newer versions the\n    registries report, and ids of advisories to read"
         ),
         "github" => {
             let y = if n == 1 { "y" } else { "ies" };
-            format!("{n} repositor{y}, for the release notes of newer versions")
+            let tags = if actions {
+                "the tags of actions and "
+            } else {
+                ""
+            };
+            format!("{n} repositor{y}, for {tags}the release notes of newer versions")
         }
         _ => format!("{n} package name{s}"),
     };

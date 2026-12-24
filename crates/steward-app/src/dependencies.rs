@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
-use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, short};
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, is_commit, short};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
@@ -66,7 +66,10 @@ pub(crate) struct Locked {
     pub project: String,
     pub manager: Manager,
     pub name: String,
+    /// For an action the reference its file names.
     pub version: String,
+    /// A lock file steward did not read decides which commit that is.
+    pub pinned_elsewhere: bool,
     /// Empty: only another package needs it.
     pub used_by: Vec<Use>,
 }
@@ -87,6 +90,12 @@ pub struct Dependency {
     pub allowed: Option<String>,
     /// Why that is not known, when its registry answered.
     pub allowed_unknown: Option<String>,
+    /// What the files name an action by: a tag, a branch or a commit. `None` for a package with a version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The version that is, by GitHub's tags.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stands_for: Option<String>,
     /// The newest version of all.
     pub newest: Option<String>,
     /// The registry's answer names the locked version, so it is known whether it was withdrawn.
@@ -248,7 +257,7 @@ fn sendable(
     opts: &CheckOptions,
 ) -> Result<Locked, String> {
     let Some(source) = registry(project.manager).1 else {
-        return Err("no source is asked about actions".into());
+        return Err("no source is asked about it".into());
     };
     match package.origin {
         Origin::Public | Origin::Unnamed => {}
@@ -256,7 +265,9 @@ fn sendable(
             return Err(format!("from {}", package.origin.text()));
         }
     }
-    let Some(version) = package.version.as_ref().filter(|_| project.lock.is_some()) else {
+    // The file that names an action is all there is about it.
+    let has = project.lock.is_some() || project.manager.by_file();
+    let Some(version) = package.named().filter(|_| has) else {
         return Err("without a lock file, which would say its version and where it is from".into());
     };
     match confirmation(entry, project.manager) {
@@ -314,14 +325,18 @@ fn sendable(
     if parse::package_url(source, &package.name).is_none() {
         return Err("not a name its registry could have".into());
     }
-    if compare(project.manager.scheme(), version, version).is_none() {
+    // A reference is no version, and is never sent.
+    if !project.manager.by_file() && compare(project.manager.scheme(), version, version).is_none() {
         return Err("the locked version cannot be read".into());
     }
     Ok(Locked {
         project: project.dir.clone(),
         manager: project.manager,
         name: package.name.clone(),
-        version: version.clone(),
+        version: version.to_string(),
+        pinned_elsewhere: project.manager.by_file()
+            && !project.unread.is_empty()
+            && !is_commit(version),
         used_by: package.used_by.clone(),
     })
 }
@@ -336,8 +351,11 @@ fn confirmation(
         Manager::Cargo | Manager::Npm | Manager::YarnClassic | Manager::Uv | Manager::Python => {
             return None;
         }
-        // Nothing of one gets here: [`registry`] has no source for it.
-        Manager::GithubActions => (false, "not known to be public"),
+        Manager::GithubActions => (
+            entry.public_github_actions,
+            "not known to be public: no file says it, and \"public_github_actions\": true in the repository's \
+             entry of repositories.json would confirm it",
+        ),
         Manager::Pnpm => (
             entry.public_npm_registry,
             "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
@@ -409,7 +427,7 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Option<Source>) {
         }
         Manager::Go => (ecosystem::GO, Some(Source::GoProxy)),
         Manager::Uv | Manager::Poetry | Manager::Python => (ecosystem::PYPI, Some(Source::PyPi)),
-        Manager::GithubActions => (ecosystem::GITHUB_ACTIONS, None),
+        Manager::GithubActions => (ecosystem::GITHUB_ACTIONS, Some(Source::GitHub)),
     }
 }
 
@@ -512,6 +530,7 @@ pub(crate) fn newest_allowed(
         Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
         Manager::Go => Range::go,
         Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
+        // It names one version: [`crate::workflows::stands_for`].
         Manager::GithubActions => return Err("a reference is no range".into()),
     };
     let mut ranges = Vec::new();

@@ -1,0 +1,52 @@
+[
+ {
+  "name": "v1.5.0",
+  "zipball_url": "https://api.github.com/repos/reviewdog/action-setup/zipball/refs/tags/v1.5.0",
+  "tarball_url": "https://api.github.com/repos/reviewdog/action-setup/tarball/refs/tags/v1.5.0",
+  "commit": {
+   "sha": "d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f",
+   "url": "https://api.github.com/repos/reviewdog/action-setup/commits/d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f"
+  },
+  "node_id": "MDM6UmVmMjg2MDA1NTExOnJlZnMvdGFncy92MS41LjA="
+ },
+ {
+  "name": "v1.5",
+  "zipball_url": "https://api.github.com/repos/reviewdog/action-setup/zipball/refs/tags/v1.5",
+  "tarball_url": "https://api.github.com/repos/reviewdog/action-setup/tarball/refs/tags/v1.5",
+  "commit": {
+   "sha": "d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f",
+   "url": "https://api.github.com/repos/reviewdog/action-setup/commits/d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f"
+  },
+  "node_id": "MDM6UmVmMjg2MDA1NTExOnJlZnMvdGFncy92MS41"
+ },
+ {
+  "name": "v1.3.0",
+  "zipball_url": "https://api.github.com/repos/reviewdog/action-setup/zipball/refs/tags/v1.3.0",
+  "tarball_url": "https://api.github.com/repos/reviewdog/action-setup/tarball/refs/tags/v1.3.0",
+  "commit": {
+   "sha": "3f401fe1d58fe77e10d665ab713057375e39b887",
+   "url": "https://api.github.com/repos/reviewdog/action-setup/commits/3f401fe1d58fe77e10d665ab713057375e39b887"
+  },
+  "node_id": "MDM6UmVmMjg2MDA1NTExOnJlZnMvdGFncy92MS4zLjA="
+ },
+ {
+  "name": "v1.0.0",
+  "zipball_url": "https://api.github.com/repos/reviewdog/action-setup/zipball/refs/tags/v1.0.0",
+  "tarball_url": "https://api.github.com/repos/reviewdog/action-setup/tarball/refs/tags/v1.0.0",
+  "commit": {
+   "sha": "df3bb98462cba736c218a2bc97c5693f01b7b3ea",
+   "url": "https://api.github.com/repos/reviewdog/action-setup/commits/df3bb98462cba736c218a2bc97c5693f01b7b3ea"
+  },
+  "node_id": "MDM6UmVmMjg2MDA1NTExOnJlZnMvdGFncy92MS4wLjA="
+ },
+ {
+  "name": "v1",
+  "zipball_url": "https://api.github.com/repos/reviewdog/action-setup/zipball/refs/tags/v1",
+  "tarball_url": "https://api.github.com/repos/reviewdog/action-setup/tarball/refs/tags/v1",
+  "commit": {
+   "sha": "d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f",
+   "url": "https://api.github.com/repos/reviewdog/action-setup/commits/d8a7baabd7f3e8544ee4dbde3ee41d0011c3a93f"
+  },
+  "node_id": "MDM6UmVmMjg2MDA1NTExOnJlZnMvdGFncy92MQ=="
+ }
+]

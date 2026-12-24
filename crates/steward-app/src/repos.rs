@@ -77,6 +77,10 @@ pub struct Repository {
     /// it an online check sends no name of one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_go_modules: bool,
+    /// Only for a personal one: the actions and reusable workflows its GitHub Actions workflows use are public, which no
+    /// file says. Without it an online check sends no name of one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_github_actions: bool,
     /// Only for a personal one: npm scopes (`@me`) and owners of Go modules (`github.com/me`) whose packages are
     /// public. Without it those of its own packages count as private.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -115,6 +119,9 @@ impl Repository {
         }
         if self.public_go_modules {
             out.push_str(", uses public Go modules");
+        }
+        if self.public_github_actions {
+            out.push_str(", uses public GitHub Actions");
         }
         if !self.public_scopes.is_empty() {
             out.push_str(&format!(", public scopes {}", self.public_scopes.join(" ")));
@@ -192,11 +199,12 @@ impl Repository {
             && (self.public_npm_registry
                 || self.public_pypi
                 || self.public_go_modules
+                || self.public_github_actions
                 || !self.public_scopes.is_empty())
         {
             bail!(
-                "public_npm_registry, public_pypi, public_go_modules and public_scopes are only for a \
-                 personal repository; nothing about a professional one is ever sent"
+                "public_npm_registry, public_pypi, public_go_modules, public_github_actions and \
+                 public_scopes are only for a personal repository; nothing about a professional one is ever sent"
             );
         }
         for (n, s) in self.public_scopes.iter().enumerate() {
@@ -368,6 +376,7 @@ impl Repositories {
             public_npm_registry: false,
             public_pypi: false,
             public_go_modules: false,
+            public_github_actions: false,
             public_scopes: Vec::new(),
         };
         let mut closed = self.list.iter().filter(|r| !r.readable());
@@ -1037,6 +1046,7 @@ mod tests {
             public_npm_registry: false,
             public_pypi: false,
             public_go_modules: false,
+            public_github_actions: false,
             public_scopes: Vec::new(),
         }
     }

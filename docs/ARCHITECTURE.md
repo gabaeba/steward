@@ -83,7 +83,8 @@ with `--env` (default: the one steward runs in). It runs no discovery.
    is read for. For GitHub it holds the repositories known from stored answers.
 2. `run` obeys the plan. Registries and documents are asked first, one thread per host; only
    the main thread writes to the store, and it stores each answer as it
-   arrives, so an interrupted check keeps what it has. Then OSV is asked in
+   arrives, so an interrupted check keeps what it has. Then GitHub is asked for the tags of a repository's actions, since they
+   decide what OSV may be asked about them. Then OSV is asked in
    batches of 100 for the installed and the newer version of each package,
    following every page, and up to 40 advisory records are read
    (`DECISIONS.md`, ADR-021). Last, GitHub is asked for the release notes of newer
@@ -491,7 +492,7 @@ means none. `Repositories::load` is strict: `deny_unknown_fields` on the file an
 field given twice refused, a BOM tolerated, and each entry checked (name, environment, the text of
 the path with `check_path`, `read_offline` only on a professional one, no name or folder twice). Every
 error names the file and the entry's number. `add` and `remove` load the file first and write it
-with `settings::write_atomic`. `public_npm_registry`, `public_pypi`, `public_go_modules` and `public_scopes` are for sending, and refused on a
+with `settings::write_atomic`. `public_npm_registry`, `public_pypi`, `public_go_modules`, `public_github_actions` and `public_scopes` are for sending, and refused on a
 professional entry.
 
 `Repository::readable` is the one decision about whether steward may look into a folder: personal, or
@@ -560,7 +561,7 @@ What may be sent (`steward_app::dependencies`):
    `Named` keeps the settings file, the entries and the options it was made from. `check::run` compares them with
    both files and with the options it is given before the first request (`Named::unchanged`).
 3. `sendable` goes through each package: origin, lock file, the confirmation where a manager's files cannot name the registry
-   (`confirmation`: pnpm, Yarn 2 and later, Poetry, Go), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
+   (`confirmation`: pnpm, Yarn 2 and later, Poetry, Go, GitHub Actions), the owner (`Manager::owner`: npm scope, owner of a Go module), folders that are not the
    repository's, `check.exclude`, a name and a version the registry can have. It gives the package or the
    reason it stays.
 4. The owners that are private in any allowed reading are private for all (`known_owners`), except those an entry's
@@ -585,6 +586,10 @@ plain ranges.
 
 Where single files name the packages (`Manager::by_file`: GitHub Actions), there is one project in the top folder, its members are those files, `Use::kind` is `named`, and what a file names in the place of a version is
 `Package::reference`. `Package::named` is the version or that, and tells the packages of one name apart. `Project::unread` then has GitHub's lock file when there is one.
+
+In a check an action's registry is GitHub (`parse::package_url` gives the address of its tags) and its `Item::version` the reference. `Run::tags` asks for the tags before OSV.dev is asked, in the session that asks for the releases at the end.
+`Reader::is_known` lets a name go to OSV.dev only when GitHub writes it the same way. `workflows::stands_for` works out the version from the tags, and `workflows::covers` with `evidence::Affected::covers` which advisories are about it:
+the record of an advisory keeps what it covers of GitHub Actions (`Advisory::affected`), and one without that, which an earlier steward read, is asked for again. `Reader::read_action` puts it together. `Dependency` then has the reference and the version it stands for.
 
 ## Environment diagnostics (`steward_app::health`, `core::project`)
 

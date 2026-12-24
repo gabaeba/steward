@@ -1,7 +1,11 @@
 //! What online sources said about packages (ADR-021): plain data the online check stores and
 //! classification reads. Every string in it was stripped of control characters and capped.
 
+use std::cmp::Ordering;
+
 use serde::{Deserialize, Serialize};
+
+use crate::version::{Scheme, compare, is_release_tag};
 
 /// The brief's five kinds of statement (section 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -117,8 +121,19 @@ pub struct Releases {
     pub releases: Vec<Release>,
     /// `releases` is not all: older stable ones were left out, or the source gives only the latest.
     pub older_left_out: bool,
-    /// The GitHub repository the registry's own metadata names, as `owner/name`.
+    /// The GitHub repository the registry's own metadata names, as `owner/name`. For an action the way GitHub itself writes
+    /// its name, which can be another one than was asked for.
     pub repository: Option<String>,
+    /// Only for an action: all tags of the answer, also those that are no version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<Tag>,
+}
+
+/// A tag of a Git repository and the commit it is on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tag {
+    pub name: String,
+    pub commit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -194,11 +209,150 @@ pub struct Advisory {
     /// Severities as the source writes them (`HIGH`, `CVSS_V3 CVSS:3.1/AV:N/...`).
     pub severity: Vec<String>,
     pub summary: Option<String>,
+    /// What it covers of GitHub Actions, whose versions OSV.dev cannot compare. Of other ecosystems nothing is kept:
+    /// OSV.dev answers for them. `None`: an earlier steward read the record and did not look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub affected: Option<Vec<Affected>>,
+}
+
+/// The versions of one action that an advisory covers.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Affected {
+    pub package: String,
+    pub ranges: Vec<Vec<Change>>,
+    /// Single ones.
+    pub versions: Vec<String>,
+    /// It has more, which steward cannot read.
+    pub unreadable: bool,
+}
+
+/// Where a range of an advisory begins or ends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    Introduced(String),
+    Fixed(String),
+    LastAffected(String),
+}
+
+impl Affected {
+    /// Whether it covers `version`. `names`: the other tags of the same commit, and the reference that was used.
+    /// `None`: that cannot be told. <https://ossf.github.io/osv-schema/#evaluation>
+    pub fn covers(&self, version: &str, names: &[&str]) -> Option<bool> {
+        let mut known = !self.unreadable;
+        let same = |a: &str, b: &str| compare(Scheme::Tag, a, b) == Some(Ordering::Equal);
+        for listed in &self.versions {
+            if is_release_tag(listed) {
+                if same(listed, version) {
+                    return Some(true);
+                }
+            } else if names.iter().any(|n| !is_release_tag(n) && same(listed, n)) {
+                // `1` is about the tag `v1` as it was then, and it moves.
+                known = false;
+            } else {
+                known &= compare(Scheme::Tag, listed, version).is_some();
+            }
+        }
+        for range in &self.ranges {
+            match in_range(range, version) {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => known = false,
+            }
+        }
+        known.then_some(false)
+    }
+}
+
+fn in_range(range: &[Change], version: &str) -> Option<bool> {
+    let at = |c: &'_ Change| match c {
+        Change::Introduced(v) | Change::Fixed(v) | Change::LastAffected(v) => v.clone(),
+    };
+    // Each with how the version compares to it. From the lowest on, the last one it has reached decides.
+    let mut changes = Vec::new();
+    for c in range {
+        // The schema's `0` comes before every version, also before 0.0.0-beta.
+        let order = match c {
+            Change::Introduced(v) if v == "0" => Ordering::Greater,
+            _ => compare(Scheme::Tag, version, &at(c))?,
+        };
+        changes.push((c, order));
+    }
+    changes
+        .sort_by(|(a, _), (b, _)| compare(Scheme::Tag, &at(a), &at(b)).unwrap_or(Ordering::Equal));
+    let mut inside = false;
+    for (change, order) in changes {
+        match change {
+            Change::Introduced(_) if order.is_ge() => inside = true,
+            Change::Fixed(_) if order.is_ge() => inside = false,
+            Change::LastAffected(_) if order.is_gt() => inside = false,
+            _ => {}
+        }
+    }
+    Some(inside)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As the schema evaluates a record, and "not known" wherever a part of it cannot be read.
+    #[test]
+    fn what_an_advisory_covers_of_an_action() {
+        use Change::{Fixed, Introduced, LastAffected};
+        let from = |v: &str| Introduced(v.into());
+        let ranges = |ranges: Vec<Vec<Change>>| Affected {
+            ranges,
+            ..Affected::default()
+        };
+        let fixed = ranges(vec![vec![from("0"), Fixed("46.0.1".into())]]);
+        let last = ranges(vec![vec![from("4.0.0"), LastAffected("4.1.2".into())]]);
+        // Written in no order, with two parts.
+        let two = ranges(vec![vec![
+            from("5"),
+            Fixed("3.28.3".into()),
+            from("3.26.11"),
+        ]]);
+        let open = ranges(vec![vec![from("2.26.11")]]);
+        let odd = ranges(vec![vec![from("0"), Fixed("next".into())]]);
+        let listed = |v: &str| Affected {
+            versions: vec![v.into()],
+            ..Affected::default()
+        };
+        let more = Affected {
+            unreadable: true,
+            ..fixed.clone()
+        };
+        for (affected, version, names, want) in [
+            (&fixed, "v45.0.9", &[][..], Some(true)),
+            (&fixed, "v46.0.1", &[], Some(false)),
+            (&fixed, "46.0.0", &[], Some(true)),
+            (&fixed, "v0.0.0-beta", &[], Some(true)),
+            (&last, "v3.9.0", &[], Some(false)),
+            (&last, "v4.0.0", &[], Some(true)),
+            (&last, "v4.1.2", &[], Some(true)),
+            (&last, "v4.1.3", &[], Some(false)),
+            (&two, "v3.27.0", &[], Some(true)),
+            (&two, "v4.0.0", &[], Some(false)),
+            (&two, "v5.0.0", &[], Some(true)),
+            (&open, "v9.0.0", &[], Some(true)),
+            (&odd, "v1.0.0", &[], None),
+            (&more, "v45.0.0", &[], Some(true)),
+            (&more, "v47.0.0", &[], None),
+            (&listed("1.2.3"), "v1.2.3", &[], Some(true)),
+            (&listed("1.2.3"), "v1.2.4", &["v1"], Some(false)),
+            // The tag that moves, as it was then. Which commit that was the record does not say.
+            (&listed("1"), "v1.5.0", &["v1", "v1.5"], None),
+            (&listed("1"), "v1.0.0", &[], Some(false)),
+            (&listed("newest"), "v1.0.0", &[], None),
+        ] {
+            assert_eq!(
+                affected.covers(version, names),
+                want,
+                "{affected:?} {version}"
+            );
+        }
+    }
 
     #[test]
     fn a_version_belongs_to_the_longest_matching_line() {

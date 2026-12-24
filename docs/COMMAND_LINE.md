@@ -141,8 +141,8 @@ steward check --refresh             # asks again before the stored answers expir
 | npm, crates.io, PyPI, Go module proxy | The newest version, its release date and withdrawn releases (Go's proxy names none) |
 | Chocolatey community repository | The newest version and its release date, one package every 6 seconds |
 | Node.js, Go and [endoflife.date](https://endoflife.date) | New releases and support dates of Node.js, Go, Python, Java, Rust, .NET and the operating system. These are whole public lists, so no name is sent |
-| [OSV.dev](https://osv.dev) | Security advisories for npm, crates.io, PyPI, Go, Ubuntu and Debian packages |
-| GitHub releases | Release notes, from repositories the registries name; at most 30 requests per check |
+| [OSV.dev](https://osv.dev) | Security advisories for npm, crates.io, PyPI, Go, Ubuntu and Debian packages, and for actions of GitHub Actions |
+| GitHub releases | Release notes, from repositories the registries name, and the tags and releases of actions; at most 30 requests per check |
 | steward's releases | Whether a newer steward exists |
 
 Names of packages that did not come from a public registry stay on the computer
@@ -355,6 +355,10 @@ file names and says that the version is not known. The comment people write behi
 `members` are files. Actions a workflow takes from a folder of the repository (`./.github/actions/setup`) are counted as left out when steward read no file there.
 GitHub's lock file `actions.lock` is named and not read.
 
+After an online check steward says which version a tag or a commit is, `v4 (v4.4.0)` or `commit 3d3c42e5aac5 (v7.0.1)`: the highest version GitHub's tags have on that commit. A branch is no version.
+The newest version, its date and the advisories follow, and "not known" where a source does not say it: where the repository has more than the 100 tags GitHub gives at once,
+where a version has no release, where `actions.lock` decides what a tag is, or where GitHub writes the name in another way than the file, since OSV.dev lists advisories only under the exact name.
+
 `scan` keeps the last reading of each repository in the database. It ends with an error when a
 repository could not be read, after reading the others. From Windows it reads a repository in a WSL
 distro only while the distro is running.
@@ -391,7 +395,8 @@ the `repo` commands, `--repo` and the export with an error that names the entry.
 | `public_npm_registry` | `true` confirms that its projects with pnpm or with Yarn 2 or later use npm's public registry. Only on a personal one |
 | `public_pypi` | `true` confirms that its Poetry projects use PyPI. Only on a personal one |
 | `public_go_modules` | `true` confirms that the modules its Go projects require are public. Only on a personal one |
-| `public_scopes` | npm scopes and owners of Go modules whose packages are public, such as `["@me", "github.com/me"]` for its own. On a host that is not github.com, gitlab.com or bitbucket.org the owner is the host. Only on a personal one |
+| `public_github_actions` | `true` confirms that the actions and reusable workflows its GitHub Actions workflows use are public. Only on a personal one |
+| `public_scopes` | npm scopes and owners of Go modules and actions whose packages are public, such as `["@me", "github.com/me"]` for its own. On a host that is not github.com, gitlab.com or bitbucket.org the owner is the host. Only on a personal one |
 
 When you remove an entry, change its path or take `read_offline` away, its last reading and its marks are deleted by
 the next `repo` command.
@@ -459,7 +464,8 @@ repository and never updates its packages.
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
 says why:
 
-- every action of GitHub Actions: steward asks no source about them;
+- every action of GitHub Actions, until you confirm with `steward repo add --public-github-actions` or in the file that they are public, since no file says it. Also then these stay:
+  actions of the owner of your own Go modules, by the same rules as modules;
 - packages from git, a local folder, a download address or another registry;
 - packages of a project without a lock file;
 - every package of a project with pnpm or with Yarn 2 or later, until you confirm with `steward repo add --public-npm-registry` or in the file

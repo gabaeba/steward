@@ -1313,7 +1313,7 @@ Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2
 9. Direct packages, those a member asks for itself, are asked about at crates.io's index or npm. Direct and
    indirect ones are asked about at OSV.dev: the locked version, and for a direct one also the version its
    label is about. npm's peer dependencies do not make a package direct.
-   GitHub is not asked about them: npm would name a repository for most, and a check has 30 requests there.
+   GitHub is not asked about them: npm would name a repository for most, and a check has 30 requests there. ADR-038 item 12 changes this for actions of GitHub Actions.
    A package that several repositories use, or that is installed too, is one question.
 10. "The newest version the requirement allows" is worked out per lock file, from the requirements of all members
     that use the locked version. As npm and pnpm do, steward takes the version the registry calls the latest when
@@ -1609,3 +1609,17 @@ The files:
 8. An action has the owner a Go module on github.com has: `github.com/me` for `me/tool`. So the rules of ADR-037 item 3 hold for it, and an owner that is private for modules is for actions.
 9. Schema 16 changes no table. An earlier steward cannot read a reading with the new manager, and now says "upgrade steward".
 10. Unity's `Library/PackageCache` is skipped, and no other folder named `Library`: Unity fills it with the packages it downloads, and each showed up as an npm project without a lock file.
+
+The online check:
+
+11. No file proves that an action is public: a workflow can use one of a private repository when that one's settings allow it, and it looks like any other. So actions are of the second kind (ADR-037 item 1), and nothing is sent without
+    `"public_github_actions": true` in the repository's entry. That holds for `actions/checkout` too: one rule, and no list of owners that could be wrong on a GitHub Enterprise Server. With it the name `owner/repository` is sent, and never the path behind it, the tag, branch or commit, or the file.
+    steward knows the owner of a repository's own actions only from its Go modules (item 8). Without any, the confirmation speaks for them too.
+12. GitHub is asked for the tags of an action's repository, one question for each. This changes ADR-032 item 9, which kept GitHub out of a repository's packages: it is the only source, and the names are repositories. A check still makes at most 30 requests to GitHub, for these tags and for release notes together. The tags come first and get about 20 of them: with more actions than that, and one check a day, no release would ever be asked for. What was never asked comes first in the next check.
+13. Only a tag with three numbers is a version. What a file names is the highest version on the same commit: `v4` can be v4.4.0 today, and a commit is what the tags say it is. A branch, a commit without a version and a tag that is gone are "not known". Where `actions.lock` is there, a tag is not known either, since that file decides.
+    The newest version is the highest one GitHub lists that is no pre-release. Its date is that of the release with the same name; without one the label is "Insufficient information" (ADR-021 rule 5).
+14. GitHub gives 100 tags at once, and does not say in which order. In every answer seen the highest came first. With 100 of them only what was found counts: a tag, a commit or a newer version that is there. That something is not there means "not known".
+15. OSV.dev lists advisories for actions and cannot compare their versions: asked about tj-actions/changed-files 45.0.7, which its own record covers, it answers that there is nothing (tried on 2026-12-24, with every way to write the version). So steward asks by name alone and compares the ranges of the records itself, as the OSV schema describes. That is the one exception to ADR-021's rule that steward evaluates no ranges.
+    A range without an end takes the bound GitHub writes beside it (`last_known_affected_version_range`), or every later version of github/codeql-action would look covered. A record that is older than OSV.dev's list says, or that steward cannot read whole, makes it "not known". An advisory about a tag that moves (`["1"]`) does not say which commit it was, so it is "not known" for whoever uses that tag.
+16. OSV.dev is asked about an action only after GitHub has answered, without an account, under exactly the name the file has. A private or mistyped name so never reaches it. It also tells capitals apart (`azure/setup-kubectl` lists nothing, `Azure/setup-kubectl` one advisory), and a renamed repository can have its advisories under either name: under another name its silence would mean nothing. Without GitHub, in an answer or in the settings, advisories are "not known".
+17. An action's reference allows one version. So the label is always about the newest one, and the reason says that the files would have to change. steward changes none.
