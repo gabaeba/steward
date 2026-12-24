@@ -2785,6 +2785,30 @@ fn links_other_kinds_and_nested_repositories_are_left_out_with_why() {
     );
 }
 
+/// Windows, macOS and WSL on a drive of Windows open such a file for the usual name.
+#[test]
+fn a_name_in_other_capitals_is_left_out_and_named() {
+    let s = selection(&[
+        entry("a\nb/PyProject.toml", Kind::File, 1),
+        entry("n/.git", Kind::Git, 0),
+        entry("n/Go.Mod", Kind::File, 1),
+        entry("vendor/Package.json", Kind::File, 1),
+        entry("x/Package.JSON", Kind::File, 1),
+        entry("x/.NVMRC", Kind::File, 1),
+    ]);
+    assert!(s.files.is_empty() && s.unread.is_empty());
+    let why: Vec<&str> = s.left_out.iter().map(|l| l.why.as_str()).collect();
+    assert_eq!(
+        why,
+        [
+            "a path steward does not accept",
+            "another repository; register it by itself to read it",
+            "its name is written with other capitals; steward reads it only when it is written like this",
+        ]
+    );
+    assert_eq!(s.left_out[2].file, "x/package.json");
+}
+
 #[test]
 fn what_is_over_a_limit_is_left_out_and_named() {
     const MIB: u64 = 1024 * 1024;

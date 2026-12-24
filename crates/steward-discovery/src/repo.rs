@@ -650,11 +650,12 @@ pub fn select(entries: &[Entry], withheld: &[String]) -> Selection {
     let withheld = Withheld::new(withheld);
     let (mut good, mut odd) = (Vec::new(), Vec::new());
     for e in entries {
+        let name = file_name(&e.path);
         if relative(&e.path) {
             good.push(e);
-        } else if e.kind != Kind::Git && is_version_file(file_name(&e.path)) {
+        } else if e.kind != Kind::Git && is_version_file(name) {
             odd.push(e.path.as_str());
-        } else if e.kind != Kind::Git && limit(file_name(&e.path)).is_some() {
+        } else if e.kind != Kind::Git && (limit(name).is_some() || other_case(name).is_some()) {
             out.left_out.push(LeftOut::new(shown(&e.path), ODD_PATH));
         }
     }
