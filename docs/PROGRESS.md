@@ -1853,6 +1853,24 @@ The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`
 No dependency update was taken. `inventory` 0.3.29 and the `wasm-bindgen` family were published the same day, and uuid 1.30,
 zbus 6.8 and skrifa 0.50 with read-fonts 0.47 stay back as before. No advisory applies to the versions in use.
 
+The first run, 51684427208 on `a463e7c`, failed in the tests on macOS and Windows and published nothing. One test
+registered a professional repository by the path of the temporary folder. steward keeps such a path as typed, since it looks at
+nothing there, and later reads only a real path; on macOS that folder is behind a link, and on GitHub's Windows runner it has a
+short name. Both conditions were made here, the test failed the same way in each and no other test did, and it now registers the
+real path. The gates in the table were run again with that fix.
+
+Run 51687008197 on `29e79d5` published `v0.3.0` as the latest release 17 min 54 s after it started:
+plan 16 s; builds Linux 7 min 16 s, Windows 8 min 34 s, macOS 4 min 39 s, after 10 min of waiting for a runner; sign 1 min 7 s;
+verify 1 min 2 s; release 38 s. Its tests passed on all three: Linux 640 (2 ignored), Windows 640 (4 ignored), macOS 638 (2
+ignored). It holds the ten packages, a `.minisig` for each and `latest.json` naming 0.3.0 with ten signatures.
+
+Checked afterwards on this PC:
+
+- The downloaded Windows zip, NSIS setup and `latest.json` match the SHA-256 GitHub shows.
+- The zip's `steward --version` says 0.3.0 and its `steward update --check` says it is the latest.
+- The 0.2.0 zip's `steward update --check` named 0.3.0. The update was not installed, no 0.3.0 installer was run on any
+  system, and the 0.3.0 window was not opened. The pages other than Repositories had no click test after milestone 6b.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
