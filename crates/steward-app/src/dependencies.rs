@@ -20,6 +20,7 @@ use crate::check::{CheckOptions, NotAsked};
 use crate::repos::{self, Repositories, Repository};
 use crate::settings::Settings;
 
+const PRE_RELEASE: &str = "the locked version is a pre-release, and steward keeps only releases";
 const OTHER_SETTINGS: &str = "the settings changed since the list was made; run the check again";
 
 /// A reading older than this is shown with the advice to read the repository again.
@@ -513,6 +514,13 @@ pub(crate) fn newest_allowed(
             ));
         };
         let range = read(text).ok_or_else(|| format!("{text:?} is not a version range"))?;
+        // Python's tools take a pre-release where a package has nothing else.
+        if manager.scheme() == Scheme::Pep440
+            && is_prerelease(manager.scheme(), locked) == Some(true)
+            && range.allows(locked) != Some(true)
+        {
+            return Err(PRE_RELEASE.into());
+        }
         // A lock file and a manifest of different states, or a version the manifest overrides.
         if range.allows(locked) != Some(true) {
             return Err(format!(
@@ -539,9 +547,7 @@ pub(crate) fn newest_allowed(
     let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
         Some(r) => Ok(r.version.clone()),
-        None if is_prerelease(scheme, locked) == Some(true) => {
-            Err("the locked version is a pre-release, and steward keeps only releases".into())
-        }
+        None if is_prerelease(scheme, locked) == Some(true) => Err(PRE_RELEASE.into()),
         None => Ok(locked.to_string()),
     }
 }
@@ -688,6 +694,9 @@ mod tests {
                 assert_eq!(got.as_deref(), Ok(want), "{locked} {requirement}");
             }
         }
+
+        let got = newest_allowed(&python, Manager::Uv, "2.5b1", &uses(&["*"]));
+        assert_eq!(got, Err(PRE_RELEASE.into()));
 
         // With nothing else to install, one its source advises against.
         let given_up = releases("1.5.0", &["1.5.0!", "1.2.0!"]);

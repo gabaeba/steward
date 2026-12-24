@@ -1382,7 +1382,7 @@ mod tests {
         let uv = "version = 1\n[[package]]\nname = \"requests\"\nversion = \"2.32.5\"\n\
                   source = { registry = \"https://pypi.org/simple\" }\n[[package]]\nname = \"inner\"\n\
                   version = \"1.0\"\nsource = { registry = \"https://pypi.acme.example/simple\" }\n";
-        let poetry = "[[package]]\nname = \"requests\"\nversion = \"2.31.0\"\n\
+        let poetry = "[[package]]\nname = \"requests\"\nversion = \"2.32.5\"\n\
                       [metadata]\nlock-version = \"2.1\"\n";
         let top = "[project]\ndependencies = [\"Requests>=2.31\"]\n";
         let files = [
@@ -1433,6 +1433,11 @@ mod tests {
         s.write();
         assert_eq!(online(&s, 0, "requests"), None);
         assert!(online(&s, 1, "inner").is_some());
+        // The same package in the same folder, for two tools.
+        let updates = s.load(Some("sci")).opened.unwrap().updates.unwrap();
+        let names = updates.items.iter().map(crate::model::update_control_name);
+        let names: HashSet<String> = names.collect();
+        assert_eq!((updates.items.len(), names.len()), (2, 2), "{names:?}");
     }
 
     /// The list is the command's: one repository, no environment, the settings as their file has them.

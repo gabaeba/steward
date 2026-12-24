@@ -449,7 +449,7 @@ too. `updates` and `explain` contact nothing.
 For a package your projects ask for themselves steward shows the newest version their requirements allow, the
 newest of all, whether the locked version was withdrawn or deprecated, and the advisories that cover it. For the
 packages that only other packages need it asks OSV.dev alone, for their advisories. npm's peer dependencies
-count as such. steward never changes a
+count as such. For Python and Rust projects steward does not look at which Python or Rust a newer version needs. steward never changes a
 repository and never updates its packages.
 
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list

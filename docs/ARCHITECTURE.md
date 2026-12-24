@@ -491,7 +491,7 @@ means none. `Repositories::load` is strict: `deny_unknown_fields` on the file an
 field given twice refused, a BOM tolerated, and each entry checked (name, environment, the text of
 the path with `check_path`, `read_offline` only on a professional one, no name or folder twice). Every
 error names the file and the entry's number. `add` and `remove` load the file first and write it
-with `settings::write_atomic`. `public_npm_registry`, `public_go_modules` and `public_scopes` are for sending, and refused on a
+with `settings::write_atomic`. `public_npm_registry`, `public_pypi`, `public_go_modules` and `public_scopes` are for sending, and refused on a
 professional entry.
 
 `Repository::readable` is the one decision about whether steward may look into a folder: personal, or
@@ -573,7 +573,7 @@ there can be more npm scopes, because one of npm's, pnpm's or Yarn's files, a fo
 `Reading::module_owners_unknown`: the same for Go, from its own files, and when a `go.work` uses a folder whose `go.mod` was not read. `Reading::reader`: which reader made it; an older one can lack owners (`Reading::outdated`). `Project::covers_others`:
 for Cargo a crate from outside the lock file's folder, or one whose needs its manifest does not declare (a twin of
 the same name and version elsewhere); for npm, pnpm and Yarn a folder outside the repository, a package from a local
-folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Python a folder outside or a file as source, for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
+folder or tarball, or an entry steward cannot use, but not a pnpm link, which brings nothing into the lock file; for Python a folder outside or any file on this computer, for Go a `replace` with a folder outside the repository, also one of another module in its workspace. `Project::unread`: folders of the repository in the lock file of npm, pnpm or
 Yarn 2 and later whose `package.json` was not read, folders in Python's lock files whose `pyproject.toml` was not, and folders a `replace` names whose `go.mod` was not.
 
 `Origin` says where a package came from. `Public` needs a lock file that names exactly one of

@@ -3104,7 +3104,6 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
             "source = { registry = \"https://pypi.acme.example/simple\" }",
             &all[..],
         ),
-        ("source = { registry = \"../wheels\" }", &all),
         ("source = { git = \"https://a.example/x#1\" }", &all),
         ("source = { url = \"https://a.example/x.whl\" }", &all),
         ("source = { new = \"form\" }", &all),
@@ -3114,6 +3113,7 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
             &all,
         ),
         // With one of these the others can be what it needs.
+        ("source = { registry = \"../wheels\" }", &all[1..]),
         ("source = { path = \"x.whl\" }", &all[1..]),
         ("source = { editable = \"../x\" }", &all[1..]),
         ("source = { editable = \"x\" }", &all[1..]),
@@ -3139,6 +3139,20 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         sent(&[("uv.lock", &plain), ("pyproject.toml", proxy)]),
         [""; 0]
     );
+    // uv takes that setting from a folder above too. One beside or below it says nothing.
+    let below = [("x/uv.lock", plain.as_str()), ("x/pyproject.toml", "")];
+    assert_eq!(
+        sent(&[&below[..], &[("pyproject.toml", proxy)]].concat()),
+        [""; 0]
+    );
+    for elsewhere in ["y/pyproject.toml", "x/lib/pyproject.toml"] {
+        assert_eq!(sent(&[&below[..], &[(elsewhere, proxy)]].concat()), all);
+    }
+    // A member that was read asks for it, and the top was not read, so nobody knows of a proxy.
+    let member = plain.replace("virtual = \".\"", "editable = \"lib\"");
+    let files = [("uv.lock", member.as_str()), ("lib/pyproject.toml", "")];
+    assert_eq!(sent(&files), [""; 0]);
+    assert_eq!(sent(&[&files[..], &[("pyproject.toml", "")]].concat()), all);
 
     let pylock = |fields: &str| {
         format!(
@@ -3173,6 +3187,25 @@ fn a_package_of_uv_is_sent_only_by_its_index() {
         [""; 0],
         "without its pyproject.toml"
     );
+    let proxied = format!("{}{proxy}", top.1);
+    let files = [("pylock.toml", pylock("")), ("pyproject.toml", proxied)];
+    let files = files.each_ref().map(|(f, t)| (*f, t.as_str()));
+    assert_eq!(sent(&files), [""; 0]);
+    // A file or a folder on this computer can need the others: nobody asks for `deep` here.
+    for fields in [
+        "wheels = [{ path = \"x.whl\" }]",
+        "sdist = { path = \"x.tar.gz\" }",
+        "archive = { url = \"file:///home/me/x.whl\" }",
+        "archive = { path = \"x.zip\" }",
+        "vcs = { type = \"git\", path = \"../x\" }",
+    ] {
+        let deep = "[[packages]]\nname = \"deep\"\nversion = \"1.0.0\"\nindex = \"https://pypi.org/simple\"\n";
+        let lock = pylock(fields) + deep;
+        assert_eq!(sent(&[("pylock.toml", &lock), top]), all[1..], "{fields}");
+    }
+    let deep =
+        "[[packages]]\nname = \"deep\"\nversion = \"1.0.0\"\nindex = \"https://pypi.org/simple\"\n";
+    assert_eq!(sent(&[("pylock.toml", &(pylock("") + deep)), top]), all);
 }
 
 /// poetry.lock names an index only when it is not PyPI, so nothing is sent without the confirmation, and with it only

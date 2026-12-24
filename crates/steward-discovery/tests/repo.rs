@@ -762,6 +762,41 @@ fn only_pypi_with_files_of_pypi_is_public_in_a_lock_file_of_uv() {
             "sdist = { path = \"x.tar.gz\" }",
             Origin::Url,
         ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "sdist = { url = \"https://files.pythonhosted.org/x\", path = \"x.tar.gz\" }",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "sdist = [{ url = \"https://acme.example/x.tar.gz\" }]",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "wheels = { url = \"https://acme.example/x.whl\" }",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\"",
+            "wheels = [\"https://files.pythonhosted.org/x.whl\"]",
+            Origin::Url,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\", path = \"x.whl\"",
+            good,
+            Origin::Unnamed,
+        ),
+        (
+            "registry = \"https://pypi.org/simple\", url = \"https://acme.example/x.whl\"",
+            good,
+            Origin::Unnamed,
+        ),
+        (
+            "url = \"https://acme.example/x.zip\", subdirectory = \"x\"",
+            "",
+            Origin::Url,
+        ),
         ("git = \"https://a.example/x?rev=1#1\"", "", Origin::Git),
         (
             "url = \"https://files.pythonhosted.org/x.whl\"",
@@ -773,7 +808,7 @@ fn only_pypi_with_files_of_pypi_is_public_in_a_lock_file_of_uv() {
         let lock = format!(
             "version = 1\n[[package]]\nname = \"x\"\nversion = \"1.0.0\"\nsource = {{ {source} }}\n{files}\n"
         );
-        let r = parsed(&[("uv.lock", &lock)]);
+        let r = parsed(&[("uv.lock", &lock), ("pyproject.toml", "")]);
         assert_eq!(r.projects[0].packages[0].origin, origin, "{source} {files}");
         // An index the project puts in the place of PyPI answers under its name.
         if origin == Origin::Public {
@@ -920,7 +955,8 @@ fn a_pylock_file_package_by_package() {
             .map(|p| (p.name.as_str(), p.origin))
             .collect();
         assert_eq!(all, [("x", origin)], "{fields}");
-        let other = matches!(origin, Origin::Path);
+        // A wheel on this computer brings what it needs along too.
+        let other = origin == Origin::Path || fields.contains("path = \"x.whl\"");
         let p = &r.projects[0];
         assert_eq!(p.covers_others || !p.unread.is_empty(), other, "{fields}");
     }
@@ -983,6 +1019,15 @@ r = "*"
             .projects
             .is_empty()
     );
+}
+
+/// A lock file and a manifest of different states: what is asked for is told, though the locked version is outside it.
+#[test]
+fn a_requirement_that_does_not_fit_the_locked_version_is_kept() {
+    let lock = "[[package]]\nname = \"a\"\nversion = \"2.1\"\n[metadata]\nlock-version = \"2.1\"\n";
+    let top = "[tool.poetry.dependencies]\na = \"^1.0\"\n";
+    let r = parsed(&[("poetry.lock", lock), ("pyproject.toml", top)]);
+    assert_eq!(lines(&r.projects[0]), ["a 2.1 Unnamed .:normal:^1.0"]);
 }
 
 /// Three lock files in one folder are three projects, each with its own packages.
@@ -2022,6 +2067,38 @@ fn hostile_sizes_are_bounded() {
         left_out(&r),
         ["package-lock.json: more than 100000 packages"]
     );
+
+    // A version of eight megabytes, compared with every requirement, and many members beside many packages.
+    let long = "1.".repeat(4 << 20);
+    let lock = format!(
+        "[[package]]\nname = \"a\"\nversion = \"{long}1\"\n[metadata]\nlock-version = \"2.1\"\n"
+    );
+    let top = format!(
+        "[project]\ndependencies = [{}]\n",
+        "\"a>=1\",".repeat(1_900)
+    );
+    let started = std::time::Instant::now();
+    let r = read(&[
+        ("poetry.lock", &lock[..lock.len() - 1]),
+        ("pyproject.toml", &top),
+    ]);
+    assert!(
+        r.projects
+            .iter()
+            .all(|p| p.packages.iter().all(|p| p.version.is_none()))
+    );
+    let members: String = (0..20_000)
+        .map(|i| {
+            format!(
+                "[[package]]\nname = \"m{i}\"\nversion = \"1\"\nsource = {{ editable = \"a/{i}\" }}\n\
+                 [package.metadata]\nrequires-dist = [{{ name = \"none\" }}]\n\
+                 [[package]]\nname = \"p{i}\"\nversion = \"1\"\nsource = {{ registry = \"x\" }}\n"
+            )
+        })
+        .collect();
+    let r = read(&[("uv.lock", &format!("version = 1\n{members}"))]);
+    assert_eq!(r.projects[0].members.len(), 20_000);
+    assert!(started.elapsed().as_secs() < 20, "{:?}", started.elapsed());
 
     // One package in many versions, asked for many times: each with every one of them.
     let versions: String = (0..200)
