@@ -17,7 +17,7 @@ use serde::Serialize;
 use steward_core::evidence::{
     Advisory, AdvisoryRef, Evidence, EvidenceKind, Facts, Lines, ReleaseLine, Releases, Subject,
 };
-use steward_core::repo::{Manager, Use, scope};
+use steward_core::repo::{Manager, Use};
 use steward_core::text::{clean, format_day, parse_utc};
 use steward_core::version::{Scheme, compare, is_major, is_prerelease};
 use steward_core::{CapabilityStatus, Component, OsInfo, ScanReport, ecosystem};
@@ -591,7 +591,7 @@ fn dependency_items(named: &Named) -> Vec<Item> {
                 ecosystem: ecosystem.to_string(),
                 package: p.name.clone(),
                 version: p.version.clone(),
-                scheme: Scheme::Semver,
+                scheme: p.manager.scheme(),
                 registry: (!p.used_by.is_empty()).then_some(source),
                 candidate: None,
                 origin: None,
@@ -2243,12 +2243,12 @@ pub fn disclosure_text(plan: &Plan) -> String {
     let names = contacted.iter().flat_map(|d| &d.asks).any(|a| !a.fresh);
     if names && plan.items.iter().any(|i| i.used.is_some()) {
         out.push_str(LOOKS_PUBLIC);
-        let scoped = |i: &Item| i.used.is_some() && scope(&i.package).is_some();
+        let owner = |i: &Item| Some(i.used.as_ref()?.manager.owner(&i.package)?.len());
         let unknown = &plan.named.scopes_unknown;
-        if !unknown.is_empty() && plan.items.iter().any(scoped) {
+        if !unknown.is_empty() && plan.items.iter().any(|i| owner(i).is_some()) {
             out.push_str(&format!(
-                "steward does not know every private npm scope of {}: not read, not completely, or a \
-                 registry stands in for npm's.\n",
+                "steward does not know every npm scope and owner of Go modules that is private to {}: not \
+                 read, not completely, by an earlier steward, or a registry stands in for npm's.\n",
                 unknown.join(", ")
             ));
         }

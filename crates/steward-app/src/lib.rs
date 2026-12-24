@@ -679,6 +679,7 @@ mod tests {
             kind,
             read_offline: false,
             public_npm_registry: false,
+            public_go_modules: false,
             public_scopes: Vec::new(),
         };
         let registered = repos::Repositories {
@@ -689,7 +690,7 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered, &files::Files::default()).unwrap();
-        assert_eq!(doc["schema_version"], 14);
+        assert_eq!(doc["schema_version"], 15);
         assert_eq!(
             doc["repositories"],
             json!([{

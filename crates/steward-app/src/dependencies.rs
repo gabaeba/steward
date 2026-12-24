@@ -10,8 +10,8 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use steward_core::evidence::{Release, Releases};
 use steward_core::range::Range;
-use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, scope};
-use steward_core::version::{Scheme, compare, is_prerelease};
+use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use};
+use steward_core::version::{compare, is_prerelease};
 use steward_core::{ecosystem, text};
 use steward_online::{Source, parse};
 use steward_store::Store;
@@ -30,7 +30,8 @@ const OLD_READING_MS: i64 = 24 * 3600 * 1000;
 pub struct Named {
     made_from: Option<MadeFrom>,
     pub repositories: Vec<Chosen>,
-    /// Registered repositories whose private npm scopes steward does not know, or not all of them.
+    /// Registered repositories whose own npm scopes and owners of Go modules steward does not know, or not all of
+    /// them.
     pub scopes_unknown: Vec<String>,
 }
 
@@ -244,38 +245,40 @@ fn sendable(
     let (_, source) = registry(project.manager);
     match package.origin {
         Origin::Public | Origin::Unnamed => {}
-        Origin::Registry | Origin::Git | Origin::Url | Origin::Path => {
+        Origin::Registry | Origin::Git | Origin::Url | Origin::Path | Origin::Replaced => {
             return Err(format!("from {}", package.origin.text()));
         }
     }
     let Some(version) = package.version.as_ref().filter(|_| project.lock.is_some()) else {
         return Err("without a lock file, which would say its version and where it is from".into());
     };
-    // About every name from a pnpm project, also where an address in its lock file looks public.
-    if project.manager == Manager::Pnpm && !entry.public_npm_registry {
-        return Err(
-            "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
-             in the repository's entry of repositories.json would confirm npm's public one"
-                .into(),
-        );
+    match confirmation(entry, project.manager) {
+        // Every name, also where an address in the lock file looks public.
+        Some(Err(why)) => return Err(why.into()),
+        None if package.origin == Origin::Unnamed => return Err(package.origin.text().into()),
+        _ => {}
     }
-    if project.manager != Manager::Pnpm && package.origin == Origin::Unnamed {
-        return Err(package.origin.text().into());
-    }
-    if let Some(scope) = scope(&package.name).filter(|s| !entry.frees(s)) {
-        if private.contains(&scope.to_lowercase()) {
-            return Err(
+    let owner = project.manager.owner(&package.name);
+    if let Some(owner) = owner.filter(|o| !entry.frees(o)) {
+        let (own, unknown) = match project.manager {
+            Manager::Go => (
+                "of the owner of a registered repository's own modules, which counts as private unless \
+                 \"public_scopes\" in this repository's entry names it",
+                "of an owner that can be the repository's own: not every file that names one was read, or a \
+                 workspace uses a folder that was not; \"public_scopes\" in this repository's entry can name it",
+            ),
+            _ => (
                 "in the npm scope of a registered repository's own packages, which counts as private \
-                 unless \"public_scopes\" in this repository's entry names it"
-                    .into(),
-            );
+                 unless \"public_scopes\" in this repository's entry names it",
+                "in an npm scope that can be the repository's own: not every file that names one was read, \
+                 or a registry stands in for npm's; \"public_scopes\" in this repository's entry can name it",
+            ),
+        };
+        if private.contains(&owner.to_lowercase()) {
+            return Err(own.into());
         }
         if scopes_unknown {
-            return Err(
-                "in an npm scope that can be the repository's own: not every file that names one was read, \
-                 or a registry stands in for npm's; \"public_scopes\" in this repository's entry can name it"
-                    .into(),
-            );
+            return Err(unknown.into());
         }
     }
     // Such a folder can be a professional project, and the lock file does not say whose the packages are
@@ -295,7 +298,7 @@ fn sendable(
     if parse::package_url(source, &package.name).is_none() {
         return Err("not a name its registry could have".into());
     }
-    if compare(Scheme::Semver, version, version).is_none() {
+    if compare(project.manager.scheme(), version, version).is_none() {
         return Err("the locked version cannot be read".into());
     }
     Ok(Locked {
@@ -307,8 +310,30 @@ fn sendable(
     })
 }
 
-/// The npm scopes, in lower case, that are the own ones of some registered repository and that its entry
-/// does not call public. Every reading counts, named in the check or not and also of professional
+/// For a manager whose lock file cannot say which registry a package is from: whether the entry confirms the
+/// public one, or why nothing is sent without that. `None`: the lock file has to prove it, whatever the entry says.
+fn confirmation(
+    entry: &Repository,
+    manager: Manager,
+) -> Option<std::result::Result<(), &'static str>> {
+    let (confirmed, why) = match manager {
+        Manager::Cargo | Manager::Npm => return None,
+        Manager::Pnpm => (
+            entry.public_npm_registry,
+            "registry not known: pnpm's lock file does not say it, and \"public_npm_registry\": true \
+             in the repository's entry of repositories.json would confirm npm's public one",
+        ),
+        Manager::Go => (
+            entry.public_go_modules,
+            "not known to be public: Go's files do not say it, and \"public_go_modules\": true in the \
+             repository's entry of repositories.json would confirm it",
+        ),
+    };
+    Some(if confirmed { Ok(()) } else { Err(why) })
+}
+
+/// The npm scopes and owners of Go modules, in lower case, that are the own ones of some registered repository
+/// and that its entry does not call public. Every reading counts, named in the check or not and also of professional
 /// repositories that may be read: a private package stays private where another repository uses it. With
 /// them the names of the repositories that have no such reading or one that does not tell all scopes.
 fn private_scopes(repos: &Repositories, store: &Store) -> Result<(HashSet<String>, Vec<String>)> {
@@ -331,6 +356,7 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Source) {
     match manager {
         Manager::Cargo => (ecosystem::CRATES_IO, Source::CratesIo),
         Manager::Npm | Manager::Pnpm => (ecosystem::NPM, Source::Npm),
+        Manager::Go => (ecosystem::GO, Source::GoProxy),
     }
 }
 
@@ -428,6 +454,7 @@ pub(crate) fn newest_allowed(
     let read = match manager {
         Manager::Cargo => Range::cargo,
         Manager::Npm | Manager::Pnpm => Range::npm,
+        Manager::Go => Range::go,
     };
     let mut ranges = Vec::new();
     for u in used_by {
@@ -450,19 +477,21 @@ pub(crate) fn newest_allowed(
     let allowed = |r: &&Release| ranges.iter().all(|x| x.allows(&r.version) == Some(true));
     let good = |r: &&Release| r.withdrawn.is_none();
     let of = || releases.releases.iter().filter(allowed);
-    let order = |r: &Release| compare(Scheme::Semver, &r.version, locked);
+    let scheme = manager.scheme();
+    let order = |r: &Release| compare(scheme, &r.version, locked);
     let latest = of().find(|r| Some(&r.version) == releases.latest.as_ref());
     let latest = latest.filter(|r| order(r).is_some_and(std::cmp::Ordering::is_ge));
     // Newest first.
     let best = latest.filter(good).or_else(|| of().find(good));
-    if best.is_none() && releases.older_left_out {
+    // Go's proxy names only the latest. When that is older than the locked one, there is nothing to move to.
+    if best.is_none() && releases.older_left_out && manager != Manager::Go {
         return Err("its releases are older than the ones steward keeps".into());
     }
     let newer = |r: &&Release| order(r).is_some_and(std::cmp::Ordering::is_gt);
-    let deprecated = || of().next().filter(|_| manager != Manager::Cargo);
+    let deprecated = || of().next().filter(|_| registry(manager).1 == Source::Npm);
     match best.or_else(deprecated).filter(newer) {
         Some(r) => Ok(r.version.clone()),
-        None if is_prerelease(Scheme::Semver, locked) == Some(true) => {
+        None if is_prerelease(scheme, locked) == Some(true) => {
             Err("the locked version is a pre-release, and steward keeps only releases".into())
         }
         None => Ok(locked.to_string()),
@@ -539,6 +568,31 @@ mod tests {
         ] {
             let got = newest_allowed(&tagged, Npm, locked, &uses(&[requirement]));
             assert_eq!(got.as_deref(), Ok(want), "{locked} {requirement}");
+        }
+
+        // Go's proxy names the latest version alone, and any newer one of a module fits.
+        let latest = |v: &str| Releases {
+            older_left_out: true,
+            ..releases(v, &[v])
+        };
+        for (latest, locked, want) in [
+            (latest("v1.9.0"), "v1.2.0", "v1.9.0"),
+            (latest("v1.9.0"), "v1.9.0", "v1.9.0"),
+            // Its author withdrew the newer one.
+            (latest("v1.9.0"), "v1.9.1", "v1.9.1"),
+            (
+                latest("v0.1.0"),
+                "v0.0.0-20240102030405-abcdefabcdef",
+                "v0.1.0",
+            ),
+        ] {
+            let got = newest_allowed(
+                &latest,
+                Manager::Go,
+                locked,
+                &uses(&[&format!(">={locked}")]),
+            );
+            assert_eq!(got.as_deref(), Ok(want), "{locked}");
         }
 
         // With nothing else to install, one its source advises against.

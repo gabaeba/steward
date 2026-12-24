@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize};
-use steward_core::repo::Reading;
+use steward_core::repo::{Reading, module_owner};
 use steward_core::text::{clean, now_ms};
 use steward_discovery::exec::{Exec, WslExec};
 use steward_discovery::repo::{
     check_path, host_folder, made_without, read_host, read_wsl, wsl_folder,
 };
 use steward_discovery::wsl::WslDistro;
+use steward_online::{Source, parse};
 use steward_store::{Store, StoredReading};
 
 use crate::authorize::check_environment;
@@ -68,8 +69,12 @@ pub struct Repository {
     /// not say. Without it an online check sends no name from them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_npm_registry: bool,
-    /// Only for a personal one: npm scopes (`@me`) whose packages are public. Without it those of its own
-    /// packages count as private.
+    /// Only for a personal one: the modules its Go projects require are public, which no file of Go's says. Without
+    /// it an online check sends no name of one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub public_go_modules: bool,
+    /// Only for a personal one: npm scopes (`@me`) and owners of Go modules (`github.com/me`) whose packages are
+    /// public. Without it those of its own packages count as private.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub public_scopes: Vec<String>,
 }
@@ -100,6 +105,9 @@ impl Repository {
         }
         if self.public_npm_registry {
             out.push_str(", uses npm's public registry");
+        }
+        if self.public_go_modules {
+            out.push_str(", uses public Go modules");
         }
         if !self.public_scopes.is_empty() {
             out.push_str(&format!(", public scopes {}", self.public_scopes.join(" ")));
@@ -174,16 +182,21 @@ impl Repository {
             bail!("read_offline is only for a professional repository; a personal one is read");
         }
         if self.kind == Kind::Professional
-            && (self.public_npm_registry || !self.public_scopes.is_empty())
+            && (self.public_npm_registry
+                || self.public_go_modules
+                || !self.public_scopes.is_empty())
         {
             bail!(
-                "public_npm_registry and public_scopes are only for a personal repository; nothing \
-                 about a professional one is ever sent"
+                "public_npm_registry, public_go_modules and public_scopes are only for a personal \
+                 repository; nothing about a professional one is ever sent"
             );
         }
         for (n, s) in self.public_scopes.iter().enumerate() {
             if !valid_scope(s) {
-                bail!("public_scopes must name npm scopes such as \"@me\", not {s:?}");
+                bail!(
+                    "public_scopes must name npm scopes such as \"@me\", or owners of Go modules such as \
+                     \"github.com/me\" or, on a host that is not shared, \"go.example.com\", not {s:?}"
+                );
             }
             if self.public_scopes[..n]
                 .iter()
@@ -195,7 +208,7 @@ impl Repository {
         Ok(())
     }
 
-    /// Whether its entry says that this npm scope of its own packages is public.
+    /// Whether its entry says that this owner of its own packages, an npm scope for example, is public.
     pub(crate) fn frees(&self, scope: &str) -> bool {
         self.public_scopes
             .iter()
@@ -235,7 +248,11 @@ impl Repository {
 }
 
 fn valid_scope(scope: &str) -> bool {
-    let name = scope.strip_prefix('@').unwrap_or_default();
+    let Some(name) = scope.strip_prefix('@') else {
+        // As a module's owner is worked out, or it would free nothing. A shared host alone is nobody's.
+        return module_owner(&format!("{scope}/x")) == Some(scope)
+            && parse::package_url(Source::GoProxy, scope).is_some();
+    };
     (1..=200).contains(&name.len())
         && !name.starts_with('.')
         && name
@@ -341,6 +358,7 @@ impl Repositories {
             kind: Kind::Personal,
             read_offline: false,
             public_npm_registry: false,
+            public_go_modules: false,
             public_scopes: Vec::new(),
         };
         let mut closed = self.list.iter().filter(|r| !r.readable());
@@ -683,11 +701,16 @@ mod tests {
         };
         write(&format!(
             "{good}, {}",
-            other(r#", "public_npm_registry": true, "public_scopes": ["@me", "@my.org-1"]"#)
+            other(
+                r#", "public_npm_registry": true, "public_go_modules": true,
+                    "public_scopes": ["@me", "@my.org-1", "github.com/me", "go.me.example"]"#
+            )
         ));
         let list = Repositories::load(&file).unwrap().list;
         assert!(!list[0].public_npm_registry && list[0].public_scopes.is_empty());
+        assert!(!list[0].public_go_modules && list[1].public_go_modules);
         assert!(list[1].public_npm_registry && list[1].frees("@Me") && !list[1].frees("@my"));
+        assert!(list[1].frees("github.com/Me") && !list[1].frees("github.com/m"));
 
         for (entry, says) in [
             (
@@ -727,6 +750,10 @@ mod tests {
                 "only for a personal repository",
             ),
             (
+                with(r#""read_offline": true"#, r#""public_go_modules": true"#),
+                "only for a personal repository",
+            ),
+            (
                 other(r#", "public_npm_registry": "true""#),
                 "expected a boolean",
             ),
@@ -746,6 +773,23 @@ mod tests {
             ),
             (other(r#", "public_scopes": ["@*"]"#), "npm scopes such as"),
             (other(r#", "public_scopes": ["@"]"#), "npm scopes such as"),
+            // None of these is what the owner of a module can be.
+            (
+                other(r#", "public_scopes": ["github.com"]"#),
+                "npm scopes such as",
+            ),
+            (
+                other(r#", "public_scopes": ["github.com/me/x"]"#),
+                "npm scopes such as",
+            ),
+            (
+                other(r#", "public_scopes": ["go.me.example/x"]"#),
+                "npm scopes such as",
+            ),
+            (
+                other(r#", "public_scopes": ["github.com/"]"#),
+                "npm scopes such as",
+            ),
             (
                 other(r#", "public_scopes": ["@me", "@Me"]"#),
                 "names @Me twice",
@@ -977,6 +1021,7 @@ mod tests {
             kind,
             read_offline: false,
             public_npm_registry: false,
+            public_go_modules: false,
             public_scopes: Vec::new(),
         }
     }

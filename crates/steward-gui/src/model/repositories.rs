@@ -420,14 +420,11 @@ pub fn used(u: &Use) -> String {
 
 /// `cargo · Cargo.lock (format 4) · 782 packages, 66 direct`.
 pub fn project_about(p: &Project) -> String {
-    let lock = match &p.lock {
-        Some(l) => format!("{} (format {})", l.file, l.version),
-        None => "no lock file read: only what the manifests declare".into(),
-    };
     let n = plural(p.packages.len(), "package", "packages");
     format!(
-        "{} · {lock} · {n}, {} direct",
+        "{} · {} · {n}, {} direct",
         p.manager.as_str(),
+        p.lock_text(),
         p.direct()
     )
 }
@@ -456,8 +453,8 @@ pub fn project_facts(p: &Project) -> Vec<Known> {
 pub fn package_facts(o: &Opened, project: &Project, p: &Package) -> Vec<Known> {
     let members: Vec<String> = p.used_by.iter().map(used).collect();
     let mut from = capitalized(p.origin.text());
-    if p.in_own_scope(&o.read.reading.own_scopes) {
-        from.push_str(", in a scope of the repository's own");
+    if let Some(own) = p.own(project.manager, &o.read.reading.own_scopes) {
+        from.push_str(&format!(", {own}"));
     }
     let mut out = vec![
         ("Version", version(p).to_string(), true),
@@ -1319,6 +1316,58 @@ mod tests {
             project_about(&r.projects[0]),
             "npm · package-lock.json (format 3) · 4 packages, 2 direct"
         );
+    }
+
+    /// The files of each ecosystem from their text to the words of the page: what was read, why a name stays and
+    /// what an entry changes about that.
+    #[test]
+    fn go_modules_say_why_they_stay() {
+        let mut s = Setup::new();
+        let file = "module github.com/me/srv\ngo 1.26.5\nrequire (\n\tgithub.com/me/own v1.0.0\n\t\
+                    golang.org/x/text v0.33.0\n\tx.example/fork v1.0.0\n\t\
+                    golang.org/x/sys v0.40.0 // indirect\n)\n\
+                    replace x.example/fork => github.com/me/fork v1.0.1\n";
+        let read = steward_discovery::repo::parse(&[("srv/go.mod".into(), file.into())]);
+        s.add("srv", "host", personal(), Some(read));
+        let facts = |s: &Setup, name: &str| -> Vec<(&'static str, String)> {
+            let o = s.load(Some("srv")).opened.unwrap();
+            let project = &o.read.reading.projects[0];
+            let package = project.packages.iter().find(|p| p.name == name).unwrap();
+            let all = package_facts(&o, project, package).into_iter();
+            all.map(|(what, value, _)| (what, value)).collect()
+        };
+        let of = |facts: &[(&'static str, String)], what: &str| -> String {
+            let found = facts.iter().find(|(w, _)| *w == what);
+            found.map(|(_, v)| v.clone()).unwrap_or_default()
+        };
+        let text = facts(&s, "golang.org/x/text");
+        assert_eq!(of(&text, "Version"), "v0.33.0");
+        assert_eq!(of(&text, "Asked for by"), "srv: >=v0.33.0 (normal)");
+        assert_eq!(of(&text, "From"), "Registry not known");
+        assert_eq!(
+            of(&text, "Project"),
+            "srv · go · srv/go.mod (go 1.26.5) · 4 packages, 3 direct"
+        );
+        let why = of(&text, "Online check");
+        assert!(why.contains("\"public_go_modules\": true"), "{why}");
+
+        s.entries[0]["public_go_modules"] = json!(true);
+        s.write();
+        let text = facts(&s, "golang.org/x/text");
+        assert_eq!(of(&text, "Online check"), "");
+        assert_eq!(
+            of(&text, "Updates"),
+            "Insufficient information",
+            "never asked"
+        );
+        let own = facts(&s, "github.com/me/own");
+        assert!(of(&own, "From").ends_with(", of the owner of the repository's own modules"));
+        assert!(of(&own, "Online check").contains("of the owner of a registered repository's own"));
+        let fork = facts(&s, "x.example/fork");
+        assert_eq!(of(&fork, "Version"), "no version");
+        assert!(of(&fork, "Online check").ends_with("from a module that replaces it"));
+        let sys = facts(&s, "golang.org/x/sys");
+        assert_eq!(of(&sys, "Asked for by"), "Only by other packages");
     }
 
     /// The list is the command's: one repository, no environment, the settings as their file has them.

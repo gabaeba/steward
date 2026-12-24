@@ -167,6 +167,12 @@ fn recorded(r: &Request) -> Result<Response, TransportError> {
         "https://registry.npmjs.org/left-pad" => ok(fixture("npm-left-pad.json")),
         "https://index.crates.io/se/rd/serde" => ok(fixture("crates-serde.txt")),
         "https://pypi.org/pypi/requests/json" => ok(fixture("pypi-requests.json")),
+        // Go's proxy answers without validators.
+        "https://proxy.golang.org/golang.org/x/tools/gopls/@latest" => Ok(Response {
+            status: 200,
+            body: fixture("go-gopls.json"),
+            ..Response::default()
+        }),
         "https://nodejs.org/dist/index.json" => ok(fixture("node-index.json")),
         // Go's list comes without validators.
         "https://go.dev/dl/?mode=json" => Ok(Response {
@@ -408,6 +414,11 @@ fn names_sent(sent: &[Request]) -> BTreeSet<(String, String)> {
             // `se/rd/serde`
             None if host == "index.crates.io" => {
                 vec![path.rsplit('/').next().unwrap().to_string()]
+            }
+            None if host == "proxy.golang.org" => {
+                let name = path.strip_suffix("/@latest").unwrap();
+                assert!(!name.contains(['!', '%']), "written out as a name: {path}");
+                vec![name.to_string()]
             }
             None if host == "community.chocolatey.org" => {
                 let mut quoted = path.split('\'');
@@ -2322,7 +2333,7 @@ impl Registered {
         std::fs::write(&self.config, json!({ "check": check }).to_string()).unwrap();
     }
 
-    /// `more`: the kind and what else the entry says. `own`: the npm scope of its own packages.
+    /// `more`: the kind and what else the entry says. `own`: the owners of its own packages, a space between them.
     fn add(
         &mut self,
         store: &Store,
@@ -2341,7 +2352,11 @@ impl Registered {
         let reading = Reading {
             projects,
             left_out: vec![LeftOut::new("a/package.json", "a link")],
-            own_scopes: own.map(String::from).into_iter().collect(),
+            own_scopes: own
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(String::from)
+                .collect(),
             scopes_unknown: name == "damaged",
             demands: None,
         };
@@ -2372,8 +2387,8 @@ fn personal() -> Value {
 
 /// Six repositories. Everything called `marker` must stay here.
 fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
-    use Manager::{Cargo, Npm, Pnpm};
-    use Origin::{Git, Path, Public, Registry, Unnamed, Url};
+    use Manager::{Cargo, Go, Npm, Pnpm};
+    use Origin::{Git, Path, Public, Registry, Replaced, Unnamed, Url};
     let mut r = Registered::new(dir);
     let mut declared = project(
         Npm,
@@ -2457,6 +2472,11 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
                 package("marker-pnpm-address", "1.0.0", Public, "^1.0.0"),
             ],
         ),
+        project(
+            Go,
+            "srv",
+            vec![package("marker.example/go", "v1.0.0", Unnamed, ">=v1.0.0")],
+        ),
         declared,
         beside,
         nested,
@@ -2466,7 +2486,8 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
     let confirmed = json!({
         "kind": "personal",
         "public_npm_registry": true,
-        "public_scopes": ["@me"],
+        "public_go_modules": true,
+        "public_scopes": ["@me", "github.com/me"],
     });
     let site = vec![
         project(
@@ -2488,6 +2509,20 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
             "old",
             vec![package("marker-bundled", "1.0.0", Unnamed, "^1.0.0")],
         ),
+        project(
+            Go,
+            "tool",
+            vec![
+                package("golang.org/x/tools/gopls", "v0.20.0", Unnamed, ">=v0.20.0"),
+                package("golang.org/x/mod", "v0.30.0", Unnamed, ""),
+                package("github.com/me/open", "v1.0.0", Unnamed, ""),
+                package("github.com/marker-client/x", "v1.0.0", Unnamed, ">=v1.0.0"),
+                package("marker.example/folder", "v1.0.0", Path, ">=v1.0.0"),
+                package("marker.example/forked", "v1.0.0", Replaced, ">=v1.0.0"),
+                package("marker", "v1.0.0", Unnamed, ">=v1.0.0"),
+                package("marker.example/commit", "1.0.0", Unnamed, ""),
+            ],
+        ),
     ];
     r.add(store, "site", "site", (confirmed, Some("@me")), site);
     let marker = |name: &str| {
@@ -2496,7 +2531,7 @@ fn repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
     };
     let work = json!({ "kind": "professional", "read_offline": true });
     let client = marker("marker-client");
-    let scope = Some("@marker-client");
+    let scope = Some("@marker-client github.com/marker-client");
     r.add(store, "client", "client", (work, scope), client);
     let inner = marker("marker-inner");
     r.add(store, "inner", "Client/tools", (personal(), None), inner);
@@ -2524,6 +2559,158 @@ fn check_repos(
     assert!(net.take().is_empty(), "planning contacts nothing");
     let report = run(store, &p, &options(), net, &GO).unwrap();
     (p, report)
+}
+
+/// What a check of one repository with these files would send, `host name` each, from the files on: the readers and
+/// `choose` together. `more`: what its entry says. `others`: the files of another registered repository.
+fn would_send(files: &[(&str, &str)], more: &Value, others: &[(&str, &str)]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("steward.db")).unwrap();
+    let mut r = Registered::new(&dir);
+    let mut mine = personal();
+    for (k, v) in more.as_object().unwrap() {
+        mine[k] = v.clone();
+    }
+    r.add(&store, "mine", "mine", (mine, None), Vec::new());
+    r.add(&store, "other", "other", (personal(), None), Vec::new());
+    for (name, files) in [("mine", files), ("other", others)] {
+        let files: Vec<(String, Vec<u8>)> = files
+            .iter()
+            .map(|(f, text)| (f.to_string(), text.as_bytes().to_vec()))
+            .collect();
+        store
+            .save_reading(&StoredReading {
+                environment: "host".into(),
+                path: format!("{CODE}/{name}"),
+                read_at_ms: 990 * HOUR,
+                reading: steward_discovery::repo::parse(&files),
+            })
+            .unwrap();
+    }
+    let named = r.choose(&store, &["mine"], &options());
+    let p = plan_with(&store, &[], named, &options(), 1_000 * HOUR).unwrap();
+    let names = names_listed(&p).into_iter();
+    names
+        .filter(|(host, _)| host != "github.com") // steward's own feed
+        .map(|(host, name)| format!("{host} {name}"))
+        .collect()
+}
+
+/// Nothing in Go's files says whether a module is public, so each way one can be private has its row (ADR-037).
+#[test]
+fn a_go_module_is_sent_only_when_nothing_speaks_against_it() {
+    let module = |rest: &str| {
+        format!(
+            "module github.com/me/app\ngo 1.26\nrequire a.example/x v1.0.0\n\
+             require b.example/y v1.2.0 // indirect\n{rest}"
+        )
+    };
+    let yes = json!({ "public_go_modules": true });
+    let both = [
+        "api.osv.dev a.example/x",
+        "api.osv.dev b.example/y",
+        "proxy.golang.org a.example/x",
+    ];
+    // The module it asks for itself, but not what a folder that was not read can need.
+    let direct = ["api.osv.dev a.example/x", "proxy.golang.org a.example/x"];
+    let none: [&str; 0] = [];
+    let with = |more: Value| {
+        let mut all = yes.clone();
+        for (k, v) in more.as_object().unwrap() {
+            all[k] = v.clone();
+        }
+        all
+    };
+    let own = "require github.com/me/secret v1.0.0\nrequire github.com/ME/other v1.0.0\n";
+    let rows: &[(&str, String, Value, &[&str])] = &[
+        ("confirmed", module(""), yes.clone(), &both),
+        ("not confirmed", module(""), json!({}), &none),
+        (
+            "another ecosystem's confirmation",
+            module(""),
+            json!({ "public_npm_registry": true }),
+            &none,
+        ),
+        ("own owner", module(own), yes.clone(), &both),
+        (
+            "own host",
+            module("").replace("github.com/me/app", "b.example/me/app"),
+            yes.clone(),
+            &direct,
+        ),
+        (
+            "owner of another repository",
+            module("require github.com/corp/x v1.0.0\n"),
+            yes.clone(),
+            &both,
+        ),
+        (
+            "replaced by a folder beside the repository",
+            module("replace a.example/x => ../x\n"),
+            yes.clone(),
+            &none,
+        ),
+        (
+            "replaced by a folder that was not read",
+            module("replace c.example/z => ./z\n"),
+            yes.clone(),
+            &direct,
+        ),
+        (
+            "of the owner of a replaced one",
+            module("require c.example/other v1.0.0\nreplace c.example/z => /abs\n"),
+            yes.clone(),
+            &direct,
+        ),
+        (
+            "replaced by another module",
+            module("replace a.example/x => github.com/corp2/x v1.0.0\n"),
+            yes.clone(),
+            &both[1..2],
+        ),
+        (
+            "without a host",
+            module("require secret v1.0.0\n"),
+            yes.clone(),
+            &both,
+        ),
+        (
+            "not a version",
+            module("require c.example/z master\n"),
+            yes.clone(),
+            &both,
+        ),
+    ];
+    let corp = [("go.mod", "module github.com/corp/y\ngo 1.26\n")];
+    for (what, text, more, sent) in rows {
+        assert_eq!(
+            would_send(&[("go.mod", text)], more, &corp),
+            *sent,
+            "{what}"
+        );
+    }
+
+    // What the entry frees is its own only: another owner stays.
+    let text = module("require github.com/me/open v1.0.0\nrequire github.com/corp/x v1.0.0\n");
+    let freed = with(json!({ "public_scopes": ["github.com/me"] }));
+    let sent = would_send(&[("go.mod", &text)], &freed, &corp);
+    assert!(sent.contains(&"proxy.golang.org github.com/me/open".into()));
+    assert!(!sent.iter().any(|s| s.contains("corp")), "{sent:?}");
+
+    // Files that could name an owner or a folder and say neither.
+    let plain = module("");
+    for (file, text) in [
+        ("b/go.mod", "module\n"),
+        ("go.work", "use (\n"),
+        ("go.work", "use .\nuse ../secret\n"),
+        ("package.json", "{"),
+    ] {
+        let sent = would_send(&[("go.mod", &plain), (file, text)], &yes, &[]);
+        assert_eq!(sent, none, "{file}: {text}");
+    }
+    let work = "use .\nreplace a.example/x => ../x\n";
+    let sent = would_send(&[("go.mod", &plain), ("go.work", work)], &yes, &[]);
+    assert_eq!(sent, both[1..2]);
 }
 
 /// (package, version) of every question to OSV.dev.
@@ -2567,6 +2754,10 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
     // Direct ones go to their registry, all of them to OSV.dev, and each is one question.
     assert_eq!(list("index.crates.io"), ["serde".into()].into());
     assert_eq!(
+        list("proxy.golang.org"),
+        ["golang.org/x/tools/gopls".into()].into()
+    );
+    assert_eq!(
         list("registry.npmjs.org"),
         ["@me/public", "@openai/codex", "left-pad", "lodash"]
             .map(String::from)
@@ -2578,6 +2769,9 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
             "@me/icons",
             "@me/public",
             "@openai/codex",
+            "github.com/me/open",
+            "golang.org/x/mod",
+            "golang.org/x/tools/gopls",
             "left-pad",
             "lodash",
             "memchr",
@@ -2605,6 +2799,7 @@ fn a_check_of_repositories_sends_only_what_the_list_names() {
         versions,
         [
             named("@openai/codex", "0.178.0"),
+            named("golang.org/x/tools/gopls", "v0.25.0"),
             named("left-pad", "1.3.0"),
             named("lodash", "4.17.21"),
             named("serde", "1.0.230"),
@@ -2669,6 +2864,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("marker-declared", "without a lock file"),
         ("marker-pnpm", "\"public_npm_registry\": true"),
         ("marker-pnpm-address", "\"public_npm_registry\": true"),
+        ("marker.example/go", "\"public_go_modules\": true"),
         ("@marker-own/ui", "own packages"),
         ("@marker-lib/secret", "own packages"),
         ("@marker-client/core", "own packages"),
@@ -2706,6 +2902,11 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         ("@Marker-Own/theme", "own packages"),
         ("marker-bundled", "registry not known"),
         ("marker-other", "from another registry"),
+        ("marker.example/folder", "from a local folder"),
+        ("marker.example/forked", "from a module that replaces it"),
+        ("github.com/marker-client/x", "own modules"),
+        ("marker", "not a name its registry could have"),
+        ("marker.example/commit", "cannot be read"),
         // The other repository sends it.
         ("lodash 3.0.0", "from another registry"),
     ] {
@@ -2742,8 +2943,7 @@ fn what_is_not_sent_is_listed_with_its_reason() {
         assert!(now.contains(says), "{says}: {now}");
     }
     assert!(!now.contains("reads them again"));
-    let unknown =
-        |names: &str| format!("does not know every private npm scope of {names}: not read");
+    let unknown = |names: &str| format!("that is private to {names}: not read");
     assert!(now.contains(&unknown("damaged")), "{now}");
     repos.entries.push(json!({
         "name": "unread", "environment": "host", "path": format!("{CODE}/unread"),
@@ -2908,6 +3108,10 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
     let left_pad = dependency(&r, "left-pad", ".");
     assert_eq!(versions(left_pad), (v("1.3.0"), v("1.2.0"), v("1.3.0")));
     assert!(left_pad.installed_withdrawn.is_some() && left_pad.newer_withdrawn.is_some());
+    // Go's proxy names the latest version, and a newer one always fits.
+    let gopls = dependency(&r, "golang.org/x/tools/gopls", "tool");
+    assert_eq!(versions(gopls), (v("v0.25.0"), v("v0.25.0"), v("v0.25.0")));
+    assert_eq!(gopls.major, Some(true), "0.20 to 0.25");
     // npm does not have it: that is not "up to date".
     let gone = dependency(&r, "@me/public", ".");
     assert_eq!(
@@ -2948,9 +3152,12 @@ fn dependencies_get_what_their_requirements_allow_and_the_advisories() {
             ("left-pad", ".", Some(SkipThisRelease)),
             ("lodash", ".", Some(SecurityUpdateRecommended)),
             ("@me/public", ".", Some(InsufficientInformation)),
+            ("golang.org/x/tools/gopls", "tool", Some(UpdateWithCaution)),
             ("ms", "web", None),
             ("@me/icons", "web", None),
             ("memchr", "core", None),
+            ("golang.org/x/mod", "tool", None),
+            ("github.com/me/open", "tool", None),
         ]
     );
     let reasons = |name: &str, project: &str| -> String {

@@ -286,7 +286,7 @@ fn installed<'a>(entries: &'a Object, from: &str, name: &str) -> Option<&'a str>
 pub fn manifests(files: &[(String, Vec<u8>)], covered: &HashSet<String>, out: &mut Parsed) {
     for (path, manifest) in each(files, "package.json", out, manifest) {
         let dir = dir_of(path);
-        out.manifests.insert(dir.to_string());
+        out.manifests.insert(("package.json", dir.to_string()));
         out.demands.extend(demands::package_json(path, &manifest));
         let name = manifest.get("name").and_then(Value::as_str);
         out.scopes

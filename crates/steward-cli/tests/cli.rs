@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 14);
+    assert_eq!(export["schema_version"], 15);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -704,7 +704,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 14);
+    assert_eq!(export["schema_version"], 15);
     assert_eq!(export["actions"], before);
 }
 
@@ -1169,6 +1169,10 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
             &["--professional", "--public-scope", "@me"],
             "only for a personal",
         ),
+        (
+            &["--professional", "--public-go-modules"],
+            "only for a personal",
+        ),
     ] {
         let (ok, _, stderr) = steward(&db, &[&["repo", "add", mine_path], kinds].concat());
         assert!(!ok && stderr.contains(says), "{kinds:?}: {stderr}");
@@ -1181,13 +1185,19 @@ source = "registry+https://build:marker-hunter2@crates.acme.example/index"
         mine_path,
         "--personal",
         "--public-npm-registry",
+        "--public-go-modules",
         "--public-scope",
         "@me",
+        "--public-scope",
+        "github.com/me",
     ];
     let (ok, text, stderr) = steward(&db, &add);
     assert!(
         ok && text.contains("run `steward repo scan mine`")
-            && text.contains("personal, uses npm's public registry, public scopes @me)"),
+            && text.contains(
+                "personal, uses npm's public registry, uses public Go modules, public scopes @me \
+                 github.com/me)"
+            ),
         "{text}{stderr}"
     );
     let (ok, text, stderr) = steward(&db, &["repo", "add", work_path, "--professional"]);

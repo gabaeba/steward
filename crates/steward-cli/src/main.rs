@@ -261,7 +261,7 @@ enum Command {
     },
     /// Register repositories and show which packages they use.
     ///
-    /// Offline: reads the lock files and manifests of Cargo, npm and pnpm in the folders you
+    /// Offline: reads the lock files and manifests of Cargo, npm, pnpm and Go in the folders you
     /// register, and nothing else in them. It runs nothing from a repository, no package manager
     /// either, and writes nothing into it. `steward scan` leaves repositories out, and an online check
     /// asks about one only when `steward check --repo` names it. They are listed in
@@ -342,9 +342,13 @@ enum RepoCommand {
         /// no name from them, since pnpm's lock file does not say it. For a personal one.
         #[arg(long)]
         public_npm_registry: bool,
-        /// An npm scope whose packages are public (repeatable), such as the one of its own packages, which
-        /// would count as private. For a personal one.
-        #[arg(long = "public-scope", value_name = "@SCOPE")]
+        /// Confirm that the modules its Go projects require are public. Without it an online check sends no
+        /// name of one, since no file of Go's says it. For a personal one.
+        #[arg(long)]
+        public_go_modules: bool,
+        /// An npm scope or an owner of Go modules (github.com/me) whose packages are public (repeatable), such as
+        /// the one of its own packages, which would count as private. For a personal one.
+        #[arg(long = "public-scope", value_name = "@SCOPE|OWNER")]
         public_scopes: Vec<String>,
         /// Where the folder is (default: the environment steward runs in).
         #[arg(long, value_name = "host|wsl:NAME")]
@@ -1331,6 +1335,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
             personal,
             read_offline,
             public_npm_registry,
+            public_go_modules,
             public_scopes,
             env,
             name,
@@ -1349,6 +1354,7 @@ fn repo(db: &Path, config: &Path, command: RepoCommand, json: bool) -> Result<()
                 kind,
                 read_offline,
                 public_npm_registry,
+                public_go_modules,
                 public_scopes,
             };
             let added = repos::add(&file, db, name, new);

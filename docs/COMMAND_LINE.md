@@ -310,8 +310,8 @@ path` prints where it is.
 
 ## Registered repositories
 
-steward can list the packages your projects use, from the lock files and manifests of Cargo, npm and
-pnpm. It reads only the repositories you register, offline, and runs and writes nothing in them.
+steward can list the packages your projects use, from the lock files and manifests of Cargo, npm, pnpm and
+Go. It reads only the repositories you register, offline, and runs and writes nothing in them.
 `steward scan` leaves them out, and `steward check` too unless you [name one](#check-a-repository-online).
 
 ```bash
@@ -336,12 +336,13 @@ be in a lock file of the personal one, so steward then keeps only the packages t
 for themselves.
 
 In a repository steward opens only files named `Cargo.toml`, `Cargo.lock`, `package.json`,
-`package-lock.json` and `pnpm-lock.yaml`, and those that name the versions of tools:
+`package-lock.json`, `pnpm-lock.yaml`, `go.mod` and `go.work`, and those that name the versions of tools:
 `rust-toolchain.toml`, the old `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. It skips
 hidden folders, `node_modules`, `target`, `vendor`, `dist`, folders of test data, links and other
 repositories inside. It reads `Cargo.lock` versions 1 to 4, `package-lock.json` versions 2 and 3 and
 `pnpm-lock.yaml` version 9. What it left out is listed with the reason. A project without a lock file
-shows what its manifest declares, without versions.
+shows what its manifest declares, without versions. For Go, `go.mod` is both: it names every module and its
+version. `go.sum` is not read, since it also lists versions that are not used.
 
 `show` also lists the versions of tools the repository asks for, with the file that says so. They come from the
 files with versions of tools, `rust-version` in `Cargo.toml`, and `engines` and `packageManager` in
@@ -352,8 +353,8 @@ repository could not be read, after reading the others. From Windows it reads a 
 distro only while the distro is running.
 
 A package's origin is shown when it is not the public registry: another registry, git, a download
-address, a local folder, or "registry not known", which is what most pnpm packages and every package of
-a project without a lock file get.
+address, a local folder, or "registry not known", which is what most pnpm packages, every Go module and every
+package of a project without a lock file get. A Go module that a `replace` line exchanges is shown as such, without a version.
 
 The registrations are in `repositories.json` beside the settings file, which you can also edit.
 `steward repo path` prints where it is. An unknown field, a missing `kind` or an invalid value stops
@@ -382,7 +383,8 @@ the `repo` commands, `--repo` and the export with an error that names the entry.
 | `kind` | `personal` or `professional` |
 | `read_offline` | `true` lets steward read a professional repository. Not allowed on a personal one |
 | `public_npm_registry` | `true` confirms that its pnpm projects use npm's public registry. Only on a personal one |
-| `public_scopes` | npm scopes whose packages are public, such as `["@me"]` for its own. Only on a personal one |
+| `public_go_modules` | `true` confirms that the modules its Go projects require are public. Only on a personal one |
+| `public_scopes` | npm scopes and owners of Go modules whose packages are public, such as `["@me", "github.com/me"]` for its own. On a host that is not github.com, gitlab.com or bitbucket.org the owner is the host. Only on a personal one |
 
 When you remove an entry, change its path or take `read_offline` away, its last reading and its marks are deleted by
 the next `repo` command.
@@ -454,11 +456,16 @@ says why:
 - packages of a project without a lock file;
 - every package of a pnpm project, until you confirm with `steward repo add --public-npm-registry` or in the file
   that it uses npm's public registry, since pnpm's lock file does not say it;
+- every module of a Go project, until you confirm with `steward repo add --public-go-modules` or in the file that they are
+  public, since no file of Go's says it. Also then these stay: modules of the owner of your own ones
+  (`github.com/me/app` keeps `github.com/me/lib` here), unless `--public-scope github.com/me` says that the owner's are public, and modules
+  that a `replace` line exchanges;
 - npm packages in the scope of your own packages (`@me/app` keeps `@me/lib` here), also of another registered
   repository, unless `--public-scope @me` or the file says that the scope is public;
 - npm packages in any scope, when one of your own could be hidden: a `package.json` or an npm or pnpm lock file could
   not be read, a lock file lists a folder steward did not read or does not accept, the repository is over the limits or has a professional folder inside, or a registry stands in for
   npm's; `public_scopes` can name the public ones, such as `@types`;
+- every Go module, when a `go.mod` or `go.work` could not be read, or a `go.work` uses a folder that was not;
 - packages that only other packages need, when the lock file also covers another folder or one that was not read,
   such as a path dependency on the folder beside it: they can be that project's;
 - names in `check.exclude`.

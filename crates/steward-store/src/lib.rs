@@ -246,6 +246,13 @@ CREATE TABLE scan_history (
 );
 CREATE INDEX scan_history_by_environment ON scan_history (environment_id, day, id, scan_id);
 "#,
+    // v15 (Phase 4, milestone 6): readings name managers an earlier steward cannot read (ADR-037). The stored ones
+    // know no owner of a Go module and do not say so. They stay, since they say which npm scopes are
+    // private, and count as not telling all owners until the repository is read again.
+    r#"
+UPDATE repository_readings SET report = json_set(report, '$.scopes_unknown', json('true'))
+WHERE json_valid(report);
+"#,
 ];
 
 /// The schema whose migration ends with [`fill_history`].
@@ -1549,10 +1556,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 14,
+                    found: 15,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 14 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 15 > {supported}, got {other:?}"),
             }
         }
     }

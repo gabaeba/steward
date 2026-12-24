@@ -1032,7 +1032,7 @@ impl Root {
         let bar = self.repos.scroll.0.borrow().base_handle.clone();
         let body = if self.repos.lines.is_empty() {
             let why = if o.read.reading.projects.is_empty() {
-                "steward found no Cargo, npm or pnpm project in it."
+                "steward found no project in it whose files it reads."
             } else {
                 "Try another name."
             };
@@ -1100,7 +1100,9 @@ impl Root {
             ),
             Some(i) => {
                 let package = project.packages.get(i)?;
-                let about = package.about(&o.read.reading.own_scopes).join("; ");
+                let about = package
+                    .about(project.manager, &o.read.reading.own_scopes)
+                    .join("; ");
                 let version = shown::version(package).to_string();
                 (package.name.clone(), about, Some(version))
             }

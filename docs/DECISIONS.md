@@ -1543,3 +1543,27 @@ and says only what past scans already show.
 14. The window has a page of its own, Performance, after Health. The Overview gets one row while there is a likely regression or a disk that fills up, by the newest values, and its question
     "Has performance regressed?" back (ADR-030 item 2), which only times answer. Not under Health: its findings are about the newest scan and can be marked as expected.
 15. Nothing of it is ever sent. It is part of the export, and deleting the data deletes it.
+
+## ADR-037: More ecosystems for registered repositories (Phase 4, milestone 6)
+
+Decided on 2026-12-24, before it was built. It completes ADR-031 and ADR-032 for Go; GitHub Actions and Docker files are a milestone
+of their own, 6b, since they need rules of their own for what a version is. The rules of both records hold as they are: only registered folders and listed file names, nothing of a
+repository runs, no address and no token is stored, and only `dependencies::choose` decides what a check may send.
+
+1. There are two kinds of lock file, and the kind is a property of the manager (`dependencies::confirmation`), never of one package. One kind names the registry of each package: then only what
+   it names as the public one is sent, and nothing in the repository's entry changes that. The other kind cannot name it: then nothing of the project is sent without a confirmation in
+   the entry, also where an address in it looks public. For each file there is one form that counts, and everything else stays, also a form nobody has seen yet.
+2. Go is of the second kind. Nothing in `go.mod`, `go.sum` or `go.work` says whether a module is public; the patterns for private ones are in the environment of whoever builds it, which steward does not read.
+   The confirmation is `"public_go_modules": true`. A module's path often is the address of a repository, so a private one says more than the name of an npm package does. The go command sends every path to the same proxy
+   by default, unless `GOPRIVATE` excludes it.
+3. Three things stay in spite of the confirmation. The owner of the repository's own modules counts as private, as an npm scope does (ADR-032 item 8): on github.com, gitlab.com and bitbucket.org the first two parts of a path, on any other host
+   the whole host, since whoever has it has all of it. The owner of a module that a local folder replaces counts the same. The owners are kept beside the npm scopes in `own_scopes`, are private for every other registered repository too, and `public_scopes`
+   frees one (`"github.com/me"`). When a `go.mod` or `go.work` was not read, or a `go.work` uses a folder that was not, not all owners are known and every module stays: any of them can be the one in that folder.
+4. A module on the left of a `replace` that applies stays, and what stands on its right is never a package: the version that is required is not what is built, and the right side can be a private fork. In a workspace the `replace` lines of all its modules and of
+   `go.work` count for each of them, whatever version they name.
+5. A `require` line gives a least version, kept as `>=v1.2.3`. A newer version of the same path fits by Go's own rule, so the newest allowed one is what the proxy calls the latest. A new major version has another path and is not seen, as in ADR-022.
+   Without `// indirect` the project asks for a module itself, and so it does for the module of a `tool` line. A `go.mod` for a Go before 1.17 does not list everything other modules need, and the reading says so.
+6. `go.sum` is not read. It lists versions that are not used and proves nothing.
+7. Schema 15. An earlier steward cannot read a reading with a new manager, and now says "upgrade steward" instead of an error about JSON. Readings that are stored already know no owner of a Go module. They stay, since
+   they say which npm scopes are private, and are marked as not telling all owners until the repository is read again. Deleting them, as schema 11 did, would lose what protects the other repositories.
+8. Two lock files in one folder are two projects, each with its manager's name. steward does not say which one the project uses, and never judges a package of one by the other.

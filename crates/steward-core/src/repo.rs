@@ -13,8 +13,9 @@ use crate::version::{Scheme, compare};
 pub struct Reading {
     pub projects: Vec<Project>,
     pub left_out: Vec<LeftOut>,
-    /// The npm scopes (`@acme` of `@acme/x`) of the repository's own packages, and of those from a local
-    /// folder or another registry, in lower case. Their packages can be private wherever they are used.
+    /// The owners ([`Manager::owner`]) of the repository's own packages, and of those from a local folder or
+    /// another registry, in lower case: npm scopes, `@acme`, and owners of Go modules, `github.com/acme`. What
+    /// they own can be private wherever it is used.
     pub own_scopes: Vec<String>,
     /// Those may not be all: a file that could name one was not read.
     pub scopes_unknown: bool,
@@ -119,6 +120,7 @@ pub enum Manager {
     Cargo,
     Npm,
     Pnpm,
+    Go,
 }
 
 impl Manager {
@@ -127,6 +129,24 @@ impl Manager {
             Self::Cargo => "cargo",
             Self::Npm => "npm",
             Self::Pnpm => "pnpm",
+            Self::Go => "go",
+        }
+    }
+
+    /// How the versions of its packages compare.
+    pub fn scheme(self) -> Scheme {
+        match self {
+            Self::Cargo | Self::Npm | Self::Pnpm => Scheme::Semver,
+            Self::Go => Scheme::Go,
+        }
+    }
+
+    /// The part of a package's name that says whose it is. `None` where names say nothing about that.
+    pub fn owner(self, name: &str) -> Option<&str> {
+        match self {
+            Self::Npm | Self::Pnpm => scope(name),
+            Self::Go => module_owner(name),
+            Self::Cargo => None,
         }
     }
 }
@@ -162,6 +182,15 @@ pub enum Show {
 }
 
 impl Project {
+    /// `Cargo.lock (format 4)`, `go.mod (go 1.26)`.
+    pub fn lock_text(&self) -> String {
+        match (&self.lock, self.manager) {
+            (Some(l), Manager::Go) => format!("{} (go {})", l.file, l.version),
+            (Some(l), _) => format!("{} (format {})", l.file, l.version),
+            (None, _) => "no lock file read: only what the manifests declare".into(),
+        }
+    }
+
     /// How many packages its members ask for themselves.
     pub fn direct(&self) -> usize {
         self.packages
@@ -205,7 +234,7 @@ impl Project {
             .map(|(name, versions)| {
                 let mut versions: Vec<&str> = versions.into_iter().collect();
                 versions.sort_by(|a, b| {
-                    compare(Scheme::Semver, a, b).unwrap_or(std::cmp::Ordering::Equal)
+                    compare(self.manager.scheme(), a, b).unwrap_or(std::cmp::Ordering::Equal)
                 });
                 (name, versions)
             })
@@ -217,7 +246,8 @@ impl Project {
 pub struct Lock {
     /// Relative to the repository.
     pub file: String,
-    /// The version of the lock file's format.
+    /// The version of the lock file's format. For `go.mod` the version of Go it names, which decides how it is
+    /// read.
     pub version: String,
 }
 
@@ -233,7 +263,7 @@ pub struct Package {
 impl Package {
     /// How it is asked for and where it is from when that is not the public registry: `normal ^1.2`,
     /// `indirect`, `git`. `own_scopes`: [`Reading::own_scopes`].
-    pub fn about(&self, own_scopes: &[String]) -> Vec<String> {
+    pub fn about(&self, manager: Manager, own_scopes: &[String]) -> Vec<String> {
         let mut about: Vec<String> = Vec::new();
         for u in &self.used_by {
             let text = match &u.requirement {
@@ -250,15 +280,20 @@ impl Package {
         if self.origin != Origin::Public {
             about.push(self.origin.text().into());
         }
-        if self.in_own_scope(own_scopes) {
-            about.push("in a scope of the repository's own".into());
-        }
+        about.extend(self.own(manager, own_scopes).map(String::from));
         about
     }
 
-    pub fn in_own_scope(&self, own_scopes: &[String]) -> bool {
-        let own = |scope: &str| own_scopes.iter().any(|o| o.eq_ignore_ascii_case(scope));
-        scope(&self.name).is_some_and(own)
+    /// What to say when it has the owner of the repository's own packages.
+    pub fn own(&self, manager: Manager, own_scopes: &[String]) -> Option<&'static str> {
+        let owner = manager.owner(&self.name)?;
+        own_scopes
+            .iter()
+            .any(|o| o.eq_ignore_ascii_case(owner))
+            .then_some(match manager {
+                Manager::Go => "of the owner of the repository's own modules",
+                _ => "in a scope of the repository's own",
+            })
     }
 }
 
@@ -266,6 +301,18 @@ impl Package {
 pub fn scope(name: &str) -> Option<&str> {
     let (scope, _) = name.split_once('/')?;
     scope.starts_with('@').then_some(scope)
+}
+
+/// The owner of a Go module: `github.com/acme` on a host many share, elsewhere the whole host, since whoever
+/// has it has all of it. `None` for a name without a host, which only a local folder can have.
+pub fn module_owner(module: &str) -> Option<&str> {
+    const SHARED: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+    let host = module.split('/').next().filter(|h| h.contains('.'))?;
+    if !SHARED.iter().any(|s| s.eq_ignore_ascii_case(host)) {
+        return Some(host);
+    }
+    let second = module[host.len()..].match_indices('/').nth(1);
+    Some(second.map_or(module, |(i, _)| &module[..host.len() + i]))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -317,6 +364,8 @@ pub enum Origin {
     Git,
     Url,
     Path,
+    /// Another module is used in its place, whichever version it asks for.
+    Replaced,
 }
 
 impl Origin {
@@ -328,6 +377,7 @@ impl Origin {
             Self::Git => "git",
             Self::Url => "a download address",
             Self::Path => "a local folder",
+            Self::Replaced => "a module that replaces it",
         }
     }
 }
@@ -391,6 +441,34 @@ mod tests {
             project.several_versions(),
             [("syn", vec!["1.0.109", "2.0.100", "10.0.0"])]
         );
+    }
+
+    #[test]
+    fn whose_a_package_is() {
+        for (manager, name, owner) in [
+            (Manager::Npm, "@acme/x", Some("@acme")),
+            (Manager::Npm, "lodash.merge", None),
+            (Manager::Cargo, "serde", None),
+            (Manager::Go, "github.com/acme/x", Some("github.com/acme")),
+            (
+                Manager::Go,
+                "github.com/acme/x/v2/y",
+                Some("github.com/acme"),
+            ),
+            (
+                Manager::Go,
+                "gitlab.com/acme/team/x",
+                Some("gitlab.com/acme"),
+            ),
+            (Manager::Go, "GitHub.com/acme/x", Some("GitHub.com/acme")),
+            (Manager::Go, "github.com/acme", Some("github.com/acme")),
+            (Manager::Go, "github.com", Some("github.com")),
+            (Manager::Go, "go.acme.example/x", Some("go.acme.example")),
+            (Manager::Go, "go.acme.example", Some("go.acme.example")),
+            (Manager::Go, "mytool/x", None),
+        ] {
+            assert_eq!(manager.owner(name), owner, "{name}");
+        }
     }
 
     #[test]

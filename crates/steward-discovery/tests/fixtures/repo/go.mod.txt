@@ -1,0 +1,49 @@
+// Deprecated: use something else.
+module github.com/Demo/app/v2 // import "github.com/demo/app/v2"
+
+go 1.26.5
+
+toolchain go1.27.0
+
+godebug default=go1.21
+
+tool (
+	golang.org/x/tools/cmd/stringer
+	github.com/demo/app/v2/internal/gen
+)
+
+require golang.org/x/crypto v0.54.0
+
+require (
+	"github.com/quoted/one" v1.2.3
+	`github.com/raw/one` v1.0.0-rc.1
+	github.com/Azure/azure-sdk-for-go v68.0.0+incompatible // pinned
+	github.com/demo/lib v1.4.0
+	github.com/forked/one v1.1.0
+	github.com/forked/other v1.9.0
+	github.com/beside/one v0.0.0
+	github.com/inside/one v0.0.0-20240102030405-abcdefabcdef
+	gopkg.in/yaml.v3 v3.0.1//comment without a space
+	local v0.0.0
+)
+
+require (
+	golang.org/x/sys v0.40.0 // indirect
+	golang.org/x/tools v0.41.0 // indirect; only for a tool
+	golang.org/x/text v0.33.0 // indirectly
+)
+
+exclude golang.org/x/net v1.2.3
+
+replace github.com/forked/one => git.acme.example/hunter2/one v1.1.1
+
+replace (
+	github.com/forked/other v1.8.0 => git.acme.example/hunter2/other v1.8.1
+	github.com/beside/one => ../../beside/hunter2
+	github.com/inside/one => ./libs/inside
+	local => ./libs/local
+)
+
+retract [v2.0.0, v2.0.3] // published by mistake
+
+ignore ./node_modules

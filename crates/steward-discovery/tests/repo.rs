@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use steward_core::repo::{Demand, Manager, Project, Reading};
+use steward_core::repo::{Demand, Manager, Origin, Project, Reading};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::repo::{
     CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, hides_demands,
@@ -632,6 +632,158 @@ fn a_pnpm_lock_with_two_documents() {
     holds_no_address(&r);
 }
 
+const GO_LIB: &str = "module github.com/inside/one\ngo 1.20\n";
+
+#[test]
+fn a_go_module_package_by_package() {
+    let lock = fixture("go.mod.txt");
+    let r = parsed(&[
+        ("srv/go.mod", &lock),
+        ("srv/libs/inside/go.mod", GO_LIB),
+        ("srv/libs/local/go.mod", "module local\n"),
+    ]);
+    let p = &r.projects[0];
+    assert_eq!((p.manager, p.dir.as_str()), (Manager::Go, "srv"));
+    assert_eq!(p.lock_text(), "srv/go.mod (go 1.26.5)");
+    assert_eq!(p.members, ["srv"]);
+    assert_eq!(
+        lines(p),
+        [
+            "github.com/Azure/azure-sdk-for-go v68.0.0+incompatible Unnamed srv:normal:>=v68.0.0+incompatible",
+            "github.com/beside/one - Path srv:normal:-",
+            "github.com/demo/lib v1.4.0 Unnamed srv:normal:>=v1.4.0",
+            // Another module is built in its place. That one's name is not kept.
+            "github.com/forked/one - Replaced srv:normal:-",
+            // Only another version of it is replaced.
+            "github.com/forked/other v1.9.0 Unnamed srv:normal:>=v1.9.0",
+            "github.com/inside/one - Path srv:normal:-",
+            "github.com/quoted/one v1.2.3 Unnamed srv:normal:>=v1.2.3",
+            "github.com/raw/one v1.0.0-rc.1 Unnamed srv:normal:>=v1.0.0-rc.1",
+            "golang.org/x/crypto v0.54.0 Unnamed srv:normal:>=v0.54.0",
+            "golang.org/x/sys v0.40.0 Unnamed",
+            "golang.org/x/text v0.33.0 Unnamed srv:normal:>=v0.33.0",
+            "golang.org/x/tools v0.41.0 Unnamed srv:dev:>=v0.41.0",
+            "gopkg.in/yaml.v3 v3.0.1 Unnamed srv:normal:>=v3.0.1",
+            "local - Path srv:normal:-",
+        ]
+    );
+    // The folder beside the repository can be what needs the others.
+    assert!(p.covers_others);
+    assert_eq!(p.unread, [""; 0], "each folder in it was read");
+    // Its own owner, and those of the modules in folders.
+    assert_eq!(
+        r.own_scopes,
+        ["github.com/beside", "github.com/demo", "github.com/inside"]
+    );
+    assert!(!r.scopes_unknown);
+    assert_eq!(left_out(&r), [""; 0]);
+    let json = serde_json::to_string(&r).unwrap();
+    for bad in ["hunter2", "acme.example", "../"] {
+        assert!(!json.contains(bad), "{bad} in {json}");
+    }
+
+    // Without the module in the folder, what needs the others is not known.
+    let r = parsed(&[("srv/go.mod", &lock)]);
+    assert_eq!(r.projects[0].unread, ["srv/libs/inside", "srv/libs/local"]);
+}
+
+/// Before Go 1.17 the file lists what the project asks for and little else.
+#[test]
+fn an_older_go_mod_says_that_it_does_not_list_everything() {
+    let module = |go: &str| format!("module x.example/a\n{go}\nrequire golang.org/x/text v0.3.0\n");
+    let note = "go.mod: what only other modules need, which a go.mod for a Go before 1.17 does not \
+                list completely";
+    for (go, version, complete) in [
+        ("go 1.17", "1.17", true),
+        ("go 1.26rc1", "1.26rc1", true),
+        ("go 1.16", "1.16", false),
+        ("go 1.9", "1.9", false),
+        ("", "1.16", false),
+        ("go hunter2", "1.16", false),
+    ] {
+        let r = parsed(&[("go.mod", &module(go))]);
+        assert_eq!(r.projects[0].packages.len(), 1);
+        assert_eq!(r.projects[0].lock.as_ref().unwrap().version, version);
+        let says: &[&str] = if complete { &[] } else { &[note] };
+        assert_eq!(left_out(&r), says, "{go}");
+        assert!(!r.scopes_unknown, "the file itself was read");
+    }
+}
+
+/// The modules of a workspace are built together, and `go.work` alone can say that one is a local folder.
+#[test]
+fn a_go_workspace_replaces_in_all_of_its_modules() {
+    let require = |module: &str, names: &[&str]| {
+        let all: String = names
+            .iter()
+            .map(|n| format!("require {n} v1.0.0\n"))
+            .collect();
+        format!("module {module}\ngo 1.26\n{all}")
+    };
+    let names = ["a.example/x", "b.example/x", "c.example/x", "d.example/x"];
+    let one = require("one.example/m", &names);
+    let two =
+        require("two.example/m", &names) + "replace a.example/x v1.0.0 => f.example/x v1.0.0\n";
+    let work = "go 1.26\nuse (\n\t./one\n\ttwo\n)\nreplace b.example/x => ../out\n\
+                replace c.example/x v9.9.9 => f.example/x v1.0.0\n";
+    let files = [
+        ("one/go.mod", one.as_str()),
+        ("two/go.mod", &two),
+        ("apart/go.mod", &one),
+    ];
+    let origins = |r: &Reading, dir: &str| -> Vec<Origin> {
+        let p = r.projects.iter().find(|p| p.dir == dir).unwrap();
+        p.packages.iter().map(|p| p.origin).collect()
+    };
+    use Origin::{Path, Replaced, Unnamed};
+    let r = parsed(&[&files[..], &[("go.work", work)]].concat());
+    for dir in ["one", "two"] {
+        assert_eq!(
+            origins(&r, dir),
+            [Replaced, Path, Replaced, Unnamed],
+            "{dir}"
+        );
+    }
+    assert_eq!(origins(&r, "apart"), [Unnamed; 4]);
+    assert!(!r.scopes_unknown);
+    assert_eq!(r.own_scopes, ["b.example", "one.example", "two.example"]);
+    let r = parsed(&files);
+    assert_eq!(origins(&r, "one"), [Unnamed; 4]);
+    assert_eq!(origins(&r, "two"), [Replaced, Unnamed, Unnamed, Unnamed]);
+
+    // A folder that was not read can hold any of the required modules.
+    for folder in ["../out", "/abs", "C:\\x", "./gone", "./one/../../out"] {
+        let work = format!(
+            "go 1.26\nuse ./one\nuse \"{}\"\n",
+            folder.replace('\\', "\\\\")
+        );
+        let r = parsed(&[&files[..], &[("go.work", &work)]].concat());
+        assert!(r.scopes_unknown, "{folder}");
+        assert!(!serde_json::to_string(&r).unwrap().contains("../"));
+    }
+    let r = parsed(&[&files[..], &[("go.work", "use ./one\nuse .\\two\n")]].concat());
+    assert!(!r.scopes_unknown, "Windows writes it so");
+}
+
+/// What names an owner and was not read, or names one steward cannot take.
+#[test]
+fn an_owner_of_go_modules_that_is_not_known_is_said_to_be() {
+    let ok = "module github.com/me/x\ngo 1.26\n";
+    for (file, text) in [
+        ("b/go.mod", "go 1.26\n"),
+        ("b/go.mod", "module\n"),
+        ("b/go.mod", "module github.com/<hunter2>/x\n"),
+        ("b/go.work", "use (\n"),
+    ] {
+        let r = parsed(&[("a/go.mod", ok), (file, text)]);
+        assert!(r.scopes_unknown, "{text}");
+        assert_eq!(r.own_scopes, ["github.com/me"], "{text}");
+        assert!(!format!("{r:?}").contains("hunter2"));
+    }
+    let r = parsed(&[("a/go.mod", ok), ("b/go.mod", "module mytool\ngo 1.26\n")]);
+    assert!(!r.scopes_unknown, "it has no owner");
+}
+
 /// Each names the file, the reason and at most a line, never what the file says there; the rest
 /// is still read.
 #[test]
@@ -712,6 +864,42 @@ fn files_steward_cannot_use_are_named_and_the_rest_is_read() {
             pnpm(&format!("a: {deep}")),
             "not valid YAML (line 2)",
         ),
+        ("go.mod", "go 1.26\n".into(), "no module is named"),
+        (
+            "go.mod",
+            "module x\nrequire hunter2\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\nreplace a => b v1 hunter2\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\nreplace a v1 b => hunter2\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\nrequire \"hunter2 v1.0.0\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\n/* hunter2 */\n".into(),
+            "not a file Go would read (line 2)",
+        ),
+        (
+            "go.mod",
+            "module x\nrequire (\nhunter2 v1.0.0\n".into(),
+            "not a file Go would read: a bracket stays open",
+        ),
+        (
+            "go.work",
+            "use a hunter2\n".into(),
+            "not a file Go would read (line 1)",
+        ),
     ] {
         let r = parsed(&[(file, &text), ("ok/Cargo.toml", good)]);
         let [l] = r.left_out.as_slice() else {
@@ -763,6 +951,8 @@ fn damaged_files_never_panic() {
         ("pnpm-lock.yaml", "pnpm-v9.yaml"),
         ("pnpm-lock.yaml", "pnpm-two-documents.yaml"),
         ("package.json", "package-engines.json"),
+        ("go.mod", "go.mod.txt"),
+        ("go.work", "go.mod.txt"),
         (".nvmrc", "nvmrc-windows.txt"),
         ("rust-toolchain.toml", "rust-toolchain.toml.txt"),
         ("rust-toolchain", "rust-toolchain.toml.txt"),
@@ -912,6 +1102,14 @@ fn hostile_sizes_are_bounded() {
         left_out(&r),
         ["package-lock.json: more than 100000 packages"]
     );
+
+    // A tool's path with a thousand folders, for each of many tools.
+    let tool = format!("tool x.example{}\n", "/a".repeat(1000)).repeat(400);
+    let r = read(&[("go.mod", &format!("module m\ngo 1.26\n{tool}"))]);
+    assert_eq!(left_out(&r), [""; 0]);
+    let lines = "require a.example/x v1.0.0\n".repeat(100_001);
+    let r = read(&[("go.mod", &format!("module m\ngo 1.26\n{lines}"))]);
+    assert_eq!(left_out(&r), ["go.mod: more than 100000 packages"]);
 }
 
 /// Uses count in all files together: many small ones would add up otherwise.
@@ -1381,6 +1579,8 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "credentials.json",
         "cargo.lock",
         "Cargo.lock.bak",
+        "go.sum",
+        "vendor/x/go.mod",
         ".nvmrc.bak",
         ".cache/.nvmrc",
         "node_modules/x/.tool-versions",
@@ -1403,6 +1603,8 @@ fn only_listed_names_at_plain_paths_are_selected() {
         "Cargo.toml",
         "a/b/package-lock.json",
         "a/package.json",
+        "go.mod",
+        "go.work",
         "w x/pnpm-lock.yaml",
         "x/.node-version",
         "x/.nvmrc",
@@ -2289,6 +2491,9 @@ async fn the_scripts_read_only_what_they_should() {
     t.write("repo/rust-toolchain/.nvmrc", "20");
     t.write("repo/a/rust-toolchain", "1.99.0\n");
     t.write("repo/nested/.nvmrc", "18");
+    t.write("repo/a/go.mod", "module a.example/x\ngo 1.26\n");
+    t.write("repo/go.work", "use ./a\n");
+    t.write("repo/go.sum", MARKER);
     t.write("outside/rust-toolchain", "1.0.0");
     link_folder(&t.0.join("outside"), &t.root().join("linked"));
     std::fs::create_dir(t.root().join("inside")).unwrap();
@@ -2362,9 +2567,11 @@ async fn the_scripts_read_only_what_they_should() {
             "Sub",
             "Sub/.Git",
             "a",
+            "a/go.mod",
             "a/rust-toolchain",
             "client xyz",
             "client xyz/package.json",
+            "go.work",
             "inside",
             "inside/package.json",
             "nested",

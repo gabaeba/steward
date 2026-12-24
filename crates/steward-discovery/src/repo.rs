@@ -8,25 +8,28 @@ use std::path::{Path, PathBuf};
 
 use steward_core::repo::{Demand, LeftOut, Manager, Origin, Package, Project, Reading, Use};
 use steward_core::text::clean;
-use steward_core::version::{Scheme, compare};
+use steward_core::version::compare;
 
 use crate::exec::{CommandOutput, Exec, OUTPUT_LIMIT, sh};
 use crate::windows::strip_verbatim;
 
 mod cargo;
 mod demands;
+mod go;
 mod npm;
 mod pnpm;
 mod yaml;
 
 /// The only files steward opens in a repository, with the most it reads of each. The scripts
 /// below name them too.
-const FILES: [(&str, u64); 10] = [
+const FILES: [(&str, u64); 12] = [
     ("Cargo.toml", MANIFEST),
     ("Cargo.lock", LOCK),
     ("package.json", MANIFEST),
     ("package-lock.json", LOCK),
     ("pnpm-lock.yaml", LOCK),
+    ("go.mod", MANIFEST),
+    ("go.work", MANIFEST),
     (demands::FILES[0], VERSION_FILE),
     (demands::FILES[1], VERSION_FILE),
     (demands::FILES[2], VERSION_FILE),
@@ -440,7 +443,7 @@ fn reading(
     }
 }
 
-/// Whether what was left out could have named an npm scope of the repository's own packages. Folders far
+/// Whether what was left out could have named an owner of the repository's own packages. Folders far
 /// down are common and hardly ever hold the only package of a scope, so they do not count.
 fn hides_scopes(l: &LeftOut) -> bool {
     // A folder in the cloud can hold one, and a path that is not accepted can be cut before its name.
@@ -450,7 +453,7 @@ fn hides_scopes(l: &LeftOut) -> bool {
         "." => l.why != TOO_DEEP,
         f => matches!(
             file_name(f),
-            "package.json" | "package-lock.json" | "pnpm-lock.yaml"
+            "package.json" | "package-lock.json" | "pnpm-lock.yaml" | "go.mod" | "go.work"
         ),
     }
 }
@@ -775,8 +778,9 @@ exec find . -xdev -mindepth 1 -maxdepth 9 "$@" \
   \( -type d \( -name '.*' -o -iname node_modules -o -iname target -o -iname vendor -o -iname dist \
      -o -iname fixtures -o -iname __fixtures__ -o -iname testdata \) -prune \) -o \
   \( \( -type d -o -name Cargo.toml -o -name Cargo.lock -o -name package.json \
-     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name rust-toolchain.toml \
-     -o -name rust-toolchain -o -name .nvmrc -o -name .node-version -o -name .tool-versions \) \
+     -o -name package-lock.json -o -name pnpm-lock.yaml -o -name go.mod -o -name go.work \
+     -o -name rust-toolchain.toml -o -name rust-toolchain -o -name .nvmrc -o -name .node-version \
+     -o -name .tool-versions \) \
      -printf '%y %s %P\0' \)
 "#
 );
@@ -1033,6 +1037,7 @@ fn parse_here(files: &[(String, Vec<u8>)]) -> Reading {
     npm::locks(files, &mut covered, &mut out);
     pnpm::locks(files, &mut covered, &mut out);
     npm::manifests(files, &covered, &mut out);
+    go::modules(files, &mut out);
     out.demands.extend(demands::version_files(files));
     demands::settle(&mut out.demands);
     out.complete();
@@ -1055,12 +1060,12 @@ struct Parsed {
     projects: Vec<Project>,
     left_out: Vec<LeftOut>,
     uses: Uses,
-    /// The npm scopes of the repository's own packages, in lower case.
+    /// The owners of the repository's own packages, in lower case: npm scopes and owners of Go modules.
     scopes: HashSet<String>,
     /// There can be more of them.
     scopes_unknown: bool,
-    /// The folders whose `package.json` was read.
-    manifests: HashSet<String>,
+    /// The manifests that were read, by their name and folder.
+    manifests: HashSet<(&'static str, String)>,
     demands: Vec<Demand>,
 }
 
@@ -1109,18 +1114,22 @@ impl Parsed {
         }
     }
 
-    /// What can be told of the npm scopes only when every file was parsed.
+    /// What can be told of the owners only when every file was parsed.
     fn complete(&mut self) {
         for p in &mut self.projects {
-            p.unread.retain(|m| !self.manifests.contains(m));
+            let name = manifest(p.manager);
+            p.unread
+                .retain(|m| !self.manifests.contains(&(name, m.clone())));
             p.unread.sort();
             p.unread.dedup();
             // Only npm's lock file names the members.
             self.scopes_unknown |= p.manager == Manager::Pnpm && !p.unread.is_empty();
         }
-        self.scopes
-            .retain(|s| valid_name(Manager::Npm, &format!("{s}/x")));
-        let unused = |l: &&LeftOut| !l.why.starts_with(ODD_ENTRIES);
+        self.scopes.retain(|s| match s.starts_with('@') {
+            true => valid_name(Manager::Npm, &format!("{s}/x")),
+            false => valid_name(Manager::Go, s),
+        });
+        let unused = |l: &&LeftOut| !l.why.starts_with(ODD_ENTRIES) && l.why != go::LISTS_NOT_ALL;
         self.scopes_unknown |= self.left_out.iter().filter(unused).any(hides_scopes);
     }
 
@@ -1128,9 +1137,10 @@ impl Parsed {
     fn add(&mut self, file: &str, mut project: Project, found: Vec<Package>, mut bad: usize) {
         project.members.sort();
         project.members.dedup();
+        let scheme = project.manager.scheme();
         let mut merged: BTreeMap<(String, Option<String>, Origin), Vec<Use>> = BTreeMap::new();
         for mut p in found {
-            let valid = |v: &String| v.len() <= 256 && compare(Scheme::Semver, v, v).is_some();
+            let valid = |v: &String| v.len() <= 256 && compare(scheme, v, v).is_some();
             // Without a lock file no package has a version.
             let versioned = project.lock.is_some()
                 && matches!(
@@ -1225,7 +1235,17 @@ fn requirement(declared: &str) -> Option<String> {
         .then(|| declared.to_string())
 }
 
-/// The names crates.io or the npm registry accepts, like `steward_online::parse::package_url`.
+/// The file that says a folder is a project of this manager.
+fn manifest(manager: Manager) -> &'static str {
+    match manager {
+        Manager::Cargo => "Cargo.toml",
+        Manager::Npm | Manager::Pnpm => "package.json",
+        Manager::Go => "go.mod",
+    }
+}
+
+/// The names a manager's registry accepts, like `steward_online::parse::package_url`. For Go also those without a
+/// host, which only a local folder can have.
 fn valid_name(manager: Manager, name: &str) -> bool {
     let chars = |s: &str, extra: &str| {
         !s.is_empty()
@@ -1236,11 +1256,32 @@ fn valid_name(manager: Manager, name: &str) -> bool {
     name.len() <= 214
         && match (manager, name.strip_prefix('@')) {
             (Manager::Cargo, _) => chars(name, "-_"),
+            (Manager::Go, _) => name.split('/').all(|e| chars(e, "-_.~")),
             (_, Some(scoped)) => scoped
                 .split_once('/')
                 .is_some_and(|(scope, n)| chars(scope, "-_.~") && chars(n, "-_.~")),
             (_, None) => chars(name, "-_.~"),
         }
+}
+
+#[cfg(test)]
+mod names {
+    use super::*;
+
+    /// The names stand twice, and a file only one of the two knows would be read in one place and not in the other.
+    #[test]
+    fn a_distro_lists_the_files_that_may_be_opened() {
+        let mut listed: Vec<&str> = LIST_SCRIPT
+            .split("-name ")
+            .skip(1)
+            .filter_map(|rest| rest.split_whitespace().next())
+            .filter(|name| !name.starts_with('\''))
+            .collect();
+        listed.sort_unstable();
+        let mut names = FILES.map(|(name, _)| name);
+        names.sort_unstable();
+        assert_eq!(listed, names);
+    }
 }
 
 #[cfg(all(test, windows))]

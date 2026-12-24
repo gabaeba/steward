@@ -634,7 +634,7 @@ fn plan_json(plan: &Plan) -> Value {
     });
     if !plan.named.repositories.is_empty() {
         v["repositories"] = repositories_json(&plan.named);
-        v["npm_scopes_unknown"] = json!(plan.named.scopes_unknown);
+        v["owners_unknown"] = json!(plan.named.scopes_unknown);
     }
     v
 }
@@ -2052,14 +2052,11 @@ fn reading_text(
         format_utc(s.read_at_ms)
     );
     if s.reading.projects.is_empty() {
-        out.push_str("  no Cargo, npm or pnpm project found\n");
+        out.push_str("  no project found whose files steward reads\n");
     }
     for p in &s.reading.projects {
-        let lock = match &p.lock {
-            Some(l) => format!("{} (format {})", l.file, l.version),
-            None => "no lock file read: only what the manifests declare".into(),
-        };
-        out.push_str(&format!("  {}: {}, {lock}\n", p.dir, p.manager.as_str()));
+        let (manager, lock) = (p.manager, p.lock_text());
+        out.push_str(&format!("  {}: {}, {lock}\n", p.dir, manager.as_str()));
         out.push_str(&format!(
             "    {}, {} direct; members: {}\n",
             count(p.packages.len(), "package"),
@@ -2076,7 +2073,7 @@ fn reading_text(
                 "      {} {}  {}\n",
                 p.name,
                 p.version.as_deref().unwrap_or("(no version)"),
-                p.about(&s.reading.own_scopes).join("; ")
+                p.about(manager, &s.reading.own_scopes).join("; ")
             ));
         }
     }

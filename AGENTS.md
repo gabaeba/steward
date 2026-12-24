@@ -103,7 +103,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   answer from recorded responses and never touch the network.
 - Only `steward_app::dependencies::choose` decides what of a registered repository an online check may send, and
   only for a repository the check names. Nothing about a professional one is ever sent, whatever may be read;
-  never use `Repository::readable` for that. A new ecosystem sends only what its lock file proves to be public.
+  never use `Repository::readable` for that. A new ecosystem sends only what its lock file proves to be public; where its files
+  cannot say it, nothing without a confirmation in the repository's entry (ADR-037).
 - The updater (`steward_app::update`) replaces only steward's own files (the
   setup or MSI it downloaded, the AppImage file, the app bundle, the entries of
   the archive's own folder), only with a release file that passed `verify`

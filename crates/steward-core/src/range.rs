@@ -1,20 +1,34 @@
-//! The version requirements of Cargo and npm (ADR-032): only whether one allows a version. Which of
-//! two versions is newer stays [`crate::version::compare`]'s answer.
+//! The version requirements of Cargo, npm and Go (ADR-032, ADR-037): only whether one allows a version. Which
+//! of two versions is newer stays [`crate::version::compare`]'s answer.
 //!
-//! Cargo's are read by `semver`, the crate Cargo itself uses. npm's are translated into its
+//! Go's is a least version: a newer one of the same module path always fits. Cargo's are read by `semver`, the crate Cargo itself uses. npm's are translated into its
 //! comparators: the operators on a whole version mean the same, and so does the rule for pre-releases.
 //! A text that is no range (`latest`, an address) gives `None`: what it allows is not known.
 
 use semver::{Comparator, Op, Prerelease, Version, VersionReq};
 
-/// Sets of comparators. A version is allowed when all of one set allow it.
+use crate::version::{Scheme, compare};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Range(Vec<VersionReq>);
+pub enum Range {
+    /// Sets of comparators. A version is allowed when all of one set allow it.
+    Semver(Vec<VersionReq>),
+    /// This version of a Go module or a newer one.
+    Go(String),
+}
 
 impl Range {
     /// <https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html>
     pub fn cargo(text: &str) -> Option<Self> {
-        Some(Self(vec![VersionReq::parse(text).ok()?]))
+        Some(Self::Semver(vec![VersionReq::parse(text).ok()?]))
+    }
+
+    /// `>=v1.2.3`, as steward writes what a `require` line of `go.mod` means:
+    /// <https://go.dev/ref/mod#minimal-version-selection>
+    pub fn go(text: &str) -> Option<Self> {
+        let least = text.strip_prefix(">=")?;
+        compare(Scheme::Go, least, least)?;
+        Some(Self::Go(least.into()))
     }
 
     /// <https://github.com/npm/node-semver#ranges>
@@ -25,15 +39,20 @@ impl Range {
         let zero = Comparator::parse(">=0.0.0").ok()?;
         let any = |set: &VersionReq| set.comparators.iter().all(|c| *c == zero);
         if sets.iter().any(any) {
-            return Some(Self(vec![VersionReq::STAR]));
+            return Some(Self::Semver(vec![VersionReq::STAR]));
         }
-        Some(Self(sets))
+        Some(Self::Semver(sets))
     }
 
-    /// `None` when `version` is not SemVer.
+    /// `None` when `version` is not one of its scheme.
     pub fn allows(&self, version: &str) -> Option<bool> {
-        let version = Version::parse(version).ok()?;
-        Some(self.0.iter().any(|set| set.matches(&version)))
+        match self {
+            Self::Semver(sets) => {
+                let version = Version::parse(version).ok()?;
+                Some(sets.iter().any(|set| set.matches(&version)))
+            }
+            Self::Go(least) => Some(compare(Scheme::Go, version, least)?.is_ge()),
+        }
     }
 }
 
@@ -306,6 +325,30 @@ mod tests {
         ] {
             assert_eq!(Range::npm(text), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_go_module_asks_for_a_least_version() {
+        check(
+            Range::go,
+            &[
+                (
+                    ">=v1.2.3",
+                    &["v1.2.3", "v1.10.0", "v2.0.0+incompatible"],
+                    &["v1.2.2", "v1.2.3-rc.1"],
+                ),
+                (
+                    ">=v0.0.0-20240102030405-abcdefabcdef",
+                    &["v0.0.0-20250102030405-abcdefabcdef", "v0.1.0"],
+                    &["v0.0.0-20230102030405-abcdefabcdef"],
+                ),
+            ],
+        );
+        for text in ["v1.2.3", ">=1.2.3", ">=", "", ">=v1.2.3, <v2"] {
+            assert_eq!(Range::go(text), None, "{text:?}");
+        }
+        let least = Range::go(">=v1.2.3").unwrap_or_else(|| panic!("a range"));
+        assert_eq!(least.allows("1.3.0"), None);
     }
 
     #[test]

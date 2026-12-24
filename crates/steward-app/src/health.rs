@@ -344,6 +344,7 @@ mod tests {
                 kind: Kind::Personal,
                 read_offline: false,
                 public_npm_registry: false,
+                public_go_modules: false,
                 public_scopes: Vec::new(),
             });
             self.read(name, environment, demands);

@@ -230,8 +230,8 @@ What is read:
 - The folder needs `.git` at its top. A drive or file system root, the home folder and a network path
   are refused, when adding and at every reading. `steward repo add` follows a link once, to store the
   real path; a registered path that leads through a link is refused at every reading.
-- In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json` and
-  `pnpm-lock.yaml` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
+- In the folder only files named `Cargo.toml`, `Cargo.lock`, `package.json`, `package-lock.json`,
+  `pnpm-lock.yaml`, `go.mod` and `go.work` are opened, and those that name the versions of tools: `rust-toolchain.toml`,
   `rust-toolchain`, `.nvmrc`, `.node-version` and `.tool-versions`. Hidden folders, `node_modules`,
   `target`, `vendor`, `dist` and folders of test data are skipped, other repositories inside it are skipped
   and named, links are never followed, and a file or folder that would first be downloaded from a cloud
@@ -245,7 +245,7 @@ over a limit is left out by name.
 
 What is stored, in the local database and in an export: the repository's path, and of its last reading
 the project folders, the package names, versions and requirements, a word for where each package
-came from, the npm scopes of the repository's own packages and whether there can be more, whether a lock file
+came from, the npm scopes and owners of Go modules of the repository's own packages and whether there can be more, whether a lock file
 covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
 leads out of the repository. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
 
@@ -263,8 +263,8 @@ finding said: files of the repository, versions, and where a tool was found.
 An export leaves out a reading that `repositories.json` does not allow any more, with its marks, and stops when that file
 is invalid.
 
-A package counts as public only when its lock file names the public registry for it, or, in a pnpm project,
-when the repository's entry confirms the registry. Whatever is unclear counts as private, and so does
+A package counts as public only when its lock file names the public registry for it, or, where the files cannot say it (pnpm and Go),
+when the repository's entry confirms it. Whatever is unclear counts as private, and so does
 everything in a project without a usable lock file.
 
 What is sent (ADR-032):
@@ -276,11 +276,16 @@ What is sent (ADR-032):
   inside a professional one. `repositories.json` decides at that moment: it is read when the list is made and
   again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
   the settings changed. The check itself compares them, whoever started it.
-- Names of direct packages to crates.io's index or the npm registry. Names and locked versions of the
+- Names of direct packages to crates.io's index, the npm registry or the Go module proxy. Names and locked versions of the
   direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. Not to
   GitHub.
 - No name from a pnpm project without `"public_npm_registry": true` in the repository's entry, because pnpm's lock
   file does not say which registry it used.
+- No Go module without `"public_go_modules": true` in the repository's entry, because no file of Go's says whether a module is public. With it
+  still none that a `replace` line exchanges, for a folder or another module, and none in a repository with a `go.mod` or `go.work` that was not read, or whose
+  `go.work` uses a folder that was not. What a `replace` line puts in the place of a module is not kept at all.
+- No Go module of the owner of the repository's own modules, or of those of another registered repository, by the same rules as an npm scope. The owner is the first two
+  parts of the path on github.com, gitlab.com and bitbucket.org, and the host everywhere else.
 - No npm package in a scope that is the repository's own, or the own one of another registered repository steward has
   read, unless `"public_scopes"` in the entry of the repository that is checked, or of the one that owns the
   scope, names it. The scope of a package from a local folder or another registry counts as own, except where that
@@ -752,7 +757,10 @@ and cannot change a classification or start an action.
   `.cargo/config.toml` puts in the place of crates.io looks public too, since Cargo still writes crates.io
   into the lock file and steward does not read that file. Read the list of `steward check --repo <name>
   --dry-run` first and add such names to `check.exclude`.
-- steward knows the npm scopes of a registered repository only from its reading. Until a repository is read,
+- Go's files do not say which modules are private, and steward does not read `GOPRIVATE` for a repository. With `public_go_modules` a private module of another owner than your own is sent, to the
+  Go module proxy and to OSV.dev. The go command sends its path to the same proxy unless `GOPRIVATE` excludes it. Under a name of your own (`go.me.example/x`) steward does not see that
+  `github.com/me` is yours too. A `go.work` in a folder above the repository is not seen, nor what it replaces. Read the list first.
+- steward knows the npm scopes and the owners of Go modules of a registered repository only from its reading. Until a repository is read,
   always for a professional one without `read_offline`, and where a registry stands in for npm's own, its private
   packages on npmjs.com are not recognized where another repository uses them. The list names such repositories.
 - An own npm scope is not known when only a folder steward does not enter has it: a hidden one, `vendor`, `dist`, test

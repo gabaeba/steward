@@ -26,6 +26,9 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
   registry, and those and the public ones they need to OSV.dev. A professional repository is never part of it. pnpm projects need
   `steward repo add --public-npm-registry`, and npm packages in your own scopes stay unless `--public-scope`
   says they are public.
+- `steward repo` also reads Go projects (`go.mod` and `go.work`). `steward check --repo` asks about their modules after you confirm with
+  `steward repo add --public-go-modules` or in the file that they are public, since no file of Go's says it. Modules of your own owner, such as
+  `github.com/me`, stay unless `--public-scope` names it, and so do modules that a `replace` line exchanges.
 - `steward updates --repo` and `steward explain --repo` show the newest version a requirement allows, the newest
   of all, withdrawn locked versions and the advisories, also for packages only other packages need. They never
   become updates steward runs.
@@ -53,13 +56,14 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ### Changed
 
-- The database moves to schema 14; an older steward refuses the upgraded file. It keeps a few numbers of each scan, first of those that are stored already. It overwrites what is deleted from it instead
+- The database moves to schema 15; an older steward refuses the upgraded file. It keeps a few numbers of each scan, first of those that are stored already. It overwrites what is deleted from it instead
   of only marking the space as free. The stored answers of the package
   registries are deleted, so the next check asks them again.
 - Two Windows drives with the same size and the same free space both count for the warning about low free space, not only the first.
 - A scan of Linux, macOS or a WSL distro says in `steward capabilities` when the kernel version could not be read.
 - A scan also records which tools are on PATH and which were found and did not answer, and the export has it.
 - `steward health` no longer says "not on PATH" for a tool in a PATH folder that is written with a slash at its end.
+- Repositories that were read before have to be read once more: until then their scoped npm packages stay out of an online check.
 - `steward data delete` keeps `repositories.json` and `files.json` and says so.
 - On Windows `steward-gui` is a window program and no longer a console program, so Windows opens no terminal beside it.
 

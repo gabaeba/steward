@@ -105,7 +105,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -120,7 +120,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -137,7 +137,7 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 14,
+            supported: 15,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
@@ -160,7 +160,7 @@ fn v1_database_migrates_to_v14() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -280,7 +280,7 @@ fn v1_database_migrates_to_v14() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 14);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 15);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -305,7 +305,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 14);
+        assert_eq!(t.join().unwrap().unwrap(), 15);
     }
     assert_eq!(history_rows(&path), 3, "each scan once in the history");
 }
@@ -646,7 +646,7 @@ fn answers_that_lack_newer_facts_are_asked_again() {
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 14);
+        assert_eq!(store.schema_version().unwrap(), 15);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -941,7 +941,7 @@ fn a_v11_database_keeps_its_scans_and_readings() {
     conn.pragma_update(None, "user_version", 11).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     let scan = &store.recent_scans(&env, 9).unwrap()[0].report;
     assert_eq!((scan.components.len(), &scan.tool_search), (2, &None));
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
@@ -950,6 +950,35 @@ fn a_v11_database_keeps_its_scans_and_readings() {
         (vec!["@me".to_string()], true)
     );
     assert_eq!(old.demands, None);
+}
+
+/// A steward that knew nothing of Go: its readings do not say which owners of modules are private, and would call
+/// them public. They stay for the npm scopes they know, and say that there can be more.
+#[test]
+fn a_v14_database_keeps_its_readings_and_they_no_longer_tell_all_owners() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("steward.db");
+    drop(Store::open(&path).unwrap());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        r#"INSERT INTO repository_readings VALUES ('host', '/x', 1,
+           '{"projects":[],"left_out":[],"own_scopes":["@me"],"scopes_unknown":false,"demands":[]}');
+           INSERT INTO repository_readings VALUES ('host', '/damaged', 1, '{"projects":');"#,
+    )
+    .unwrap();
+    conn.pragma_update(None, "user_version", 14).unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), 15);
+    let old = store.reading("host", "/x").unwrap().unwrap().reading;
+    let want = Reading {
+        own_scopes: vec!["@me".into()],
+        scopes_unknown: true,
+        demands: Some(Vec::new()),
+        ..Reading::default()
+    };
+    assert_eq!(old, want);
+    assert!(store.reading("host", "/damaged").is_err());
 }
 
 /// Marks of a repository's findings: kept by the next reading, gone with the repository.
@@ -1016,7 +1045,7 @@ fn a_v8_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 8).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     let scans = store.recent_scans(&env, 9).unwrap();
     assert_eq!(scans[0].report.components.len(), 3);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
@@ -1042,7 +1071,7 @@ fn a_v9_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 9).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 14);
+    assert_eq!(store.schema_version().unwrap(), 15);
     assert_eq!(store.action_history().unwrap().len(), 1);
     assert!(store.readings().unwrap().is_empty());
 }
