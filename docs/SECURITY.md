@@ -772,7 +772,7 @@ and cannot change a classification or start an action.
   always for a professional one without `read_offline`, and where a registry stands in for npm's own, its private
   packages on npmjs.com are not recognized where another repository uses them. The list names such repositories.
 - An own npm scope is not known when only a folder steward does not enter has it: a hidden one, `vendor`, `dist`, test
-  data, another repository inside, a linked folder, or one more than 8 levels down. Nor when the only sign of it is a package from git or a download address, or a local folder in `resolutions` without a lock file.
+  data, another repository inside, a linked folder, or one more than 8 levels down. Nor when the only sign of it is a package from git or a download address, or a local folder that only `pnpm-workspace.yaml` names, without a lock file.
 - What a dependency from git or from another registry needs is in the lock file like everything else and is sent
   when it is public, also when that dependency is a private project. Its own name stays.
 - The answers about a repository's packages stay in the database when the repository is removed or becomes

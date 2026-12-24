@@ -381,6 +381,16 @@ fn the_npm_scopes_of_the_repository_s_own_packages_are_kept() {
             format!(r#"{{"dependencies": {{"@acme/ui": "{folder}", "@types/node": "^24.0.0"}}}}"#);
         assert_eq!(parsed(&[("package.json", &yarn)]).own_scopes, ["@acme"]);
     }
+    // One that only stands in the place of another package, as Yarn, npm and pnpm write it.
+    for exchanged in [
+        r#""resolutions": {"**/@acme/ui": "file:../ui", "@types/node": "24.0.0"}"#,
+        r#""overrides": {"web": {"@acme/ui": "file:../ui"}, "@types/node": "24.0.0"}"#,
+        r#""overrides": {"@acme/ui@1": {".": "../ui", "@types/node": "24.0.0"}}"#,
+        r#""pnpm": {"overrides": {"@types/web@>1>@acme/ui@2": "link:../ui"}}"#,
+    ] {
+        let r = parsed(&[("package.json", &format!("{{{exchanged}}}"))]);
+        assert_eq!(r.own_scopes, ["@acme"], "{exchanged}");
+    }
 
     // pnpm's lock file has only the folders of the members.
     let pnpm = "lockfileVersion: '9.0'\nimporters:\n  .: {}\n  a: {}\n";

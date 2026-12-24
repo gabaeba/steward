@@ -311,6 +311,11 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
             let local = scope(name).filter(|_| origin == Origin::Path);
             out.scopes.extend(local.map(str::to_lowercase));
         }
+        let pnpm = manifest.get("pnpm").and_then(|p| p.get("overrides"));
+        let exchanged = [manifest.get("resolutions"), manifest.get("overrides"), pnpm];
+        for all in exchanged.into_iter().flatten() {
+            local_scopes("", all, &mut out.scopes);
+        }
         if covered.contains(dir) {
             continue;
         }
@@ -348,6 +353,25 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
             uses.count(found.len())?;
             Ok((project, found, 0))
         });
+    }
+}
+
+/// The scopes of the packages that Yarn's `resolutions`, npm's `overrides` or pnpm's put a local folder in the place
+/// of. npm's stand in each other, and `.` there is the package itself. `key`: `@acme/b`, `a/**/@acme/b`,
+/// `a>@acme/b@1`; its last package counts.
+fn local_scopes(key: &str, to: &Value, out: &mut HashSet<String>) {
+    match to {
+        Value::String(range) if declared_origin(key, range).1 == Origin::Path => {
+            let last = key.rsplit('>').next().unwrap_or(key);
+            let scope = last.rsplit('/').nth(1).filter(|s| s.starts_with('@'));
+            out.extend(scope.map(str::to_lowercase));
+        }
+        Value::Object(all) => {
+            for (k, to) in all {
+                local_scopes(if k == "." { key } else { k }, to, out);
+            }
+        }
+        _ => {}
     }
 }
 
