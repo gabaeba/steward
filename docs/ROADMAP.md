@@ -10,7 +10,7 @@ facts, vendor claims, community reports, inferences and hypotheses.
 Full requirements per phase: [PRODUCT_BRIEF.md](PRODUCT_BRIEF.md), section 20
 for the phase list and sections 5 to 19 for what each feature must do.
 
-## Phase 1: Foundation (done on `development`, not released)
+## Phase 1: Foundation (released in 0.1.0)
 
 | Milestone | Status |
 |---|---|
@@ -35,7 +35,7 @@ Not in Phase 1: package listing for winget, scoop, choco, brew, npm-global
 and cargo-install; services, drivers, startup items; MSIX/Store apps;
 `.wslconfig` validation.
 
-## Phase 2: Software intelligence (approved on 2026-12-16, in progress)
+## Phase 2: Software intelligence (approved on 2026-12-16, released in 0.1.0; manual runs of M8 left)
 
 Goal: answer "should I update this?" for what Phase 1 finds, with evidence,
 and show it in a native GUI. Brief sections 5, 5.1, 6 and 16. Nothing is
@@ -354,7 +354,7 @@ Installing or updating anything, services, drivers, startup items, MSIX and
 Store apps, a tray icon (GPUI has no API for it), registered repositories,
 AI summaries and scheduled checks.
 
-## Release pipeline (next, before any other work)
+## Release pipeline (done, since 0.1.0)
 
 Decided on 2026-12-17: promoting `development` to `main` and building releases come before
 any other work, Phase 3 and M8's remaining parts included, modeled on the agent-studio
@@ -369,7 +369,7 @@ described in [RELEASING.md](RELEASING.md).
 The first release also gives M8 what it waits for: CI on macOS, and a build to install
 for the manual tests at the end.
 
-## Phase 3: Controlled maintenance (decided on 2026-12-18, in progress)
+## Phase 3: Controlled maintenance (decided on 2026-12-18, released from 0.1.2 to 0.2.0; real maintenance runs left)
 
 Policy engine with autonomy levels 0-3 (default 1), action planning,
 approvals, controlled execution, append-only audit log, safe Windows-to-WSL
@@ -414,7 +414,7 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 | 6 | More ecosystems: Go, Yarn, Python (schema 15) | the rules of milestones 1 and 2 for each; one test for each way a package can be private | released in 0.3.0 (2026-12-24), done 2026-12-24 (ADR-037): Go read for real in one repository, Yarn and Python in none yet; the readers of `go.mod`, `yarn.lock` and `uv.lock` compared with the tools' own; no check was sent; the page's model compared with the commands |
 | 6b | GitHub Actions and Docker files (ADR-038) | the actions of workflows and own actions, offline first, then in the online check; the images of Dockerfiles and Compose files, only listed | released in 0.3.0 (2026-12-24), done 2026-12-24 (ADR-038, schema 16): actions read for real in three repositories and images in two; the reader of workflows compared with actionlint; one check sent for two repositories; the page's model compared with the commands, and the page driven on Windows with made-up repositories; not opened on Linux or macOS |
 
-## Phase 5: Advanced
+## Phase 5: Advanced (closed on 2026-12-26)
 
 Decided on 2026-12-24 and 2026-12-25 (ADR-039). Goal: say what a step to a new version means. All four
 milestones are closed: one is done, and three were given up for reasons that ADR-039 and ADR-041 record.
@@ -433,7 +433,19 @@ milestones are closed: one is done, and three were given up for reasons that ADR
 | 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | done 2026-12-26 (ADR-040, schema 17): `steward explain --to` and `check --package`, for Cargo, npm, pnpm and Yarn; two real steps, one of Cargo and one of npm, compared with the files by a script; pnpm and Yarn with made-up projects only; not in the window |
 | 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | given up on 2026-12-26 after a trial (ADR-041, `docs/PROGRESS.md`). Instead `steward explain --to --notes all` prints the notes of all versions of a step |
 
-## Phase 6: Multi-machine
+## Phase 6: Multi-machine (dropped on 2026-12-26)
 
-Selective encrypted sync without a central cloud; isolation between personal
-and professional machines.
+Every computer would have scanned itself and sent its results to the others, encrypted. It is not built (ADR-042).
+
+## What is left
+
+No phase is open. These pieces wait, and none is planned with a date:
+
+| Piece | Waits for |
+|---|---|
+| Update candidates of Scoop, Homebrew, dnf, pacman and Flatpak (M3) | a machine that has them |
+| The migration plan in the window, and for Python and Go (ADR-040) | a need for it |
+| Services, drivers, startup items, MSIX and Store apps, a tray icon | nobody has asked for them |
+| Real runs of `steward maintain`, the installers other than the NSIS setup, the window on macOS and native Linux | an approved time and a machine |
+
+What comes next is decided from using steward.

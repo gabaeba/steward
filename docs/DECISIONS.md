@@ -925,8 +925,8 @@ the user's system; the updater (ADR-028) is the precedent for its rules.
    the lower level beats the higher, so the order of the file never matters. So a block for one
    environment is not lifted by an allow for a manager everywhere, only by a rule naming that
    environment too (decided on 2026-12-18, when the first wording, package before manager before
-   environment, would have let it). Machine and operating-system levels come with multi-machine
-   sync (Phase 6), registered repositories with Phase 4.
+   environment, would have let it). Machine and operating-system levels were to come with multi-machine
+   sync (Phase 6, dropped by ADR-042), registered repositories with Phase 4.
 5. Mandatory restrictions are code, and no policy can lift them:
    - never start a stopped WSL distro without that action's own yes; never touch
      `docker-desktop*` distros; never shut WSL down (ADR-007);
@@ -1725,3 +1725,13 @@ What is there instead:
 It can be looked at again when people use steward who do not work with such a program, for a button in the window. Then these hold: off until it is turned on, its own list and yes for what is sent, nothing about a professional repository, only lines that occur in the notes, and no rule that reads any of it.
 
 Not taken: an API key of the user, which somebody with only a subscription does not have, and which would need a safe place.
+
+## ADR-042: No sync between computers (Phase 6)
+
+Decided on 2026-12-26, before anything of it was planned. The brief asks for one place that shows all machines of a person, kept up to date by selective encrypted sync without a central cloud.
+
+1. steward knows a computer only by running on it. So each machine would have to scan itself and send its results to the others. steward shows there already what it found, and the distros of a Windows computer stand beside it as environments of their own.
+2. The cost is high: keys and pairing, a connection between machines, and rules for what may leave a professional one. steward has no listener and no channel to another computer today, and that is part of what makes it safe to run.
+3. Should somebody look after several machines with it, comparing two files of `steward data export` comes first. That needs no network.
+
+With it no phase of the brief is open. `ROADMAP.md`, "What is left", has the pieces that wait.
