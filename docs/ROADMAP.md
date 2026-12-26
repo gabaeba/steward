@@ -425,13 +425,13 @@ with a language model for whoever wants that. Everything works without the last 
 | Order | Migration plans, then a language model that explains |
 | Which model first | A local one. It gets public release notes, a package's name and two versions, nothing else |
 | Software alternatives | Dropped. No free source without an account has evidence for applications or command line tools. Libraries that a registry or an advisory marks as given up are named in the migration plans |
-| Chocolatey's terms of use | Not decided (`docs/SECURITY.md`, "Known limitations") |
+| Chocolatey's terms of use | It stays a source of the checks a user starts (decided on 2026-12-25; `docs/SECURITY.md`, "Known limitations") |
 
 | # | Milestone | Accepted when | Status |
 |---|---|---|---|
 | 1 | Scheduled scans | – | given up on 2026-12-25: built, tried on Windows 11, and stopped by Microsoft Defender (`docs/PROGRESS.md`) |
 | 2 | Scheduled online checks and scheduled `steward maintain` | – | not planned any more: they need the same entry in the scheduler |
-| 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | not started |
+| 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | done 2026-12-26 (ADR-040, schema 17): `steward explain --to` and `check --package`, for Cargo, npm, pnpm and Yarn; two real steps, one of Cargo and one of npm, compared with the files by a script; pnpm and Yarn with made-up projects only; not in the window |
 | 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | not started |
 
 ## Phase 6: Multi-machine

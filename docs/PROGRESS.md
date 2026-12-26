@@ -1908,6 +1908,52 @@ Eight dependencies were updated within their versions' limits. The gates below a
 The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`. A real scan of Windows and the running Ubuntu 26.04 with the new second look left
 `docker-desktop`, which ran too, alone.
 
+## Phase 5, milestone 3: a migration plan for one dependency (2026-12-26)
+
+ADR-040, schema 17. `steward explain <package> --repo <name> --to <version|latest>` says what a step to a newer version means, and `steward check --package` asks for what that needs. It is for Cargo, npm, pnpm and Yarn, and not in the window.
+
+Two real steps were planned, with a temporary database and settings file and a scan of this PC into it. A script compared what the plans say with the files themselves:
+
+| Step | Compared with | Result |
+|---|---|---|
+| jiff 0.2.46 to 1.1.1, in a repository of Rust with several crates | `Cargo.lock`, every `Cargo.toml`, `rust-toolchain.toml`, and Cargo's own copy of the index for jiff and for the one crate that needs it | all 10 checks passed |
+| @playwright/test 1.58.2 to 1.66.1, in one of Godot with a small npm project | `package-lock.json`, which also has what `package.json` asks for, and the copy of npm's answer in npm's cache, which is of 2026-09-21 and ends with 1.63.0 | all 10 checks passed |
+
+- Nothing was there to compare the seven playwright versions after 1.63.0 with, nor what OSV.dev and GitHub say. No advisory was listed for any version of the two steps.
+- jiff has no releases on GitHub, so its plan has no notes. All 15 versions of playwright have some.
+- A first screen has 32 lines for one and 33 for the other. Making one took 26 to 36 ms in a development build.
+
+The check was sent twice, each time with a database that was new:
+
+| About | Requests | Answers | Time |
+|---|---|---|---|
+| jiff | two to crates.io's index, for it and for the crate that needs it, one to OSV.dev and one to GitHub | 468.6 KiB from the index | 1.9 s and 2.2 s |
+| @playwright/test | one to npm's registry and one to OSV.dev | 9,670.7 KiB from npm | 1.0 s and 1.1 s |
+| the same again, since npm's answer had named its repository | two to GitHub | 146.5 KiB | 1.3 s both times |
+
+Together the lists named only these two packages, the crate that needs jiff and the two repositories on GitHub. steward's own feed was turned off.
+
+What it stores: who needs each package, and which manifest has a requirement, made the reading of the first repository 173,205 bytes long instead of 64,681 (2,351 entries), and that of the second 16,794 instead of 11,693 (66 entries). The Rust or Node.js each release asks for adds 1,431 bytes to the answer about jiff, which keeps 84 releases, and 3,183 to the one about playwright, which keeps 174.
+
+91 new rules were each broken in a copy of the sources, and a test failed for every one. Eight had no test that noticed them at first: six have one now, and two were conditions that another one repeats, which are gone from the code. The rules of earlier milestones were not broken again.
+
+The change was reviewed four times by readers who had not seen it, the last two times only its newest fixes, with 14, 12, 7 and 4 findings, and one more about the last fix. All were looked into, and none was a name sent that must not be. The worst were a plan with a weaker rule than the check's for whose stored answers count, a small lock file that could take all memory, and sentences that were false for some packages, among them
+that Cargo builds two versions of a crate side by side when both link the same native library.
+
+Not done: a plan for pnpm and for Yarn was tried only with made-up projects, and one for a professional repository too. The new fixtures are made up and not recorded. The budgets were not measured again, and the window was not opened.
+
+Four dependencies were updated within their versions' limits, in a commit of their own.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 662 passed, 4 ignored | pass: 662 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
