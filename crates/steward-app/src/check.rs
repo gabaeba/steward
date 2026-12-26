@@ -33,7 +33,7 @@ use steward_online::{
 };
 use steward_store::{FailedAttempt, Store};
 
-use crate::dependencies::{self, Chosen, Dependency, Named};
+use crate::dependencies::{self, Chosen, Dependency, Named, Step};
 use crate::latest;
 use crate::products::{self, Product};
 use crate::settings::Settings;
@@ -56,6 +56,9 @@ pub(crate) const DAY_MS: i64 = 24 * 3600 * 1000;
 /// A package and its release notes are published at most this far apart. Minutes are usual;
 /// Node.js dates a release two days before it publishes the notes.
 const SAME_RELEASE_MS: i64 = 3 * DAY_MS;
+
+/// Pages of releases read for one package. They are part of GitHub's share of requests.
+const STEP_PAGES: usize = 5;
 
 /// [`ItemReport::ecosystem`] of runtimes and of the operating system.
 pub const RUNTIME: &str = "runtime";
@@ -96,7 +99,7 @@ impl CheckOptions {
             })
     }
 
-    fn on(&self, source: Source) -> bool {
+    pub(crate) fn on(&self, source: Source) -> bool {
         !self.disabled.contains(&source)
     }
 }
@@ -133,6 +136,10 @@ struct Item {
     /// Set for a package in a repository's lock file. `registry` is then `None` when only another
     /// package needs it.
     used: Option<UsedBy>,
+    /// The check is about this package alone, for its migration plan.
+    step: Option<Step>,
+    /// Then the versions after the locked one, newest first, with their dates.
+    between: Vec<(String, Option<i64>)>,
 }
 
 /// Where a repository's lock file has a package, and who asks for it.
@@ -366,7 +373,7 @@ pub struct CheckReport {
 }
 
 /// One question: the address and the subject, as in the evidence table.
-type Question = (String, Subject);
+pub(crate) type Question = (String, Subject);
 /// An answer, or why there is none.
 type Answer<T> = std::result::Result<T, String>;
 /// Questions that could not be answered in this run.
@@ -456,7 +463,9 @@ pub fn plan_with(
 
     let fresh = |(url, subject): &Question| -> Result<bool> {
         let stored = store.evidence(url, subject)?;
-        Ok(!opts.refresh && stored.is_some_and(|e| e.is_fresh(now_ms)))
+        // An answer an earlier steward read does not have what a plan needs.
+        let whole = |e: &Evidence| named.step.is_none() || !lacks_runtime(e);
+        Ok(!opts.refresh && stored.is_some_and(|e| e.is_fresh(now_ms) && whole(&e)))
     };
     // A document asked for again answers for every product it is read for.
     let mut stale_documents = HashSet::new();
@@ -503,26 +512,32 @@ pub fn plan_with(
                 a.1 &= settled && fresh(&osv_question(&name.0, &name.1, v))?;
             }
         }
-        if !opts.on(Source::GitHub) || (settled && newer.is_none()) {
+        // For a plan also a version above the one its registry calls the latest counts.
+        let nothing = newer.is_none() && i.between.is_empty();
+        if !opts.on(Source::GitHub) || (settled && nothing) {
             continue;
         }
         // Only a repository known by now can be listed, so only such a one will be asked.
         let Some(repository) = reader.repository(i)? else {
             continue;
         };
-        let notes = newer
-            .as_deref()
-            .filter(|_| settled)
-            .and_then(|v| i.notes_question(&repository, v));
-        let is_fresh = match notes {
-            Some(q) => fresh(&q)?,
-            None => false,
-        };
+        let mut is_fresh = settled;
+        for q in i.notes_questions(&repository, newer.as_deref()) {
+            is_fresh &= fresh(&q)?;
+        }
         let asks = asks.entry(Source::GitHub).or_default();
         let a = asks
             .entry((Source::GitHub.id().to_string(), repository))
             .or_insert((BTreeSet::new(), true));
         a.1 &= is_fresh;
+    }
+    // One address answers for a crate itself and for what it needs.
+    for l in named.needing().filter(|_| opts.on(Source::CratesIo)) {
+        if let Some(q) = needs_question(&l.name, &l.version) {
+            let asks = asks.entry(Source::CratesIo).or_default();
+            let key = (ecosystem::CRATES_IO.to_string(), l.name.clone());
+            asks.entry(key).or_insert((BTreeSet::new(), true)).1 &= fresh(&q)?;
+        }
     }
     // The last check can have left advisory records to read.
     let unread = !reader.wanted_advisories(&items)?.is_empty();
@@ -605,7 +620,7 @@ fn dependency_items(named: &Named) -> Vec<Item> {
                 package: p.name.clone(),
                 version: p.version.clone(),
                 scheme: p.manager.scheme(),
-                registry: source.filter(|_| !p.used_by.is_empty()),
+                registry: source.filter(|_| !p.used_by.is_empty() || named.step.is_some()),
                 candidate: None,
                 origin: None,
                 as_of_ms: None,
@@ -620,6 +635,8 @@ fn dependency_items(named: &Named) -> Vec<Item> {
                     members: p.used_by.clone(),
                     pinned_elsewhere: p.pinned_elsewhere,
                 }),
+                step: named.step.clone(),
+                between: Vec::new(),
             });
         }
     }
@@ -725,6 +742,8 @@ fn item(
             .collect(),
         missing,
         used: None,
+        step: None,
+        between: Vec::new(),
     })
 }
 
@@ -790,10 +809,37 @@ fn product_item(environment: &str, ecosystem: &str, product: Product) -> Item {
         osv: Vec::new(),
         missing: None,
         used: None,
+        step: None,
+        between: Vec::new(),
     }
 }
 
-fn registry_question(source: Source, ecosystem: &str, package: &str) -> Option<Question> {
+/// What one version of a crate asks of others. Its address is the one of the crate itself.
+pub(crate) fn needs_question(name: &str, version: &str) -> Option<Question> {
+    let url = parse::package_url(Source::CratesIo, name)?;
+    Some((url, Subject::new(ecosystem::CRATES_IO, name, version)))
+}
+
+/// Whether an earlier steward read a registry's answer and did not keep what each release asks of Rust or Node.js.
+fn lacks_runtime(e: &Evidence) -> bool {
+    let has = [Source::Npm, Source::CratesIo]
+        .iter()
+        .any(|s| s.id() == e.source);
+    has && matches!(&e.facts, Facts::Releases(r) if !r.runtime_read)
+}
+
+/// Whether a release on GitHub and one in a registry are the same by their dates: several packages of one repository can
+/// reach the same version, months apart.
+pub(crate) fn same_release(a: Option<i64>, b: Option<i64>) -> bool {
+    a.zip(b)
+        .is_some_and(|(a, b)| (a - b).abs() <= SAME_RELEASE_MS)
+}
+
+pub(crate) fn registry_question(
+    source: Source,
+    ecosystem: &str,
+    package: &str,
+) -> Option<Question> {
     let url = parse::package_url(source, package)?;
     Some((url, Subject::new(ecosystem, package, "")))
 }
@@ -807,7 +853,7 @@ fn document_question(source: Source, product: &str) -> Option<Question> {
     ))
 }
 
-fn osv_question(ecosystem: &str, package: &str, version: &str) -> Question {
+pub(crate) fn osv_question(ecosystem: &str, package: &str, version: &str) -> Question {
     (
         parse::OSV_BATCH.to_string(),
         Subject::new(ecosystem, package, version),
@@ -1062,11 +1108,32 @@ impl Reader<'_> {
         };
         items
             .into_iter()
-            .map(|i| {
+            .map(|mut i| {
                 let n = newer(&i)?;
+                if i.step.is_some() {
+                    i.between = self.between(&i)?;
+                }
                 Ok((i, n))
             })
             .collect()
+    }
+
+    /// See [`Item::between`].
+    fn between(&self, i: &Item) -> Result<Vec<(String, Option<i64>)>> {
+        let registry = i.registry.filter(|s| self.opts.on(*s));
+        let question = registry.and_then(|s| registry_question(s, &i.ecosystem, &i.package));
+        let answer = question.map(|q| self.answer(&q)).transpose()?;
+        let Some(Ok(Evidence {
+            facts: Facts::Releases(r),
+            ..
+        })) = answer
+        else {
+            return Ok(Vec::new());
+        };
+        // Also those above the one its registry calls the latest: a plan can lead there.
+        let after = |v: &str| compare(i.scheme, v, &i.version).is_some_and(|o| o.is_gt());
+        let of = r.releases.into_iter().filter(|x| after(&x.version));
+        Ok(of.map(|x| (x.version, x.published_ms)).collect())
     }
 
     /// Whether GitHub has answered about an action and writes its name as the file does. OSV.dev tells capitals apart, and a
@@ -1152,6 +1219,7 @@ impl Reader<'_> {
     ) -> Result<Vec<(Question, Option<Evidence>)>> {
         let (mut first, mut later) = (Vec::new(), Vec::new());
         let mut of_actions = HashSet::new();
+        let mut of_step = HashSet::new();
         let names = items
             .iter()
             .flat_map(|(i, newer)| i.osv.iter().map(move |name| (i, newer, name)));
@@ -1172,6 +1240,15 @@ impl Reader<'_> {
                 if i.is_action() {
                     of_actions.extend(covering.iter().map(|a| a.id.clone()));
                 }
+                if i.step.is_some() {
+                    of_step.extend(covering.iter().map(|a| a.id.clone()));
+                    for (v, _) in &i.between {
+                        if let Ok((more, _)) = self.listed(eco, package, v)? {
+                            of_step.extend(more.iter().map(|a| a.id.clone()));
+                            later.extend(more);
+                        }
+                    }
+                }
                 first.extend(covering);
             }
         }
@@ -1182,6 +1259,7 @@ impl Reader<'_> {
                 continue;
             };
             let of_action = of_actions.contains(&a.id);
+            let of_step = of_step.contains(&a.id);
             if !seen.insert(a.id) {
                 continue;
             }
@@ -1192,6 +1270,11 @@ impl Reader<'_> {
             if of_action {
                 stored = stored
                     .filter(|e| matches!(&e.facts, Facts::Advisory(x) if x.affected.is_some()));
+            }
+            // The same for what says that a package is given up.
+            if of_step {
+                stored = stored
+                    .filter(|e| matches!(&e.facts, Facts::Advisory(x) if x.unmaintained.is_some()));
             }
             let current = stored.as_ref().is_some_and(|e| match &e.facts {
                 Facts::Advisory(x) => is_current(x, &a.modified),
@@ -1206,12 +1289,15 @@ impl Reader<'_> {
 
     /// The GitHub repository an item is published from. Only its registry's metadata or a Go
     /// module's path can say so; Node.js is the one steward knows. Of the packages of a repository GitHub is asked only
-    /// about actions, whose names are repositories.
+    /// about actions, whose names are repositories, and about the one package a check is for (ADR-040).
     fn repository(&self, i: &Item) -> Result<Option<String>> {
         if i.is_action() {
             return Ok(Some(i.package.clone()));
         }
-        if i.used.is_some() {
+        if let Some(named) = i.step.as_ref().and_then(|s| s.notes_from.as_ref()) {
+            return Ok(Some(named.clone()));
+        }
+        if i.used.is_some() && i.step.is_none() {
             return Ok(None);
         }
         if i.is_node() {
@@ -1344,9 +1430,12 @@ impl Reader<'_> {
                         if let (Some(u), Some(d), Facts::Releases(r)) =
                             (&i.used, &mut out.dependency, &e.facts)
                         {
-                            match u.newest_allowed(r, i) {
-                                Ok(v) => d.allowed = Some(v),
-                                Err(why) => d.allowed_unknown = Some(why),
+                            // Nobody's requirement allows or forbids anything when only other packages need it.
+                            let allowed = (!u.members.is_empty()).then(|| u.newest_allowed(r, i));
+                            match allowed {
+                                Some(Ok(v)) => d.allowed = Some(v),
+                                Some(Err(why)) => d.allowed_unknown = Some(why),
+                                None => {}
                             }
                             if let Some(why) = u.latest_can_be_excluded(r, i) {
                                 out.missing.push(Missing {
@@ -1656,12 +1745,7 @@ impl Reader<'_> {
                 )
             })),
             Some(e) => match e.facts {
-                // Several packages of one repository can reach the same version, months apart.
-                Facts::ReleaseNotes(n)
-                    if !published_ms
-                        .zip(n.published_ms)
-                        .is_some_and(|(a, b)| (a - b).abs() <= SAME_RELEASE_MS) =>
-                {
+                Facts::ReleaseNotes(n) if !same_release(published_ms, n.published_ms) => {
                     Err(format!(
                         "github.com/{repository} has a {newer} from another time, which can be another package's"
                     ))
@@ -1776,6 +1860,7 @@ pub fn run<T: Transport>(
         run.usage.push(usage(Source::Osv, &session));
     }
     if let Some((disclosed, mut session)) = github {
+        run.step_notes(&mut session, disclosed, &items)?;
         run.release_notes(&mut session, disclosed, &items)?;
         run.usage.push(usage(Source::GitHub, &session));
     }
@@ -1880,6 +1965,7 @@ fn read(source: Source, subjects: &Subjects, body: &[u8]) -> Answer<Vec<(Facts, 
             github::release_of_tag(body, &s.version)
         }
         Source::GitHub => github::notes(body, &s.package, &s.version),
+        Source::CratesIo if !s.version.is_empty() => Ok((parse::needs(body, &s.version)?, None)),
         _ => Ok((parse::releases(source, &s.package, body)?, None)),
     };
     subjects.iter().map(one).collect()
@@ -1914,7 +2000,9 @@ fn get<T: Transport>(
     let mut stored = subjects.iter().map(|(_, e)| e.as_ref().map(validators));
     let first = stored.next().flatten();
     let same = stored.all(|other| other == first);
-    let (etag, modified) = first.filter(|_| same).unwrap_or_default();
+    // It would also keep what an earlier steward read of the answer, without what this one looks for.
+    let whole = subjects.iter().flat_map(|(_, e)| e).any(lacks_runtime);
+    let (etag, modified) = first.filter(|_| same && !whole).unwrap_or_default();
     let r = session.fetch(url, None, etag.as_deref(), modified.as_deref())?;
     let retrieved_at_ms = session.now_ms();
     let expires_at_ms = session.expires_at_ms(&r);
@@ -2037,9 +2125,16 @@ impl<T: Transport> Run<'_, T> {
                 questions.push((doc.url.to_string(), about.collect()));
             }
             // OSV has no registry address: it is asked later.
+            let own = plan.items.iter().filter(|i| i.registry == Some(source));
+            let own: HashSet<&str> = own.map(|i| i.package.as_str()).collect();
             for a in d.asks.iter().filter(|a| !a.fresh) {
                 let q = registry_question(source, &a.ecosystem, &a.package);
-                questions.extend(q.map(|(url, subject)| (url, vec![subject])));
+                let Some((url, subject)) = q else { continue };
+                let itself = own.contains(a.package.as_str()).then_some(subject);
+                let needing = plan.named.needing();
+                let needing = needing.filter(|l| source == Source::CratesIo && l.name == a.package);
+                let needs = needing.filter_map(|l| Some(needs_question(&l.name, &l.version)?.1));
+                questions.push((url, itself.into_iter().chain(needs).collect()));
             }
             for (url, about) in questions {
                 let subjects = self.with_stored(&url, about)?;
@@ -2251,6 +2346,133 @@ impl<T: Transport> Run<'_, T> {
         Ok(left)
     }
 
+    /// Reads the release notes of the versions a migration plan is about and that have no fresh answer, page by page from the
+    /// newest release on, until a page goes back beyond the oldest of them. What was found stays also when a later page fails.
+    fn step_notes(
+        &mut self,
+        session: &mut Session<T>,
+        disclosed: &Disclosure,
+        items: &[(Item, Option<String>)],
+    ) -> Result<()> {
+        let asks = disclosed.asks.iter().filter(|a| !a.fresh);
+        let listed: HashSet<&str> = asks.map(|a| a.package.as_str()).collect();
+        let now = self.transport.now_ms();
+        // Several lock files can have the package, each in a version of its own. With the date of the oldest one.
+        let mut steps: BTreeMap<String, (BTreeSet<Subject>, i64)> = BTreeMap::new();
+        for (i, _) in items.iter().filter(|(i, _)| i.step.is_some()) {
+            // The registry can have named another repository than the one listed.
+            let repository = self.reader().repository(i)?;
+            let Some(repository) = repository.filter(|r| listed.contains(r.as_str())) else {
+                continue;
+            };
+            for (v, published_ms) in &i.between {
+                let Some((url, subject)) = i.notes_question(&repository, v) else {
+                    continue;
+                };
+                let stored = self.store.evidence(&url, &subject)?;
+                if self.opts.refresh || stored.is_none_or(|e| !e.is_fresh(now)) {
+                    let step = steps.entry(repository.clone());
+                    let step = step.or_insert((BTreeSet::new(), i64::MAX));
+                    step.0.insert(subject);
+                    step.1 = step.1.min(published_ms.unwrap_or(i64::MIN));
+                }
+            }
+        }
+        for (repository, (subjects, since)) in steps {
+            let Some(url) = github::page_url(&repository, 1) else {
+                continue;
+            };
+            let (mut releases, mut hashes, mut last) = (Vec::new(), Vec::new(), None);
+            let (mut failed, mut asked, mut whole) = (None, false, false);
+            for page in (1..=STEP_PAGES).filter_map(|n| github::page_url(&repository, n)) {
+                let before = session.requests;
+                let answer = if self.stop.load(SeqCst) {
+                    Err(STOPPED.to_string())
+                } else {
+                    session.fetch(&page, None, None, None)
+                };
+                asked = session.requests > before;
+                let read = answer.and_then(|r| match r.status {
+                    200 => Ok((github::page(&r.body)?, r)),
+                    _ => Ok(((Vec::new(), false), r)),
+                });
+                let ((found, more), r) = match read {
+                    Ok(x) => x,
+                    Err(why) => {
+                        failed = Some(why);
+                        break;
+                    }
+                };
+                let oldest = found.iter().filter_map(github::Release::published_ms).min();
+                releases.extend(found);
+                hashes.push(r.body_sha256());
+                last = Some(r);
+                whole = !more;
+                if !more || oldest.is_some_and(|ms| ms < since.saturating_sub(SAME_RELEASE_MS)) {
+                    break;
+                }
+            }
+            let (mut answers, mut open) = (Vec::new(), Vec::new());
+            // What a version without notes means depends on how far the search went.
+            let about: BTreeSet<Subject> = subjects
+                .iter()
+                .map(|s| Subject::new(&s.ecosystem, &s.package, ""))
+                .filter(|_| failed.is_none())
+                .collect();
+            for subject in subjects.into_iter().chain(about) {
+                let found = if subject.version.is_empty() {
+                    let releases = releases.len();
+                    Ok((
+                        Facts::Searched {
+                            releases,
+                            all: whole,
+                        },
+                        None,
+                    ))
+                } else {
+                    github::notes_of(&releases, &subject.package, &subject.version)
+                };
+                match (found, &last) {
+                    // It can be on a page that was not read.
+                    (Ok((Facts::NotFound, _)), _) if failed.is_some() => open.push(subject),
+                    (Ok((facts, text)), Some(r)) => answers.push(Evidence {
+                        id: 0,
+                        source: Source::GitHub.id().to_string(),
+                        kind: kind(Source::GitHub),
+                        url: url.clone(),
+                        subject,
+                        facts,
+                        text,
+                        http_status: r.status,
+                        // Of several pages the hash of their hashes.
+                        content_sha256: match hashes.as_slice() {
+                            [one] => one.clone(),
+                            all => Response {
+                                body: all.join("\n").into(),
+                                ..Response::default()
+                            }
+                            .body_sha256(),
+                        },
+                        etag: None,
+                        last_modified: None,
+                        retrieved_at_ms: session.now_ms(),
+                        expires_at_ms: session.expires_at_ms(r),
+                    }),
+                    (Err(why), _) => {
+                        failed.get_or_insert(why);
+                        open.push(subject);
+                    }
+                    (Ok(_), None) => open.push(subject),
+                }
+            }
+            self.store.save_evidence(&answers)?;
+            if let Some(why) = failed {
+                self.keep(Source::GitHub, &url, open, (Err(why), asked))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Reads the release notes of the newer versions from the repositories the plan lists.
     /// What does not fit in GitHub's share of requests is left for the next check.
     fn release_notes(
@@ -2264,7 +2486,7 @@ impl<T: Transport> Run<'_, T> {
         let now = self.transport.now_ms();
         // Packages from one repository share its list of releases.
         let mut asks: BTreeMap<String, BTreeSet<Subject>> = BTreeMap::new();
-        for (i, newer) in items {
+        for (i, newer) in items.iter().filter(|(i, _)| i.step.is_none()) {
             let Some(newer) = newer else { continue };
             // The registry can have named another repository than the one listed.
             let repository = self.reader().repository(i)?;
@@ -2301,17 +2523,18 @@ impl<T: Transport> Run<'_, T> {
 
     fn notes_unread(&self, items: &[(Item, Option<String>)]) -> Result<usize> {
         let mut unread = BTreeSet::new();
-        for (i, newer) in items {
-            let Some(newer) = newer.as_deref().filter(|_| self.opts.on(Source::GitHub)) else {
+        for (i, newer) in items.iter().filter(|_| self.opts.on(Source::GitHub)) {
+            let newer = newer.as_deref();
+            if newer.is_none() && i.between.is_empty() {
                 continue;
-            };
+            }
             let Some(repository) = self.reader().repository(i)? else {
                 continue;
             };
-            if let Some((url, subject)) = i.notes_question(&repository, newer)
-                && self.store.evidence(&url, &subject)?.is_none()
-            {
-                unread.insert(repository);
+            for (url, subject) in i.notes_questions(&repository, newer) {
+                if self.store.evidence(&url, &subject)?.is_none() {
+                    unread.insert(repository.clone());
+                }
             }
         }
         Ok(unread.len())
@@ -2364,17 +2587,31 @@ impl Item {
         Some((url, Subject::new(&self.ecosystem, &self.package, newer)))
     }
 
-    /// The versions OSV is asked about: the installed one and the newer one. None of an action, whose advisories it lists by
-    /// name.
+    /// [`Self::notes_question`] for the newer version, and for a migration plan for every version it is about.
+    fn notes_questions(&self, repository: &str, newer: Option<&str>) -> Vec<Question> {
+        let one = newer.filter(|_| self.step.is_none());
+        let versions = one
+            .into_iter()
+            .chain(self.between.iter().map(|(v, _)| v.as_str()));
+        versions
+            .filter_map(|v| self.notes_question(repository, v))
+            .collect()
+    }
+
+    /// The versions OSV is asked about: the installed one and the newer one, and for a migration plan those between. None of
+    /// an action, whose advisories it lists by name.
     fn versions_for_advisories<'a>(&'a self, newer: Option<&'a str>) -> Vec<&'a str> {
         if self.is_action() {
             return vec![""];
         }
         let newer = self.newer_for_advisories(newer);
-        [Some(self.version.as_str()), newer]
+        let mut all: Vec<&str> = [Some(self.version.as_str()), newer]
             .into_iter()
             .flatten()
-            .collect()
+            .collect();
+        let between = self.between.iter().map(|(v, _)| v.as_str());
+        all.extend(between.filter(|v| Some(*v) != newer));
+        all
     }
 
     /// The newer version in the terms advisories use, when that is known.
@@ -2577,7 +2814,11 @@ pub fn disclosure_text(plan: &Plan) -> String {
         |d: &Disclosure| Source::parse(d.source).map_or(&[][..], Source::redirect_hosts);
     let hosts: usize = contacted.iter().map(|d| 1 + redirects(d).len()).sum();
     for c in &plan.named.repositories {
-        out.push_str(&repository_text(c, plan.made_at_ms));
+        out.push_str(&repository_text(
+            c,
+            plan.named.step.as_ref(),
+            plan.made_at_ms,
+        ));
     }
     let names = contacted.iter().flat_map(|d| &d.asks).any(|a| !a.fresh);
     if names && plan.items.iter().any(|i| i.used.is_some()) {
@@ -2669,14 +2910,35 @@ npmjs.com, one from a registry that stands in for npm's or crates.io, or one of 
 whose path leads through a link. Names in `check.exclude` in the settings stay here.
 ";
 
-/// What a check would do with one repository.
-fn repository_text(c: &Chosen, now_ms: i64) -> String {
+/// What a check would do with one repository, or with one package of it.
+fn repository_text(c: &Chosen, step: Option<&Step>, now_ms: i64) -> String {
     let e = &c.entry;
     let title = format!("Repository {} ({} {})", e.name, e.environment, e.path);
     if let Some(why) = &c.refused {
         return format!("{title}: nothing of it is sent, {why}.\n");
     }
     let (direct, others) = c.counts();
+    if let Some(step) = step {
+        let needing: BTreeSet<&str> = c.needing.iter().map(|l| l.name.as_str()).collect();
+        let crates = match needing.len() {
+            0 => String::new(),
+            n => format!(
+                ", and at the crates.io index about {n} package{} that need{} it",
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" }
+            ),
+        };
+        let mut out = format!(
+            "{title}, from {}:\n  only {}: at its registry, at OSV.dev and, when a repository is named below, for its release \
+             notes{crates}. Nothing else of the repository.\n",
+            c.reading_text(now_ms),
+            step.package
+        );
+        if let Some(old) = c.old_text(now_ms) {
+            out.push_str(&format!("  {old}\n"));
+        }
+        return out;
+    }
     let mut out = format!(
         "{title}, from {}:\n  {direct} packages its projects ask for themselves, at their registry and \
          OSV.dev; {others} others, only at OSV.dev.\n",

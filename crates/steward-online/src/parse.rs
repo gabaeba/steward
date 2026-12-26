@@ -7,7 +7,9 @@ use quick_xml::{Reader, events::Event};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use steward_core::evidence::{Advisory, AdvisoryRef, Affected, Change, Facts, Release, Releases};
+use steward_core::evidence::{
+    Advisory, AdvisoryRef, Affected, Change, Facts, Need, Release, Releases,
+};
 use steward_core::text::{clean, clean_lines, parse_utc};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{OsInfo, ecosystem};
@@ -21,6 +23,8 @@ const MAX_LINE: usize = 500;
 /// Stable releases kept per package besides the latest. A project can require an old line: `@types/node`
 /// has dozens of releases for each major version.
 const MAX_RELEASES: usize = 1000;
+/// Packages kept that one version needs. Far above what crates have.
+const MAX_NEEDS: usize = 1000;
 
 pub const OSV_BATCH: &str = "https://api.osv.dev/v1/querybatch";
 
@@ -160,6 +164,7 @@ fn newest(
         older_left_out,
         repository,
         tags: Vec::new(),
+        runtime_read: matches!(source, Source::Npm | Source::CratesIo),
     }
 }
 
@@ -174,6 +179,8 @@ struct Found {
 struct NpmVersion {
     /// A message; some packages carry `false` or an empty string, which mean "not deprecated".
     deprecated: Option<Value>,
+    /// An object in newer packages, and a list or a text in some old ones.
+    engines: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -208,6 +215,11 @@ fn npm(body: &[u8]) -> Result<Found, String> {
                 .and_then(Value::as_str)
                 .filter(|m| !m.trim().is_empty())
                 .map(line),
+            runtime: info
+                .engines
+                .as_ref()
+                .and_then(|e| e.get("node")?.as_str())
+                .map(line),
         })
         .collect();
     let repository = d
@@ -228,6 +240,7 @@ struct IndexLine {
     vers: String,
     yanked: bool,
     pubtime: Option<String>,
+    rust_version: Option<String>,
 }
 
 /// The sparse index file: one JSON document per line and version. The index names no latest
@@ -241,6 +254,7 @@ fn crates_io(body: &[u8]) -> Result<Found, String> {
             version: line(&x.vers),
             published_ms: x.pubtime.as_deref().and_then(parse_utc),
             withdrawn: x.yanked.then(|| "yanked".to_string()),
+            runtime: x.rust_version.as_deref().map(line),
         });
     }
     if all.is_empty() {
@@ -263,6 +277,43 @@ fn crates_io(body: &[u8]) -> Result<Found, String> {
         // The index does not name one.
         repository: None,
     })
+}
+
+/// A dependency in a line of the index: <https://doc.rust-lang.org/cargo/reference/registry-index.html#json-schema>
+#[derive(Deserialize)]
+struct IndexDependency {
+    name: String,
+    req: String,
+    kind: Option<String>,
+    /// The real name of one that was renamed.
+    package: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct IndexNeeds {
+    vers: String,
+    #[serde(default)]
+    deps: Vec<IndexDependency>,
+}
+
+/// What the crate asks of others in one version, from its file in crates.io's index. Not what only its own tests need.
+pub fn needs(body: &[u8], version: &str) -> Result<Facts, String> {
+    let text = std::str::from_utf8(body).map_err(|e| format!("unrecognized answer: {e}"))?;
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        let x: IndexNeeds = json(l.as_bytes())?;
+        if x.vers == version {
+            let all = x.deps.into_iter();
+            let built = all.filter(|d| d.kind.as_deref() != Some("dev"));
+            let needs = built.take(MAX_NEEDS).map(|d| Need {
+                name: line(d.package.as_deref().unwrap_or(&d.name)),
+                requirement: line(&d.req),
+            });
+            return Ok(Facts::Needs {
+                needs: needs.collect(),
+            });
+        }
+    }
+    Ok(Facts::NotFound)
 }
 
 #[derive(Deserialize)]
@@ -308,6 +359,7 @@ fn pypi(body: &[u8]) -> Result<Found, String> {
                     .filter(|r| !r.trim().is_empty())
                     .unwrap_or_else(|| "yanked".into())
             }),
+            runtime: None,
         })
         .collect();
     // Labels for a project's source code, then for its home page:
@@ -355,7 +407,7 @@ fn go(body: &[u8]) -> Result<Found, String> {
     let all = vec![Release {
         version: version.clone(),
         published_ms: l.time.as_deref().and_then(parse_utc),
-        withdrawn: None,
+        ..Release::default()
     }];
     Ok(Found {
         scheme: Scheme::Go,
@@ -418,7 +470,7 @@ fn chocolatey(package: &str, body: &[u8]) -> Result<Option<Found>, String> {
             version,
             // UTC without saying so. The year 1900 marks an unlisted package.
             published_ms: parse_utc(&format!("{}Z", published.trim())).filter(|ms| *ms > 0),
-            withdrawn: None,
+            ..Release::default()
         }],
         repository: None,
     }))
@@ -625,6 +677,18 @@ struct OsvBound {
 /// Ranges, changes in a range, and single versions kept of one advisory. Far above what the records have.
 const MAX_COVERED: usize = 500;
 
+/// The crates a record of RustSec calls unmaintained: `informational` in what the database adds to each package
+/// (RUSTSEC-2024-0436, read on 2026-12-25).
+fn unmaintained(affected: &Value) -> Vec<String> {
+    let all = affected.as_array().into_iter().flatten();
+    let marked = all.filter(|a| {
+        a["package"]["ecosystem"] == "crates.io"
+            && a["database_specific"]["informational"] == "unmaintained"
+    });
+    let names = marked.filter_map(|a| a["package"]["name"].as_str());
+    names.take(MAX_COVERED).map(line).collect()
+}
+
 fn covered_actions(affected: &Value) -> Vec<Affected> {
     let all = affected.as_array().into_iter().flatten();
     let of_actions = all.filter(|a| a["package"]["ecosystem"] == ACTIONS);
@@ -717,6 +781,7 @@ pub fn osv_advisory(body: &[u8]) -> Result<(Facts, Option<String>), String> {
             .collect(),
         summary: r.summary.as_deref().map(line).filter(|s| !s.is_empty()),
         affected: Some(covered_actions(&r.affected)),
+        unmaintained: Some(unmaintained(&r.affected)),
     });
     let text = r.details.map(|d| clean_lines(&d, MAX_TEXT));
     Ok((facts, text.filter(|t| !t.is_empty())))
@@ -831,8 +896,21 @@ mod tests {
         let gone = br#"{"name":"x","time":{"created":"2020-01-01T00:00:00Z","unpublished":{"versions":["1.0.0"]}}}"#;
         assert_eq!(
             releases(Source::Npm, "x", gone).unwrap(),
-            Facts::Releases(Releases::default())
+            Facts::Releases(Releases {
+                runtime_read: true,
+                ..Releases::default()
+            })
         );
+        // What each asks of Node.js. Old packages have a list or a text there.
+        let engines = br#"{"name":"x","dist-tags":{"latest":"4.0.0"},"versions":{
+            "4.0.0":{"engines":{"node":">=20\u001b[2J","npm":">=10"}},"3.0.0":{"engines":{"npm":">=10"}},
+            "2.0.0":{"engines":["node >= 0.4"]},"1.0.0":{"engines":"node"}}}"#;
+        let Facts::Releases(r) = releases(Source::Npm, "x", engines).unwrap() else {
+            panic!("not releases")
+        };
+        let asks: Vec<_> = r.releases.iter().map(|x| x.runtime.as_deref()).collect();
+        assert_eq!(asks, [Some(">=20[2J"), None, None, None]);
+        assert!(r.runtime_read);
         let flag = br#"{"name":"x","dist-tags":{"latest":"1.0.0-rc.1"},"versions":{"1.0.0-rc.1":{"deprecated":false},"oops":{}}}"#;
         let Facts::Releases(r) = releases(Source::Npm, "x", flag).unwrap() else {
             panic!("not releases")
@@ -843,10 +921,53 @@ mod tests {
     }
 
     #[test]
+    fn reads_what_a_crate_asks_of_others() {
+        let body = fixture("crates-needing.txt");
+        let of = |version: &str| match needs(&body, version).unwrap() {
+            Facts::Needs { needs } => needs
+                .iter()
+                .map(|n| format!("{} {}", n.name, n.requirement))
+                .collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        };
+        // Its own version, not another one's. What only its tests need is left out, and a renamed one has its real name.
+        assert_eq!(of("3.0.0"), ["stepped ^0.2", "stepped ^1", "cc ^1.2"]);
+        assert_eq!(of("2.0.0"), ["stepped ^0.1"]);
+        assert_eq!(needs(&body, "3.0").unwrap(), Facts::NotFound);
+        assert!(needs(b"<html>", "3.0.0").is_err());
+    }
+
+    #[test]
+    fn reads_which_crate_rustsec_calls_unmaintained() {
+        let read = |body: &[u8]| match osv_advisory(body).unwrap() {
+            (Facts::Advisory(a), text) => (a, text.unwrap_or_default()),
+            other => panic!("{other:?}"),
+        };
+        let (a, text) = read(&fixture("osv-rustsec-unmaintained.json"));
+        assert_eq!(a.unmaintained, Some(vec!["stepped".to_string()]));
+        assert_eq!(a.summary.as_deref(), Some("stepped - no longer maintained"));
+        assert!(text.contains("Possible Alternative(s)"));
+        // Another remark of RustSec's is none, nor the same word where another database or another field has it.
+        let whole = String::from_utf8(fixture("osv-rustsec-unmaintained.json")).unwrap();
+        for (from, to) in [
+            ("\"unmaintained\"", "\"unsound\""),
+            ("\"crates.io\"", "\"npm\""),
+            ("\"informational\"", "\"note\""),
+        ] {
+            assert!(whole.contains(from));
+            let (a, _) = read(whole.replace(from, to).as_bytes());
+            assert_eq!(a.unmaintained, Some(Vec::new()), "{to}");
+        }
+    }
+
+    #[test]
     fn reads_the_crates_io_index() {
         let r = read(Source::CratesIo, "crates-serde.txt");
         assert_eq!(r.latest.as_deref(), Some("1.0.230"));
         assert_eq!(release(&r, "1.0.229").withdrawn.as_deref(), Some("yanked"));
+        assert_eq!(release(&r, "1.0.230").runtime.as_deref(), Some("1.71"));
+
+        assert!(r.runtime_read);
         assert_eq!(
             release(&r, "1.0.230").published_ms,
             parse_utc("2026-12-08T22:29:31Z")

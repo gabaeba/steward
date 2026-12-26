@@ -9,14 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::version::{Scheme, compare};
 
-/// Which reader makes a [`Reading`] today. Counts up when one learns to see owners the last one did not.
-pub const READER: u32 = 4;
+/// Which reader makes a [`Reading`] today. Counts up when one learns to see what the last one did not.
+pub const READER: u32 = 5;
+/// The first one that saw every owner of the repository's own packages.
+const OWNERS: u32 = 4;
+/// The first one that kept who needs a package and where a requirement stands.
+const PLACES: u32 = 5;
 
 /// The last reading of one repository, stored as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reading {
-    /// The [`READER`] that made it. 0: one from before there was a number. An older one can lack owners of the
-    /// repository's own packages without saying so.
+    /// The [`READER`] that made it. 0: one from before there was a number. An older one can lack facts without saying so.
     #[serde(default)]
     pub reader: u32,
     pub projects: Vec<Project>,
@@ -65,7 +68,12 @@ impl Reading {
 
     /// Whether a reader made it that did not look for every owner.
     pub fn outdated(&self) -> bool {
-        self.reader < READER
+        self.reader < OWNERS
+    }
+
+    /// Whether it says who needs a package ([`Package::needed_by`]) and in which file a requirement stands ([`Use::file`]).
+    pub fn has_places(&self) -> bool {
+        self.reader >= PLACES
     }
 }
 
@@ -359,6 +367,35 @@ pub struct Package {
     pub origin: Origin,
     /// The members that ask for it themselves. Empty: only another package needs it.
     pub used_by: Vec<Use>,
+    /// Who else needs it. `None`: the lock file does not say it, or steward did not look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needed_by: Option<Vec<Needed>>,
+}
+
+/// Another package of the lock file that needs one, or a manifest of the repository that wants it beside its own package.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Needed {
+    /// The package's name, or the manifest's path.
+    pub name: String,
+    /// `None`: a manifest of the repository, with a peer dependency.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// The version range it asks for. `None`: the lock file does not have it, or it is no plain range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirement: Option<String>,
+    /// It has to be there beside it, in one version for all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub peer: bool,
+}
+
+impl Needed {
+    /// `gpui 0.3.0`.
+    pub fn text(&self) -> String {
+        match &self.version {
+            Some(v) => format!("{} {v}", self.name),
+            None => self.name.clone(),
+        }
+    }
 }
 
 impl Package {
@@ -467,6 +504,9 @@ pub struct Use {
     pub kind: UseKind,
     /// The declared version range. `None` when there is none, or it is not a plain range.
     pub requirement: Option<String>,
+    /// The manifest that has the range, when it is not the member's own: `workspace = true` takes it from the workspace's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl Use {
@@ -571,6 +611,7 @@ mod tests {
             reference: None,
             origin,
             used_by: Vec::new(),
+            needed_by: None,
         };
         let project = Project {
             manager: Manager::Cargo,

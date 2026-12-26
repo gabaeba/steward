@@ -29,7 +29,7 @@ front ends depend on `steward-online` for that type and for `Source`.
 | `steward-discovery` | `exec` (process runners), platform adapters (`windows`, `macos`, `unix`), `wsl`, `tools`, `langpkg` (language packages), `identity`, `resources`, `repo` (reading a registered repository: which files, and a parser for each kind of lock file), `file` (reading one registered configuration file) | write files or settings, or start anything that keeps running |
 | `steward-store` | SQLite schema, migrations, retention, queries, expected-finding marks, evidence, the append-only action history, the last reading of each repository, the snapshots of configuration files, the values of past scans | know about platforms |
 | `steward-online` | the online sources (hosts, limits, addresses), the HTTPS client, polite fetching (pace, retries, redirects), parsers for the answers, steward's own feed and release addresses (`steward`) | read the store or the machine, or decide what is asked |
-| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `files` (registered configuration files: the list, which may be read, snapshots, comparing them), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
+| `steward-app` | what every front end shares: data locations (database, probe directory), `settings` (the settings file), `appearance` (how the window looks, custom themes and theme files), the scan (open the store, scan, save, diff), the online `check` (plan, the list of what it sends in words, run, report), `updates` (the rules that label updates, and what an explanation shows), `policy` (the policy file and which rule decides an action), `authorize` (standing authorizations: the authorization file and which actions an active one covers), `actions` (the planner: labelled updates as typed actions with their commands, and the reinstalls the action history allows), `apply` (running an approved action: lock, recovery, history rows, preconditions, the action runner, verification), `maintain` (the covered actions after one yes for the list, one at a time), `repos` (registered repositories: the registration file, which may be read, and reading them), `files` (registered configuration files: the list, which may be read, snapshots, comparing them), `migration` (what a step of one package to a newer version means for a repository), `update` (steward's own updater: feed, release file, signature check, install steps), reads of the store, data export and deletion | print, or contain discovery logic |
 | `steward-cli` | argument parsing, the tokio runtime, text/JSON output | contain discovery logic or orchestrate a scan |
 | `steward-gui` | the desktop window on GPUI 0.3.0 (ADR-012, ADR-023): `model` (what each view shows, no GPUI types), `theme` (the built-in themes, contrast, colors and sizes by role), `view` (the window's state and frame, with `ui` for the shared controls and `pages`, `dialogs`, `prefs` and `editor` for what it shows), `assets` (icons and the lookout drawing), `input` (a one-line text field) | contain discovery logic, run the CLI, or use the network outside `check::run` after the user pressed Send this list, and `update::report` and `update::install` after Check for updates and Install steward X |
 
@@ -112,7 +112,7 @@ its failed attempt).
 A repository's packages come in through `plan_with`, which takes a `dependencies::Named`; `plan` calls it with
 none. `dependencies::choose` makes it from the registration file and the stored readings, and alone decides
 what may be sent ("Registered repositories" below). In `check` they are items like the others with `used` set:
-only direct ones have a registry, GitHub is skipped, their advisory records are read as those of installed
+only direct ones have a registry, GitHub is skipped (but for the one package of `Named::step`, below), their advisory records are read as those of installed
 language packages are, and none counts as a distribution's package. The maps that hold the questions merge the
 same package from several places. `run` first calls `Named::unchanged`, which loads the registration file again
 and stops when it differs; the command compares the settings the same way. The report has them apart, in `CheckReport::dependencies`.
@@ -591,6 +591,31 @@ Where single files name the packages (`Manager::by_file`: GitHub Actions and Doc
 In a check an action's registry is GitHub (`parse::package_url` gives the address of its tags) and its `Item::version` the reference. `Run::tags` asks for the tags before OSV.dev is asked, in the session that asks for the releases at the end.
 `Reader::is_known` lets a name go to OSV.dev only when GitHub writes it the same way. `workflows::stands_for` works out the version from the tags, and `workflows::covers` with `evidence::Affected::covers` which advisories are about it:
 the record of an advisory keeps what it covers of GitHub Actions (`Advisory::affected`), and one without that, which an earlier steward read, is asked for again. `Reader::read_action` puts it together. `Dependency` then has the reference and the version it stands for.
+
+## Migration plans (`steward_app::migration`)
+
+`steward explain PACKAGE --repo NAME --to VERSION` (`migration::plan`) works from the last reading, the stored answers and the last scan of the environment the entry names, like `health::of_repository`, and never through `choose`: so it also works for a professional repository that may be read.
+
+1. `migration::of` finds the package in the reading: the versions a member asks for, or, when no member does, those other packages need. One plan for each of them and each lock file.
+2. `dependencies::Gate` says whether a check may ask about the package, which is `sendable` for the packages of one lock file. When it may not, no stored answer counts.
+3. `Maker` answers one question after the other, each a `Section` of `Line`s. A line has its `Cite`s, and what a source wrote only in `Line::quote`. `Maker::answer` gives a stored answer or why there is none, and `Maker::cite` numbers the sources, one number for all answers of a source about the same.
+4. Ranges are read by `dependencies::range` (`core::range`), the newest allowed version by `newest_allowed`, and Rust and Node.js are compared by `core::project::says`, which takes the toolchain file nearest to the manifest as `compared` does.
+5. Versions, dates, flags and ranges decide. What makes a crate "given up" is `Advisory::unmaintained`, from `affected[].database_specific.informational` of a record.
+
+The front end prints the sections. `output::quoted` puts a bar before each line of a text of others.
+
+The facts for it:
+
+- `Package::needed_by`: who else needs the package, from `Cargo.lock` (`cargo::needed_by`, without ranges) and `package-lock.json` (`npm::needed_by`, with ranges and peer dependencies). A `Needed` without a version is a manifest of the repository with a peer dependency. `None`: not known, also when an entry can mean two packages, and for all packages when a folder was withheld or npm's lock file has an entry in a folder steward does not accept.
+- `Use::file`: the workspace's manifest, for `workspace = true`.
+- `Reading::has_places`: a reader made it that kept both. `Release::runtime` and `Releases::runtime_read`, which says whether steward looked for it; `Facts::Needs`, what one version of a crate asks of others, at the address of its index file with that version as the subject; `Facts::Searched`, how many releases of a repository were looked at.
+
+A check with `--package` (`dependencies::choose_for`, `Named::step`):
+
+1. `choose_for` does what `choose` does. Then `Chosen::narrow` keeps the package itself, and the crates that need it in `Chosen::needing`, both out of what `sendable` let through, at most 30 of the latter in one check, each a crate in one version.
+2. In `check` the item has `Item::step`, and `Reader::with_newer` fills `Item::between` with every newer version of the registry's answer. `versions_for_advisories` and `notes_questions` go over them. An address of crates.io's index can have several questions: about the crate itself and about what versions of it need.
+3. `Run::step_notes` reads the pages of releases (`github::page`), before the release notes of others and in the same session. `github::notes_of` sees the tags of all pages. When a page fails, what was found is stored and the other versions keep a failed attempt.
+4. `lacks_runtime` and an `Advisory::unmaintained` of `None` mark what an earlier steward read. Such an answer is asked for without validators.
 
 ## Environment diagnostics (`steward_app::health`, `core::project`)
 
@@ -1210,6 +1235,7 @@ is refused. WAL journal, foreign keys on, deleted content overwritten
 | 14 | New table `scan_history (id, environment_id, scan_id, started_at, day, sample)`, indexed by `(environment_id, day, id, scan_id)`, so that thinning reads only the rows it deletes: what is kept of each scan, `sample` as JSON (`history::Sample`), `day` the UTC day. No foreign key, since deleting scans must not reach it. A row stays while its scan does; then only the last one of each day does, for the newest 1,825 days of an environment. The migration fills it from the stored scans (`fill_history`), without steward's version, hardware and registration, which they do not say, and leaves out one that is damaged. It reads them before its transaction, since SQLite writes nothing more in one that met a damaged page, and starts again when a scan was stored meanwhile. |
 | 15 | No change of a table. Stored readings can name managers an earlier steward cannot read, which now refuses the file. A reading without `reader` was made before that and counts as outdated (`Reading::outdated`) |
 | 16 | No change of a table, for the same reason: stored readings can name GitHub Actions and Docker |
+| 17 | No change of a table, for the same reason: stored answers can say what a crate asks of others and how far a search for release notes went |
 
 ## Environments
 

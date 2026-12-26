@@ -24,6 +24,7 @@ pub mod dependencies;
 pub mod files;
 pub mod health;
 pub mod maintain;
+pub mod migration;
 pub mod policy;
 mod products;
 pub mod repos;
@@ -713,7 +714,7 @@ mod tests {
             exists: true,
         };
         let doc = export(&store, &registered, &files::Files::default()).unwrap();
-        assert_eq!(doc["schema_version"], 16);
+        assert_eq!(doc["schema_version"], 17);
         assert_eq!(
             doc["repositories"],
             json!([{

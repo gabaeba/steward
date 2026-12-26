@@ -86,9 +86,11 @@ pub fn project(files: &[(String, Vec<u8>)], asked: Vec<(String, Images)>, out: &
                 version: None,
                 reference: Some(reference),
                 origin,
+                needed_by: None,
                 used_by: vec![Use {
                     member: path.clone(),
                     kind: UseKind::Named,
+                    file: None,
                     requirement: None,
                 }],
             });

@@ -171,6 +171,7 @@ fn project(path: &str, version: String, file: &Value, uses: &mut Uses) -> Result
             version: own,
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
     }
@@ -194,6 +195,7 @@ fn project(path: &str, version: String, file: &Value, uses: &mut Uses) -> Result
                 let mine = Use {
                     member: member.clone(),
                     kind,
+                    file: None,
                     requirement: field("specifier").and_then(requirement),
                 };
                 if let Some(to) = version.strip_prefix("link:") {
@@ -205,6 +207,7 @@ fn project(path: &str, version: String, file: &Value, uses: &mut Uses) -> Result
                             version: None,
                             reference: None,
                             origin: Origin::Path,
+                            needed_by: None,
                             used_by: vec![mine],
                         });
                     }

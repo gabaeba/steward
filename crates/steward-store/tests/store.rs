@@ -105,7 +105,7 @@ fn open(dir: &tempfile::TempDir) -> Store {
 fn fresh_database_is_migrated() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     assert!(store.environments().unwrap().is_empty());
 }
 
@@ -120,7 +120,7 @@ fn reopening_is_idempotent_and_keeps_data() {
     }
     let store = open(&dir);
     let store2 = open(&dir);
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     assert_eq!(store2.recent_scans(&env, 10).unwrap().len(), 1);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
 }
@@ -137,7 +137,7 @@ fn newer_schema_is_refused() {
     match Store::open(&path) {
         Err(StoreError::TooNew {
             found: 99,
-            supported: 16,
+            supported: 17,
         }) => {}
         Err(e) => panic!("unexpected error {e}"),
         Ok(_) => panic!("newer schema must be refused"),
@@ -160,7 +160,7 @@ fn v1_database_migrates_to_v14() {
         .unwrap();
 
     let mut store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     let host = store.find_environment("host").unwrap().unwrap();
     let wsl = store.find_environment("wsl:Ubuntu-26.04").unwrap().unwrap();
     assert_eq!(wsl.attributes["state"], "Running");
@@ -280,7 +280,7 @@ fn v1_database_migrates_to_v14() {
     assert!(diff(&latest[1].report, &latest[0].report).is_empty());
 
     drop(store);
-    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 16);
+    assert_eq!(Store::open(&path).unwrap().schema_version().unwrap(), 17);
 }
 
 /// Several processes opening the same v1 file at once: each migration step runs once and
@@ -305,7 +305,7 @@ fn concurrent_opens_migrate_once() {
         })
         .collect();
     for t in opened {
-        assert_eq!(t.join().unwrap().unwrap(), 16);
+        assert_eq!(t.join().unwrap().unwrap(), 17);
     }
     assert_eq!(history_rows(&path), 3, "each scan once in the history");
 }
@@ -646,7 +646,7 @@ fn answers_that_lack_newer_facts_are_asked_again() {
         conn.pragma_update(None, "user_version", version).unwrap();
         drop(conn);
         let store = Store::open(&path).unwrap();
-        assert_eq!(store.schema_version().unwrap(), 16);
+        assert_eq!(store.schema_version().unwrap(), 17);
         let stored = store.all_evidence().unwrap();
         let sources: Vec<&str> = stored.iter().map(|e| e.source.as_str()).collect();
         assert_eq!(sources, left, "from v{version}");
@@ -941,7 +941,7 @@ fn a_v11_database_keeps_its_scans_and_readings() {
     conn.pragma_update(None, "user_version", 11).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     let scan = &store.recent_scans(&env, 9).unwrap()[0].report;
     assert_eq!((scan.components.len(), &scan.tool_search), (2, &None));
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
@@ -969,7 +969,7 @@ fn a_v14_database_keeps_its_readings_and_they_count_as_outdated() {
     conn.pragma_update(None, "user_version", 14).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     let old = store.reading("host", "/x").unwrap().unwrap().reading;
     let want = Reading {
         reader: 0,
@@ -1046,7 +1046,7 @@ fn a_v8_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 8).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     let scans = store.recent_scans(&env, 9).unwrap();
     assert_eq!(scans[0].report.components.len(), 3);
     assert_eq!(store.machine("m1").unwrap(), Some(machine()));
@@ -1072,7 +1072,7 @@ fn a_v9_database_migrates_with_its_rows() {
     conn.pragma_update(None, "user_version", 9).unwrap();
     drop(conn);
     let store = Store::open(&path).unwrap();
-    assert_eq!(store.schema_version().unwrap(), 16);
+    assert_eq!(store.schema_version().unwrap(), 17);
     assert_eq!(store.action_history().unwrap().len(), 1);
     assert!(store.readings().unwrap().is_empty());
 }
@@ -1103,10 +1103,12 @@ fn only_the_last_reading_of_a_repository_is_kept() {
                 version: Some("1.0.230".into()),
                 reference: None,
                 origin: Origin::Public,
+                needed_by: None,
                 used_by: vec![Use {
                     member: ".".into(),
                     kind: UseKind::Dev,
                     requirement: Some("1".into()),
+                    file: None,
                 }],
             }],
         }],

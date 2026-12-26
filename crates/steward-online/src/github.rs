@@ -10,9 +10,9 @@ use steward_core::version::{Scheme, compare, is_prerelease, is_release_tag};
 use crate::Source;
 use crate::parse::{MAX_TEXT, json, line};
 
-/// Releases asked for per repository. Each one lists its files: those of `openai/codex` are
+/// Releases asked for per repository, or on one page of it. Each one lists its files: those of `openai/codex` are
 /// 330 KB a release (2026-12-17), so 15 of them stay inside the answer's size limit.
-const RELEASES: usize = 15;
+pub const RELEASES: usize = 15;
 
 /// `owner/name` of an address on github.com, as package metadata writes them:
 /// `git+https://github.com/owner/name.git`, `git@github.com:owner/name`, or a page below it.
@@ -78,6 +78,29 @@ pub fn releases_url(repository: &str, tag: Option<&str>) -> Option<String> {
     Some(format!("https://{host}/repos/{repository}/releases{what}"))
 }
 
+/// Address of the `n`th page of [`releases_url`], from 1.
+pub fn page_url(repository: &str, n: usize) -> Option<String> {
+    let first = releases_url(repository, None)?;
+    Some(match n {
+        1 => first,
+        n => format!("{first}&page={n}"),
+    })
+}
+
+/// `owner/name` as somebody writes it: alone, or an address on github.com.
+pub fn named(text: &str) -> Option<String> {
+    let text = text.trim();
+    let alone = is_repository(text).then(|| text.to_string());
+    alone.or_else(|| repository(text))
+}
+
+/// The repository of an address made by [`releases_url`].
+pub fn asked_for(url: &str) -> Option<&str> {
+    let start = format!("https://{}/repos/", Source::GitHub.host());
+    let (repository, _) = url.strip_prefix(&start)?.split_once("/releases")?;
+    is_repository(repository).then_some(repository)
+}
+
 /// Tags of one answer, the most GitHub gives at once.
 const TAGS: usize = 100;
 
@@ -130,8 +153,7 @@ pub fn tags(body: &[u8]) -> Result<Facts, String> {
     versions.sort_by(|a, b| compare(Scheme::Tag, b, a).unwrap_or(std::cmp::Ordering::Equal));
     let releases = versions.iter().map(|v| steward_core::evidence::Release {
         version: v.to_string(),
-        published_ms: None,
-        withdrawn: None,
+        ..Default::default()
     });
     Ok(Facts::Releases(Releases {
         latest: versions.first().map(|v| v.to_string()),
@@ -139,11 +161,13 @@ pub fn tags(body: &[u8]) -> Result<Facts, String> {
         older_left_out,
         repository,
         tags,
+        runtime_read: false,
     }))
 }
 
+/// A release of a page. What it says is read only through [`notes_of`].
 #[derive(Deserialize)]
-struct Release {
+pub struct Release {
     tag_name: String,
     name: Option<String>,
     published_at: Option<String>,
@@ -166,6 +190,28 @@ pub fn notes(body: &[u8], package: &str, version: &str) -> Result<(Facts, Option
         Answer::List(all) => all,
         Answer::One(r) => vec![r],
     };
+    notes_of(&all, package, version)
+}
+
+/// The releases of one page, and whether another one can follow.
+pub fn page(body: &[u8]) -> Result<(Vec<Release>, bool), String> {
+    let all: Vec<Release> = json(body)?;
+    let more = all.len() >= RELEASES;
+    Ok((all, more))
+}
+
+impl Release {
+    pub fn published_ms(&self) -> Option<i64> {
+        self.published_at.as_deref().and_then(parse_utc)
+    }
+}
+
+/// [`notes`] from the releases of one answer or of several pages: every tag of them can say that one is another package's.
+pub fn notes_of(
+    all: &[Release],
+    package: &str,
+    version: &str,
+) -> Result<(Facts, Option<String>), String> {
     let tags: Vec<&str> = all.iter().map(|r| r.tag_name.as_str()).collect();
     let mut matching = all
         .iter()
@@ -193,7 +239,7 @@ fn of_release(r: &Release) -> Result<(Facts, Option<String>), String> {
     let facts = Facts::ReleaseNotes(ReleaseNotes {
         tag: line(&r.tag_name),
         title: r.name.as_deref().map(line).filter(|s| !s.is_empty()),
-        published_ms: r.published_at.as_deref().and_then(parse_utc),
+        published_ms: r.published_ms(),
         url,
     });
     let text = r.body.as_deref().map(|b| clean_lines(b, MAX_TEXT));
@@ -415,6 +461,49 @@ mod tests {
         assert!(tag_is_for(both[0], "acme", "1.2.3", &both));
         let mixed = ["server-v1.2.3", "v0.9.0"];
         assert!(!tag_is_for(mixed[0], "@acme/client", "1.2.3", &mixed));
+    }
+
+    /// Every page's tags say together whose a tag is.
+    #[test]
+    fn notes_are_searched_on_several_pages() {
+        let list = |tags: &[&str]| -> Vec<u8> {
+            let one = |t: &&str| {
+                serde_json::json!({ "tag_name": t, "published_at": "2026-12-01T00:00:00Z",
+                    "html_url": format!("https://github.com/a/b/releases/tag/{t}"), "body": t })
+            };
+            serde_json::to_vec(&tags.iter().map(one).collect::<Vec<_>>()).unwrap()
+        };
+        let many: Vec<String> = (0..RELEASES).map(|n| format!("v3.0.{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let (mut all, more) = page(&list(&many)).unwrap();
+        assert!(more, "a full page can have another one after it");
+        let found = |all: &[Release], v: &str| notes_of(all, "b", v).unwrap().1;
+        assert_eq!(found(&all, "3.0.4").as_deref(), Some("v3.0.4"));
+        let (second, more) = page(&list(&["v2.0.0", "b-v3.0.4"])).unwrap();
+        assert!(!more);
+        all.extend(second);
+        assert_eq!(found(&all, "2.0.0"), None, "tags here name the package");
+        assert_eq!(found(&all, "3.0.4").as_deref(), Some("b-v3.0.4"));
+        assert!(page(b"{\"message\":\"Not Found\"}").is_err());
+    }
+
+    #[test]
+    fn a_repository_is_named_alone_or_by_its_address() {
+        for (text, want) in [
+            ("BurntSushi/jiff", Some("BurntSushi/jiff")),
+            (" https://github.com/a/b.git ", Some("a/b")),
+            ("a/b/c", None),
+            ("a/..", None),
+            ("https://gitlab.com/a/b", None),
+            ("a/b?per_page=1", None),
+        ] {
+            assert_eq!(named(text).as_deref(), want, "{text}");
+        }
+        let first = page_url("a/b", 1).unwrap();
+        assert_eq!(first, releases_url("a/b", None).unwrap());
+        assert_eq!(page_url("a/b", 2), Some(format!("{first}&page=2")));
+        assert_eq!(asked_for(&first), Some("a/b"));
+        assert_eq!(asked_for("https://api.github.com/repos/a/releases"), None);
     }
 
     #[test]

@@ -2157,6 +2157,7 @@ mod tests {
             version: v.into(),
             published_ms: None,
             withdrawn: withdrawn.map(Into::into),
+            runtime: None,
         };
         let mut status = |retrieved_at_ms: i64, releases: Vec<Release>| {
             store
@@ -2172,6 +2173,7 @@ mod tests {
                         older_left_out: false,
                         repository: None,
                         tags: Vec::new(),
+                        runtime_read: true,
                     }),
                     text: None,
                     http_status: 200,

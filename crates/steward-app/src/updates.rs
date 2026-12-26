@@ -755,9 +755,10 @@ impl Indirect<'_> {
     }
 }
 
-/// A package only another package needs. It has no newer version, because nobody was asked.
+/// A package only another package needs. It has no newer version, because nobody was asked, unless a check named it.
 pub fn is_indirect(i: &ItemReport) -> bool {
-    i.dependency.as_ref().is_some_and(|d| !d.is_direct())
+    let of = i.dependency.as_ref();
+    of.is_some_and(|d| !d.is_direct() && d.newest.is_none())
 }
 
 /// One package in one version, wherever it is used.
@@ -846,7 +847,7 @@ fn not_renewed(items: &[&ItemReport]) -> Option<String> {
 /// What the requirements say about the newer version of a dependency, in a few words.
 pub fn requirement_note(i: &ItemReport) -> Option<String> {
     let (d, newer) = (i.dependency.as_ref()?, i.newer.as_ref()?);
-    if d.reference.is_some() {
+    if d.reference.is_some() || !d.is_direct() {
         return None;
     }
     match (&d.allowed, &d.newest) {
@@ -959,7 +960,7 @@ pub struct SourceNote {
 }
 
 /// The words of a value as `--json` writes it, with `_` as a space.
-fn word(v: impl Serialize) -> String {
+pub(crate) fn word(v: impl Serialize) -> String {
     serde_json::json!(v)
         .as_str()
         .unwrap_or_default()

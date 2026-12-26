@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use steward_core::repo::{Demand, Manager, Origin, Project, Reading};
+use steward_core::repo::{Demand, Manager, Needed, Origin, Package, Project, Reading};
 use steward_discovery::exec::{CommandOutput, Exec, ExecError};
 use steward_discovery::repo::{
     CHECK_SCRIPT, Entry, Kind, LIST_SCRIPT, READ_SCRIPT, Selection, check_path, hides_demands,
@@ -40,6 +40,24 @@ fn lines(p: &Project) -> Vec<String> {
             line
         })
         .collect()
+}
+
+/// `name version <- who needs it, and what it asks for` of each package, `?` where that is not known.
+fn needed(p: &Project) -> Vec<String> {
+    let one = |n: &Needed| {
+        let asks = n.requirement.as_deref().unwrap_or("-");
+        format!(
+            "{}: {asks}{}",
+            n.text(),
+            if n.peer { " (peer)" } else { "" }
+        )
+    };
+    let of = |p: &Package| match &p.needed_by {
+        None => "?".to_string(),
+        Some(all) => all.iter().map(one).collect::<Vec<_>>().join(", "),
+    };
+    let line = |p: &Package| format!("{} {} <- {}", p.name, p.named().unwrap_or("-"), of(p));
+    p.packages.iter().map(line).collect()
 }
 
 fn left_out(r: &Reading) -> Vec<String> {
@@ -158,6 +176,141 @@ fn a_cargo_workspace_package_by_package() {
         ]
     );
     holds_no_address(&r);
+}
+
+/// Who needs a crate besides the repository's own, and in which file a requirement stands. Cargo.lock has no version ranges.
+#[test]
+fn who_else_needs_a_crate() {
+    let files = [
+        ("Cargo.lock", &*fixture("cargo-v4.lock.txt")),
+        ("Cargo.toml", WORKSPACE),
+        ("crates/app/Cargo.toml", APP),
+        ("crates/lib/Cargo.toml", LIB),
+    ];
+    let r = parsed(&files);
+    let p = &r.projects[0];
+    let of = |name: &str| needed(p).into_iter().find(|l| l.starts_with(name)).unwrap();
+    assert_eq!(of("serde_core "), "serde_core 1.0.230 <- serde 1.0.230: -");
+    // Only the repository's own crates ask for it, which is told elsewhere.
+    assert_eq!(of("tempfile "), "tempfile 3.27.0 <- ");
+    let serde = p.packages.iter().find(|p| p.name == "serde").unwrap();
+    let mut stands: Vec<_> = serde
+        .used_by
+        .iter()
+        .map(|u| (u.member.as_str(), u.kind.as_str(), u.file.as_deref()))
+        .collect();
+    stands.sort();
+    assert_eq!(
+        stands,
+        [
+            ("crates/app", "build", None),
+            ("crates/app", "normal", Some("Cargo.toml")),
+            ("crates/lib", "normal", Some("Cargo.toml")),
+        ]
+    );
+
+    // Which of two an entry means has to be clear, and a name that is none makes it unclear too.
+    let lock = |more: &str| {
+        let one = |name: &str, version: &str, source: &str, needs: &str| {
+            format!(
+                "[[package]]\nname = \"{name}\"\nversion = \"{version}\"\nsource = \"{source}\"\n\
+                 dependencies = [{needs}]\n"
+            )
+        };
+        let (io, git) = (
+            "registry+https://github.com/rust-lang/crates.io-index",
+            "git+https://git.example/x#0123",
+        );
+        [
+            "version = 4\n".to_string(),
+            one("a", "1.0.0", io, "\"twin 1.0.0\", \"b\""),
+            one("b", "1.0.0", io, ""),
+            one("b2", "1.0.0", io, more),
+            one("twin", "1.0.0", io, ""),
+            one("twin", "1.0.0", git, ""),
+        ]
+        .concat()
+    };
+    let read = |more: &str| {
+        let r = parsed(&[("Cargo.lock", &lock(more))]);
+        needed(&r.projects[0])
+    };
+    assert_eq!(
+        read("\"b\""),
+        [
+            "a 1.0.0 <- ",
+            "b 1.0.0 <- a 1.0.0: -, b2 1.0.0: -",
+            "b2 1.0.0 <- ",
+            "twin 1.0.0 <- ?",
+            "twin 1.0.0 <- ?",
+        ]
+    );
+    // One steward leaves out for its name needs `b` too, so not all of them are known.
+    let odd = lock("").replace("name = \"a\"", "name = \"a b\"");
+    let r = parsed(&[("Cargo.lock", &odd)]);
+    assert!(needed(&r.projects[0]).contains(&"b 1.0.0 <- ?".to_string()));
+    // Too many of them to keep.
+    let many = vec!["\"b\""; 50_000].join(", ");
+    assert!(read(&many).iter().all(|l| l.ends_with("<- ?")));
+    // A name that is no name is not copied for each entry. With 8 MiB of name that would be 400 GB.
+    let long = lock(&vec!["\"b\""; 49_000].join(", ")).replace("b2", &"n".repeat(4096));
+    let r = parsed(&[("Cargo.lock", &long)]);
+    assert!(needed(&r.projects[0]).contains(&"b 1.0.0 <- ?".to_string()));
+}
+
+/// npm's lock file has the range of each package that needs another one. A peer dependency of the repository's own manifest
+/// stands in a file that may have to change, and makes the package no direct one.
+#[test]
+fn who_else_needs_an_npm_package() {
+    let lock = r#"{"lockfileVersion": 3, "packages": {
+        "": {"dependencies": {"app": "^1.0.0"}, "peerDependencies": {"base": "^2.0.0"}},
+        "ui": {"name": "ui", "version": "1.0.0", "peerDependencies": {"base": ">=1"}},
+        "node_modules/ui": {"resolved": "ui", "link": true},
+        "node_modules/app": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/app/-/app-1.0.0.tgz",
+            "dependencies": {"base": "^2.1.0", "odd": "npm:base@^1"}, "optionalDependencies": {"gone": "1"}},
+        "node_modules/plugin": {"version": "3.0.0", "resolved": "https://registry.npmjs.org/plugin/-/plugin-3.0.0.tgz",
+            "dependencies": {"base": "~1.4.0"}, "peerDependencies": {"app": "0.x || 1.x"}},
+        "node_modules/plugin/node_modules/base": {"version": "1.4.2",
+            "resolved": "https://registry.npmjs.org/base/-/base-1.4.2.tgz"},
+        "node_modules/odd": {"name": "base", "version": "1.4.2",
+            "resolved": "https://registry.npmjs.org/base/-/base-1.4.2.tgz"},
+        "node_modules/base": {"version": "2.1.0", "resolved": "https://registry.npmjs.org/base/-/base-2.1.0.tgz"}}}"#;
+    let r = parsed(&[("web/package-lock.json", lock)]);
+    let p = &r.projects[0];
+    assert_eq!(
+        needed(p),
+        [
+            "app 1.0.0 <- plugin 3.0.0: 0.x || 1.x (peer)",
+            // Two copies of one version. Behind an alias stands no plain range.
+            "base 1.4.2 <- app 1.0.0: -, plugin 3.0.0: ~1.4.0",
+            "base 2.1.0 <- app 1.0.0: ^2.1.0, web/package.json: ^2.0.0 (peer), web/ui/package.json: >=1 (peer)",
+            "plugin 3.0.0 <- ",
+        ]
+    );
+    assert_eq!(p.direct(), 1, "a peer dependency makes none direct");
+    let long = format!(
+        r#""node_modules/plugin": {{"name": "{}", "#,
+        "n".repeat(4096)
+    );
+    let r = parsed(&[(
+        "web/package-lock.json",
+        &lock.replace(r#""node_modules/plugin": {"#, &long),
+    )]);
+    assert!(needed(&r.projects[0]).contains(&"base 1.4.2 <- ?".to_string()));
+    // A folder steward does not accept can hold one that needs any of them.
+    let odd = lock.replace(
+        r#""node_modules/plugin": {"#,
+        r#""node_modules/a//b": {"version": "1.0.0"}, "node_modules/plugin": {"#,
+    );
+    let r = parsed(&[("web/package-lock.json", &odd)]);
+    assert!(needed(&r.projects[0]).iter().all(|l| l.ends_with("<- ?")));
+    let many: Vec<String> = (0..50_001).map(|n| format!("\"x{n}\": \"1\"")).collect();
+    let many = lock.replace("\"base\": \"~1.4.0\"", &many.join(", "));
+    let r = parsed(&[("web/package-lock.json", &many)]);
+    assert!(needed(&r.projects[0]).iter().all(|l| l.ends_with("<- ?")));
+    // pnpm's and Yarn's lock files are not read for it.
+    let r = parsed(&[("pnpm-lock.yaml", &fixture("pnpm-v9.yaml"))]);
+    assert!(needed(&r.projects[0]).iter().all(|l| l.ends_with("<- ?")));
 }
 
 #[test]
@@ -3776,6 +3929,9 @@ async fn a_folder_that_may_not_be_read_is_not_entered_nor_trusted_to_be_left_out
     // Entering it would show in a line about folders that are too deep.
     t.write("repo/client/2/3/4/5/6/7/8/9/x", "");
     let r = read_host(&t.path(), &["Client".into()]).unwrap();
+    // Who needs a package can be the folder's own.
+    let packages = r.projects.iter().flat_map(|p| &p.packages);
+    assert!(packages.clone().count() > 0 && packages.clone().all(|p| p.needed_by.is_none()));
     let dropped = |n: usize| {
         format!(".: indirect packages, since a professional folder can be what needs them: {n}")
     };

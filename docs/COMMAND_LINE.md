@@ -23,7 +23,7 @@ data and settings.
 | `performance` | Shows how scan times, free disk space and installed counts changed over time | No |
 | `capabilities` | Shows what each part of the scan could and could not do | No |
 | `check` | Asks about newer versions and security advisories | Yes |
-| `updates`, `explain` | Label the updates and give the reasons | No |
+| `updates`, `explain` | Label the updates and give the reasons. `explain --to` says what a step to a newer version means for a repository | No |
 | `plan` | Shows the exact command of each update | No |
 | `apply`, `maintain` | Run updates you approve | The package manager's |
 | `history` | Shows every approval, start and result | No |
@@ -453,6 +453,7 @@ steward check --repo my-app --dry-run       # lists every name it would send, an
 steward check --repo my-app                 # prints the same list and asks before sending it
 steward updates --repo my-app
 steward explain serde --repo my-app
+steward explain serde --repo my-app --to latest   # what the step means, see below
 ```
 
 `--repo` can be repeated. Alone it asks about the repositories only; add `--env` to ask about an environment
@@ -461,7 +462,7 @@ too. `updates` and `explain` contact nothing.
 For a package your projects ask for themselves steward shows the newest version their requirements allow, the
 newest of all, whether the locked version was withdrawn or deprecated (not for Go, whose proxy does not say it), and the advisories that cover it. For the
 packages that only other packages need it asks OSV.dev alone, for their advisories. npm's peer dependencies
-count as such. For Python, Rust and Go projects steward does not look at which Python, Rust or Go a newer version needs, nor at uv's constraints and overrides. steward never changes a
+count as such. For Python and Go projects steward does not look at which Python or Go a newer version needs, nor at uv's constraints and overrides. For Rust and Node.js the [plan for one package](#plan-a-step-to-a-newer-version) does. steward never changes a
 repository and never updates its packages.
 
 A professional repository is never sent, also when it may be read. Of a personal one these stay, and the list
@@ -499,6 +500,43 @@ Read the dry run before the first check. A lock file can make a private package 
 npmjs.com. [SECURITY.md](SECURITY.md#known-limitations) lists the cases.
 
 A reading older than a day gets a note, because the lock files may have changed since.
+
+### Plan a step to a newer version
+
+```bash
+steward repo scan my-app                    # also keeps who needs each package
+steward check --repo my-app --package jiff --notes-from BurntSushi/jiff
+steward explain jiff --repo my-app --to latest
+steward explain jiff --repo my-app --to 1.0.3 --all
+steward explain vite --repo my-app --to latest --notes 9.0.0
+```
+
+`explain --to` says what it means for the repository to move one package to another version. It works for Cargo, npm, pnpm and Yarn, contacts
+nothing and changes nothing. steward never makes the step itself. The plan has these parts, and each says "not known" and why when it cannot tell:
+
+| Part | What it says |
+|---|---|
+| Step | When both versions were published, how many are between them, which are yanked or deprecated, and where another major number begins. That number is a convention and proves nothing |
+| Manifests | Which `Cargo.toml` or `package.json` asks for something that does not allow the version, and the newest one that is allowed without a change |
+| Other packages | Which packages of the lock file ask for something that does not allow the version, and what Cargo or npm does then, which can be a second version beside the new one. pnpm's and Yarn's lock files are not read for this |
+| Rust or Node.js | What the version asks for, and whether the last scan of the repository's environment found it |
+| Advisories | Those listed for the version, those listed for the locked one and not for the version, and those listed only for versions between |
+| Given up | Whether RustSec calls the crate unmaintained, or npm's latest version is deprecated, with the text that says so. That text can name a successor; steward recommends none |
+| Release notes | Links to the notes of the versions between |
+
+A line ends with what it rests on: a number of the list of sources below, which has the age of each, `reading`, `scan`, or a page of the
+package manager's documentation. One that says "not known" gives the reason instead. Text that somebody else wrote has a bar in front of every line.
+
+`--to` takes a version or `latest`, the one the registry calls the latest. `--all` names everything the first screen shortens and lists every
+version. `--notes <version>` prints the stored notes of one version. `--json` has all of it.
+
+`check --package` asks for what the plan needs, and for nothing else of the repository: the package's registry, OSV.dev about the locked and every newer
+version, crates.io about up to 30 crates that need the package, since `Cargo.lock` does not say which versions they accept, and GitHub for up to 75
+releases. It prints the list and asks first, like every check. npm names the repository of a package, and a repository that is new in its answer is asked
+in the next check. crates.io names none: `--notes-from` tells steward which one it is. Many crates publish no releases on GitHub, and the plan says that too.
+
+The plan does not look at what the new version asks of other packages, at pre-releases, or at whether your code works with it. For a professional
+repository it uses what is already on this computer, and nothing is asked.
 
 ## Configuration files
 

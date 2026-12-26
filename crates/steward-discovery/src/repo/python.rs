@@ -287,6 +287,7 @@ fn assign(
                 p.used_by.push(Use {
                     member: member.to_string(),
                     kind: d.kind,
+                    file: None,
                     requirement: d.requirement.clone(),
                 });
             }
@@ -458,6 +459,7 @@ fn uv_project(
             version: version_of(p),
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
     }
@@ -604,6 +606,7 @@ fn flat_project(
             version: version_of(p),
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
     }
@@ -666,9 +669,11 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                 version: None,
                 reference: None,
                 origin: d.origin,
+                needed_by: None,
                 used_by: vec![Use {
                     member: dir.to_string(),
                     kind: d.kind,
+                    file: None,
                     requirement: d.requirement,
                 }],
             })

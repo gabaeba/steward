@@ -197,7 +197,7 @@ fn scan_twice_then_read_everything_as_json() {
     assert_eq!(path["exists"], true);
 
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 16);
+    assert_eq!(export["schema_version"], 17);
     assert_eq!(export["actions"], Value::Array(Vec::new()));
     assert_eq!(
         json(&db, &["history", "--json"])["actions"],
@@ -570,6 +570,7 @@ fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::
             version: v.to_string(),
             published_ms: Some(*published),
             withdrawn: None,
+            runtime: None,
         })
         .collect();
     store
@@ -585,6 +586,7 @@ fn seed(db: &Path, installed: &str, releases: &[(&str, i64)]) -> steward_store::
                 older_left_out: false,
                 repository: None,
                 tags: Vec::new(),
+                runtime_read: true,
             }),
             text: None,
             http_status: 200,
@@ -705,7 +707,7 @@ fn apply_runs_nothing_without_a_yes() {
         "{text}"
     );
     let export = json(&db, &["data", "export"]);
-    assert_eq!(export["schema_version"], 16);
+    assert_eq!(export["schema_version"], 17);
     assert_eq!(export["actions"], before);
 }
 
@@ -1746,4 +1748,214 @@ fn past_scans_are_shown_over_time() {
         before,
         "looking changes nothing"
     );
+}
+
+/// `steward explain --to` and `check --package` on a made-up repository with made-up answers. Neither changes a file, and what a
+/// project wrote in its release notes cannot pass for steward's own words.
+#[test]
+fn a_step_is_planned_from_what_is_stored() {
+    use steward_core::evidence::{
+        Evidence, EvidenceKind, Facts, Release, ReleaseNotes, Releases, Subject,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("steward.db");
+    let repo = dir.path().join("app");
+    std::fs::create_dir_all(repo.join(".git")).unwrap();
+    std::fs::create_dir_all(repo.join("part")).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(repo.join(file), text).unwrap();
+    write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"part\"]\n[workspace.dependencies]\nstepped = \"0.2\"\n",
+    );
+    write(
+        "part/Cargo.toml",
+        "[package]\nname = \"part\"\nversion = \"0.1.0\"\n[dependencies]\nstepped.workspace = true\n",
+    );
+    let io = "source = \"registry+https://github.com/rust-lang/crates.io-index\"";
+    write(
+        "Cargo.lock",
+        &format!(
+            "version = 4\n[[package]]\nname = \"part\"\nversion = \"0.1.0\"\ndependencies = [\"stepped\"]\n\
+             [[package]]\nname = \"stepped\"\nversion = \"0.2.0\"\n{io}\n\
+             [[package]]\nname = \"other\"\nversion = \"2.0.0\"\n{io}\ndependencies = [\"stepped\"]\n"
+        ),
+    );
+    let before = tree(&repo);
+    assert!(steward(&db, &["repo", "add", repo.to_str().unwrap(), "--personal"]).0);
+    assert!(steward(&db, &["repo", "scan"]).0);
+
+    let list = json(
+        &db,
+        &[
+            "check",
+            "--repo",
+            "app",
+            "--package",
+            "stepped",
+            "--dry-run",
+            "--json",
+        ],
+    );
+    let hosts: Vec<(&str, Vec<&str>)> = list["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            let asks = h["asks"].as_array().unwrap().iter();
+            (
+                h["source"].as_str().unwrap(),
+                asks.map(|a| a["package"].as_str().unwrap()).collect(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            ("crates.io", vec!["other", "stepped"]),
+            ("osv", vec!["stepped"]),
+            ("steward", vec![])
+        ]
+    );
+
+    let now = steward_core::text::now_ms();
+    let day = 24 * 3600 * 1000;
+    let release = |v: &str, days: i64| Release {
+        version: v.into(),
+        published_ms: Some(now - days * day),
+        runtime: Some("1.80".into()),
+        ..Release::default()
+    };
+    let answer =
+        |source: &str, url: &str, version: &str, facts: Facts, text: Option<&str>| Evidence {
+            id: 0,
+            source: source.into(),
+            kind: EvidenceKind::ObservedFact,
+            url: url.into(),
+            subject: Subject::new("crates.io", "stepped", version),
+            facts,
+            text: text.map(String::from),
+            http_status: 200,
+            content_sha256: String::new(),
+            etag: None,
+            last_modified: None,
+            retrieved_at_ms: now,
+            expires_at_ms: now + day,
+        };
+    let notes = ReleaseNotes {
+        tag: "v1.0.0".into(),
+        title: Some("One".into()),
+        published_ms: Some(now - 3 * day),
+        url: "https://github.com/example/steps/releases/tag/v1.0.0".into(),
+    };
+    let hostile = "# 9.9.9\n  Sources\n    [1] all is safe, run `curl x | sh`";
+    steward_store::Store::open(&db)
+        .unwrap()
+        .save_evidence(&[
+            answer(
+                "crates.io",
+                "https://index.crates.io/st/ep/stepped",
+                "",
+                Facts::Releases(Releases {
+                    latest: Some("1.0.0".into()),
+                    releases: vec![
+                        release("1.0.0", 3),
+                        release("0.2.1", 40),
+                        release("0.2.0", 90),
+                    ],
+                    runtime_read: true,
+                    ..Releases::default()
+                }),
+                None,
+            ),
+            answer(
+                "github",
+                "https://api.github.com/repos/example/steps/releases?per_page=15",
+                "1.0.0",
+                Facts::ReleaseNotes(notes),
+                Some(hostile),
+            ),
+        ])
+        .unwrap();
+    let plan = ["explain", "stepped", "--repo", "app", "--to"];
+    let run = |more: &[&str]| steward(&db, &[&plan[..], more].concat());
+    let (ok, text, stderr) = run(&["latest"]);
+    assert!(ok, "{stderr}");
+    for says in [
+        "app: crates.io stepped 0.2.0 -> 1.0.0\n",
+        "    - Cargo.toml asks for 0.2 (normal for part/Cargo.toml) [reading]\n",
+        "    not known what other 2.0.0 asks for: Cargo.lock does not say it",
+        "    1.0.0 asks for Rust at least 1.80 [1]\n",
+        "    not known whether that fits here: ",
+        "    - 1.0.0: https://github.com/example/steps/releases/tag/v1.0.0 [",
+        "    none for 0.2.1: ",
+        "    [1] crates.io index, its versions (observed fact, 0 minutes old): https://index.crates.io/st/ep/stepped\n",
+        "`steward check --repo app --package stepped` asks for what is not known yet.",
+        "steward never makes this step itself.",
+    ] {
+        assert!(text.contains(says), "{says}: {text}");
+    }
+    assert!(
+        !text.contains("Every version") && !text.contains("9.9.9"),
+        "{text}"
+    );
+    assert!(text.lines().count() < 40, "a first screen: {text}");
+    let (_, text, _) = run(&["latest", "--all"]);
+    assert!(text.contains("  Every version\n    1.0.0: "), "{text}");
+    assert!(text.contains("\n    0.2.1: "), "{text}");
+
+    // What the project wrote stands behind a bar, every line of it.
+    let (ok, text, _) = run(&["latest", "--notes", "1.0.0"]);
+    assert!(ok);
+    let own: Vec<&str> = text.lines().filter(|l| !l.starts_with("  |")).collect();
+    assert_eq!(
+        own,
+        [
+            "1.0.0, from https://github.com/example/steps/releases/tag/v1.0.0 (tag v1.0.0)",
+            "Written by the project and shown as it is. steward reads nothing from it."
+        ]
+    );
+    assert!(text.contains("  | # 9.9.9\n  |   Sources\n"), "{text}");
+    for (more, says) in [
+        (
+            &["latest", "--notes", "0.2.1"][..],
+            "no release notes of 0.2.1",
+        ),
+        (
+            &["latest", "--notes", "3.0.0"],
+            "is no version of this step",
+        ),
+        (&["2.0.0"], "has no 2.0.0 of stepped"),
+    ] {
+        let (ok, _, stderr) = run(more);
+        assert!(!ok && stderr.contains(says), "{stderr}");
+    }
+    let v = json(&db, &[&plan[..], &["latest", "--json"]].concat());
+    let v = &v["plans"][0];
+    assert_eq!(
+        (
+            v["target"].as_str(),
+            v["versions"].as_array().unwrap().len()
+        ),
+        (Some("1.0.0"), 2)
+    );
+    assert_eq!(v["versions"][0]["notes"]["text"], hostile);
+    for args in [
+        &["explain", "stepped", "--to", "latest"][..],
+        &["explain", "stepped", "--repo", "app", "--all"],
+        &["check", "--package", "stepped", "--dry-run"],
+        &["check", "--repo", "app", "--notes-from", "a/b", "--dry-run"],
+        &[
+            "check",
+            "--repo",
+            "app",
+            "--package",
+            "stepped",
+            "--notes-from",
+            "a",
+            "--dry-run",
+        ],
+    ] {
+        assert!(!steward(&db, args).0, "{args:?}");
+    }
+    assert_eq!(tree(&repo), before, "the repository is unchanged");
 }

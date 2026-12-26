@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use steward_app::actions::{
     self, Action, Group, Reinstall, Status, action_heading, action_text, label_words,
@@ -15,6 +16,7 @@ use steward_app::check::{
 };
 use steward_app::dependencies::{Chosen, Named};
 use steward_app::health::RepositoryHealth;
+use steward_app::migration::{self, Cite, Line, Migration, Version};
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repository};
 use steward_app::settings::UpdateSettings;
@@ -592,7 +594,7 @@ fn repositories_json(named: &Named) -> Value {
 
 /// `steward (host D:\steward): 25 packages its projects ask for and 660 others, from its reading of
 /// ...`.
-fn repository_line(c: &Chosen, now_ms: i64) -> String {
+fn repository_line(c: &Chosen, only: Option<&str>, now_ms: i64) -> String {
     let title = format!(
         "{} ({} {})",
         c.entry.name, c.entry.environment, c.entry.path
@@ -601,10 +603,11 @@ fn repository_line(c: &Chosen, now_ms: i64) -> String {
         return format!("{title}: left out, {why}\n");
     }
     let (direct, others) = c.counts();
-    let mut out = format!(
-        "{title}: {direct} packages its projects ask for and {others} others, from {}\n",
-        c.reading_text(now_ms)
-    );
+    let what = match only {
+        Some(package) => format!("only {package}"),
+        None => format!("{direct} packages its projects ask for and {others} others"),
+    };
+    let mut out = format!("{title}: {what}, from {}\n", c.reading_text(now_ms));
     if let Some(old) = c.old_text(now_ms) {
         out.push_str(&format!("  {old}\n"));
     }
@@ -674,7 +677,8 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
     for c in &plan.named.repositories {
         let of = report.dependencies.iter();
         let items: Vec<&ItemReport> = of.filter(|i| used_in(i, &c.entry.name)).collect();
-        print!("{}", repository_line(c, plan.made_at_ms));
+        let only = plan.named.step.as_ref().map(|s| s.package.as_str());
+        print!("{}", repository_line(c, only, plan.made_at_ms));
         print!("{}", check_text(&items));
     }
     let left_out: usize = plan.not_asked.iter().map(|n| n.names.len()).sum();
@@ -684,9 +688,14 @@ pub fn print_check(plan: &Plan, report: &CheckReport, json: bool) {
         );
     }
     println!("No advisory listed is not proof that there is none.");
-    println!("`steward updates` says which of these to install, and `steward explain NAME` why.");
-    if !plan.named.repositories.is_empty() {
-        println!("For a repository both need --repo NAME.");
+    // After a check of one package its plan is named instead.
+    if plan.named.step.is_none() {
+        println!(
+            "`steward updates` says which of these to install, and `steward explain NAME` why."
+        );
+        if !plan.named.repositories.is_empty() {
+            println!("For a repository both need --repo NAME.");
+        }
     }
     for u in &report.usage {
         println!(
@@ -1159,7 +1168,7 @@ pub fn print_updates(
     for c in &r.named.repositories {
         let of = r.items.iter();
         let items: Vec<&Judged> = of.filter(|i| used_in(&i.report, &c.entry.name)).collect();
-        print!("{}", repository_line(c, now_ms));
+        print!("{}", repository_line(c, None, now_ms));
         if !items.is_empty() {
             let answers = match items.iter().filter_map(|i| i.answered_ms).min() {
                 None => format!(
@@ -1399,6 +1408,190 @@ pub fn print_explain(
         let read = read.and_then(|c| c.read_at_ms).unwrap_or_default();
         print!("{}", explain_text(i, 1, &r.evidence, read, now_ms));
     }
+    let plans = |i: &&&Judged| {
+        let manager = i.report.dependency.as_ref().and_then(|d| d.manager);
+        i.report.newer.is_some() && manager.is_some_and(migration::plans)
+    };
+    if used.iter().any(|i| plans(&i)) {
+        println!(
+            "With `--to latest` it says what the step to the newest version means for the repository."
+        );
+    }
+}
+
+/// A text another one wrote, with a bar before every line, so that none of it can look like steward's own.
+fn quoted(text: &str, indent: &str) -> String {
+    text.lines().map(|l| format!("{indent}| {l}\n")).collect()
+}
+
+fn step_line(l: &Line, indent: &str) -> String {
+    // A page of documentation stands behind its line, and what is stored has a number.
+    let mut marks = Vec::new();
+    let mut pages = Vec::new();
+    for c in &l.cites {
+        match c {
+            Cite::Answer(n) => marks.push(n.to_string()),
+            Cite::Reading => marks.push("reading".into()),
+            Cite::Scan => marks.push("scan".into()),
+            Cite::Documentation(page) => pages.push(format!(" ({page})")),
+        }
+    }
+    let marks = match marks.as_slice() {
+        [] => String::new(),
+        all => format!(" [{}]", all.join(", ")),
+    };
+    let mut out = format!("{indent}{}{marks}{}\n", l.text, pages.concat());
+    if let Some(quote) = &l.quote {
+        out.push_str(&quoted(quote, &format!("{indent}  ")));
+    }
+    out
+}
+
+/// `1.1.1  2026-12-09  asks for 1.85  no advisory  https://...`.
+fn version_text(ecosystem: &str, v: &Version) -> String {
+    let mut about = vec![v.published_ms.map_or("no date".into(), day)];
+    if v.withdrawn.is_some() {
+        about.push(match ecosystem {
+            steward_core::ecosystem::CRATES_IO => "yanked".into(),
+            _ => "deprecated".into(),
+        });
+    }
+    if let Some(asks) = &v.runtime {
+        about.push(format!("asks for {asks}"));
+    }
+    about.push(match v.advisories.as_deref() {
+        None => "advisories not known".into(),
+        Some([]) => "no advisory listed".into(),
+        Some(all) => all.join(" "),
+    });
+    about.push(match &v.notes {
+        Some(n) => n.url.clone(),
+        None => "no notes".into(),
+    });
+    format!("    {}: {}\n", v.version, about.join("; "))
+}
+
+fn step_text(m: &Migration, all: bool, now_ms: i64) -> String {
+    let place = match m.project.as_str() {
+        "." => m.repository.clone(),
+        dir => format!("{}, {dir}", m.repository),
+    };
+    let to = m
+        .target
+        .as_ref()
+        .map_or(String::new(), |t| format!(" -> {t}"));
+    let mut out = format!("{place}: {} {} {}{to}\n", m.ecosystem, m.package, m.locked);
+    for s in m.sections.iter().filter(|s| !s.lines.is_empty()) {
+        out.push_str(&format!("  {}\n", s.title));
+        for l in &s.lines {
+            out.push_str(&step_line(l, "    "));
+        }
+    }
+    if all && !m.versions.is_empty() {
+        out.push_str("  Every version\n");
+        out.extend(m.versions.iter().map(|v| version_text(&m.ecosystem, v)));
+    }
+    out.push_str("  Sources\n");
+    let age = |ms: i64| format!("{}, {} ago", format_utc(ms), ago(now_ms - ms));
+    out.push_str(&format!(
+        "    [reading] steward repo scan of {}\n",
+        age(m.read_at_ms)
+    ));
+    let mut cites = m
+        .sections
+        .iter()
+        .flat_map(|s| &s.lines)
+        .flat_map(|l| &l.cites);
+    let scan = m.scanned_at_ms.filter(|_| cites.any(|c| *c == Cite::Scan));
+    if let Some(ms) = scan {
+        out.push_str(&format!(
+            "    [scan] steward scan of {}, {}\n",
+            m.environment,
+            age(ms)
+        ));
+    }
+    for s in &m.sources {
+        let (first, more) = (s.urls.first(), s.urls.len().saturating_sub(1));
+        let more = match more {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        out.push_str(&format!(
+            "    [{}] {}, {} ({}, {} old): {}{more}\n",
+            s.number,
+            s.title,
+            s.about,
+            s.kind,
+            ago(now_ms - s.retrieved_at_ms),
+            first.map_or("", String::as_str)
+        ));
+    }
+    if let Some(ask) = &m.ask {
+        out.push_str(&format!("  `{ask}` asks for what is not known yet.\n"));
+    }
+    out
+}
+
+/// `steward explain --to`. `all`: also a line for every version.
+pub fn print_steps(plans: &[Migration], all: bool, now_ms: i64, json: bool) {
+    if json {
+        print_json(&json!({ "plans": plans }));
+        return;
+    }
+    for (n, m) in plans.iter().enumerate() {
+        if n > 0 {
+            println!();
+        }
+        print!("{}", step_text(m, all, now_ms));
+    }
+    if plans.iter().any(|m| m.target.is_some()) {
+        let notes = plans.iter().flat_map(|m| &m.versions);
+        let with = notes.clone().find(|v| v.notes.is_some());
+        let more = match (all, with) {
+            (true, None) => String::new(),
+            (true, Some(v)) => format!("`--notes {}` prints the notes of a version. ", v.version),
+            (false, None) => "`--all` names everything and lists every version. ".into(),
+            (false, Some(v)) => format!(
+                "`--all` names everything and lists every version, `--notes {}` prints the notes of one. ",
+                v.version
+            ),
+        };
+        println!(
+            "{more}Not looked at: what the new version asks of other packages, and whether your code works with it.\n\
+             Nothing was changed or asked online, and steward never makes this step itself."
+        );
+    }
+}
+
+/// `steward explain --to --notes`: the stored release notes of one version of the step.
+pub fn print_step_notes(plans: &[Migration], version: &str, json: bool) -> Result<()> {
+    let mut of = plans.iter().flat_map(|m| &m.versions);
+    let mut of = of.by_ref().filter(|v| v.version == version).peekable();
+    let v = of
+        .peek()
+        .with_context(|| format!("{version} is no version of this step; `--all` lists them"))?;
+    let missing = || {
+        let why = v.notes_missing.as_deref().unwrap_or("not known");
+        format!("no release notes of {version}: {why}")
+    };
+    let notes = v.notes.as_ref().with_context(missing)?;
+    if json {
+        print_json(&json!({ "version": version, "notes": notes }));
+        return Ok(());
+    }
+    println!("{version}, from {} (tag {})", notes.url, notes.tag);
+    let text = notes.text.as_deref().unwrap_or_default();
+    print!(
+        "{}",
+        quoted(notes.title.as_deref().unwrap_or_default(), "  ")
+    );
+    println!("  |");
+    print!("{}", quoted(text, "  "));
+    if text.is_empty() {
+        println!("  | (no text)");
+    }
+    println!("Written by the project and shown as it is. steward reads nothing from it.");
+    Ok(())
 }
 
 pub fn print_data_path(db: &Path, json: bool) {
@@ -2288,6 +2481,24 @@ mod tests {
         assert_eq!(gib(3 << 29), "1.5 GiB");
     }
 
+    /// What an owner wrote about a version is not taken for the mark another registry has.
+    #[test]
+    fn the_registry_decides_how_a_withdrawn_version_is_called() {
+        let v = Version {
+            version: "1.0.0".into(),
+            published_ms: None,
+            withdrawn: Some("yanked".into()),
+            runtime: None,
+            other_major: false,
+            advisories: None,
+            notes: None,
+            notes_missing: None,
+        };
+        let of = |ecosystem| version_text(ecosystem, &v);
+        assert!(of("npm").contains("; deprecated;"), "{}", of("npm"));
+        assert!(of("crates.io").contains("; yanked;"));
+    }
+
     #[test]
     fn check_text_groups_installs_and_keeps_open_advisories_short() {
         let lacks = |why: &str| Missing {
@@ -2424,6 +2635,7 @@ mod tests {
             severity: Vec::new(),
             summary: Some("Reads past the end".into()),
             affected: None,
+            unmaintained: None,
         };
         let evidence = HashMap::from([
             (7, row(7, "osv", Facts::Advisories { ids: Vec::new() })),

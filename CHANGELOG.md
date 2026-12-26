@@ -8,6 +8,22 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Added
+
+- `steward explain <package> --repo <name> --to <version>` says what a step to a newer version means
+  for a repository: the versions between, the manifests that would have to change, the packages that
+  hold it back, the Rust or Node.js it asks for, advisories, whether it is marked as given up, and
+  release notes. For Cargo, npm, pnpm and Yarn; which packages hold it back is known for Cargo and
+  npm only. It changes nothing.
+- `steward check --repo <name> --package <package>` asks online for what that plan needs: about
+  this package, and for a crate also about the crates that need it. `--notes-from OWNER/REPOSITORY`
+  names the GitHub repository of a crate.
+
+### Changed
+
+- The database moves to schema 17; an older steward refuses the upgraded file. `steward repo scan`
+  reads the repositories again, so that steward knows which packages need which.
+
 ### Fixed
 
 - Before steward scans a WSL distro it looks again whether it still runs, so that a scan does not start

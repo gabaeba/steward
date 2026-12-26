@@ -829,6 +829,7 @@ mod tests {
                 version: v.into(),
                 published_ms: Some(NOW - 1_000 * HOUR),
                 withdrawn: None,
+                runtime: None,
             };
             let covering = advisories
                 .iter()
@@ -893,6 +894,7 @@ mod tests {
             member: ".".into(),
             kind: UseKind::Normal,
             requirement: Some(r.into()),
+            file: None,
         });
         Package {
             name: name.into(),
@@ -900,6 +902,7 @@ mod tests {
             reference: None,
             origin: Origin::Public,
             used_by: used.into_iter().collect(),
+            needed_by: None,
         }
     }
 
@@ -1314,6 +1317,7 @@ mod tests {
                 severity: Vec::new(),
                 summary: Some("a summary".into()),
                 affected: None,
+                unmaintained: None,
             });
             s.store.save_evidence(&[record]).unwrap();
         }

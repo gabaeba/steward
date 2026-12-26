@@ -22,4 +22,6 @@ not read, except a few that show what is ignored. Public packages only.
 | `go-gopls.json` | `GET proxy.golang.org/golang.org/x/tools/gopls/@latest`, complete |
 | `osv-batch-request.json`, `osv-batch.json` | `POST api.osv.dev/v1/querybatch`: the queries and their answers; 5 of 15 queries, the kernel's first page cut to 2 of 1,000 advisories |
 | `osv-ghsa.json` | `GET api.osv.dev/v1/vulns/GHSA-35jh-r3h4-6jhm` |
+| `crates-stepped.txt`, `crates-needing.txt` | synthesized (2026-12-25) after the JSON schema of <https://doc.rust-lang.org/cargo/reference/registry-index.html>: a crate in seven versions, one yanked and one a pre-release, and a crate that needs it, also renamed, optional and only for its tests |
+| `osv-rustsec-unmaintained.json` | synthesized (2026-12-25) with the fields of RUSTSEC-2024-0436 as OSV.dev has it: `informational` stands in `affected[].database_specific`, successors in the text only |
 | `osv-ubuntu.json` | `GET api.osv.dev/v1/vulns/UBUNTU-CVE-2026-91094`, only the Ubuntu 26.04 entry |

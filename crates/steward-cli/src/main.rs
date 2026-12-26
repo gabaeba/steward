@@ -10,9 +10,10 @@ use steward_app::actions::{self, Here};
 use steward_app::apply::{self, Cancel};
 use steward_app::authorize::{self, Authorization, Authorizations};
 use steward_app::check::CheckOptions;
-use steward_app::dependencies::{self, Named};
+use steward_app::dependencies::{self, Named, Step};
 use steward_app::health;
 use steward_app::maintain;
+use steward_app::migration;
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repositories};
 use steward_app::settings::{self, Settings};
@@ -128,6 +129,18 @@ enum Command {
         /// A registered personal repository (repeatable), from its last `steward repo scan`.
         #[arg(long, value_name = "NAME")]
         repo: Vec<String>,
+        /// Ask only about this package of the repositories, and what its migration plan needs: the versions between, the
+        /// crates that need it and its release notes. See `steward explain --to`.
+        #[arg(
+            long,
+            value_name = "PACKAGE",
+            requires = "repo",
+            conflicts_with = "env"
+        )]
+        package: Option<String>,
+        /// The repository on GitHub that has the release notes. crates.io names none; npm's can be another one.
+        #[arg(long, value_name = "OWNER/REPOSITORY", requires = "package")]
+        notes_from: Option<String>,
         /// Print what would be sent and stop. Contacts nothing.
         #[arg(long)]
         dry_run: bool,
@@ -243,15 +256,34 @@ enum Command {
         command: AuthorizationCommand,
     },
     /// Say why a component has its label, with every source.
+    ///
+    /// With --to it says instead what a step to a newer version means for a repository that uses the package: the versions
+    /// between, which manifests would have to change, who else needs it, what the version asks of Rust or Node.js,
+    /// advisories, whether it is marked as given up, and release notes. For packages of Cargo, npm, pnpm and Yarn. It
+    /// contacts nothing and changes nothing: `steward check --repo NAME --package PACKAGE` asks for what is missing.
     Explain {
         /// Its name, its package name, or its key from `steward inventory --json`.
         name: String,
         /// Environment (repeatable; default: the one steward runs in, or none with --repo).
         #[arg(long, value_name = "host|wsl:NAME")]
         env: Vec<String>,
-        /// A registered personal repository (repeatable) that uses it.
+        /// A registered repository (repeatable) that uses it.
         #[arg(long, value_name = "NAME")]
         repo: Vec<String>,
+        /// Plan the step to this version, or to the newest with `latest`.
+        #[arg(
+            long,
+            value_name = "VERSION|latest",
+            requires = "repo",
+            conflicts_with = "env"
+        )]
+        to: Option<String>,
+        /// Name everything in the plan, and list every version between.
+        #[arg(long, requires = "to")]
+        all: bool,
+        /// Print the stored release notes of one version of the step instead of the plan.
+        #[arg(long, value_name = "VERSION", requires = "to", conflicts_with = "all")]
+        notes: Option<String>,
     },
     /// Show what each adapter could and could not do in the latest scan.
     Capabilities {
@@ -538,20 +570,24 @@ fn main() -> Result<()> {
         Command::Check {
             env,
             repo,
+            package,
+            notes_from,
             dry_run,
             refresh,
             yes,
         } => {
             let config = config()?;
             let opts = CheckOptions::from_settings(&Settings::load(&config)?, refresh);
-            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            let step = package.map(|p| Step::new(&p, notes_from.as_deref()));
+            let (envs, store, named) =
+                asked_about(&db, &config, env, &repo, step.transpose()?, &opts)?;
             check(store, &envs, named, &opts, dry_run, yes, cli.json)
         }
         Command::Updates { env, repo } => {
             let config = config()?;
             let settings = Settings::load(&config)?;
             let opts = CheckOptions::from_settings(&settings, false);
-            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            let (envs, store, named) = asked_about(&db, &config, env, &repo, None, &opts)?;
             let (now, periods) = (now_ms(), &settings.updates);
             let u = updates(&store, &envs, &opts, periods, now)?;
             let r = repository_updates(&store, named, &opts, periods, now)?;
@@ -559,11 +595,21 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::Update { check, yes } => self_update(check, yes, cli.json),
-        Command::Explain { name, env, repo } => {
+        Command::Explain {
+            name,
+            repo,
+            to: Some(to),
+            all,
+            notes,
+            ..
+        } => planned_step(&db, &config()?, &name, &repo, &to, all, notes, cli.json),
+        Command::Explain {
+            name, env, repo, ..
+        } => {
             let config = config()?;
             let settings = Settings::load(&config)?;
             let opts = CheckOptions::from_settings(&settings, false);
-            let (envs, store, named) = asked_about(&db, &config, env, &repo, &opts)?;
+            let (envs, store, named) = asked_about(&db, &config, env, &repo, None, &opts)?;
             let (now, periods) = (now_ms(), &settings.updates);
             let r = repository_updates(&store, named, &opts, periods, now)?;
             let used = r.find(&name);
@@ -801,6 +847,7 @@ fn asked_about(
     config: &Path,
     mut envs: Vec<String>,
     repo: &[String],
+    step: Option<Step>,
     opts: &CheckOptions,
 ) -> Result<(Vec<String>, Store, Named)> {
     if envs.is_empty() && repo.is_empty() {
@@ -815,9 +862,48 @@ fn asked_about(
     let store = open_existing(db)?;
     let named = match repo {
         [] => Named::default(),
-        names => dependencies::choose(config, &store, names, opts)?,
+        names => dependencies::choose_for(config, &store, names, step, opts)?,
     };
     Ok((envs, store, named))
+}
+
+/// `steward explain --to`: what a step of one package means for each repository, from the reading and the stored answers.
+#[allow(clippy::too_many_arguments)] // Each is one option of the command.
+fn planned_step(
+    db: &Path,
+    config: &Path,
+    package: &str,
+    repo: &[String],
+    to: &str,
+    all: bool,
+    notes: Option<String>,
+    json: bool,
+) -> Result<()> {
+    let registered = Repositories::load(&repos::path(config))?;
+    let opts = CheckOptions::from_settings(&Settings::load(config)?, false);
+    let store = open_existing(db)?;
+    let now = now_ms();
+    let mut plans = Vec::new();
+    for name in repo {
+        let all = all || json;
+        plans.extend(migration::plan(
+            &registered,
+            &store,
+            name,
+            package,
+            to,
+            all,
+            &opts,
+            now,
+        )?);
+    }
+    match notes {
+        Some(version) => output::print_step_notes(&plans, &version, json),
+        None => {
+            output::print_steps(&plans, all, now, json);
+            Ok(())
+        }
+    }
 }
 
 /// Why `steward explain` has nothing to say about `name` in the named repositories.
@@ -874,6 +960,15 @@ fn check(
     let never = std::sync::atomic::AtomicBool::new(false);
     let report = steward_app::check::run(&mut store, &plan, opts, &https, &never)?;
     output::print_check(&plan, &report, json);
+    if let Some(step) = plan.named.step.as_ref().filter(|_| !json) {
+        let named = plan.named.repositories.iter();
+        for c in named.filter(|c| c.refused.is_none()) {
+            println!(
+                "`steward explain {} --repo {} --to latest` says what the step to the newest version means.",
+                step.package, c.entry.name
+            );
+        }
+    }
     Ok(())
 }
 

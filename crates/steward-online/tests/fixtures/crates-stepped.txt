@@ -1,0 +1,7 @@
+{"name":"stepped","vers":"0.1.0","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-01-05T10:00:00Z"}
+{"name":"stepped","vers":"0.2.0","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-09-01T10:00:00Z","rust_version":"1.80"}
+{"name":"stepped","vers":"0.2.1","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-10-01T10:00:00Z","rust_version":"1.80"}
+{"name":"stepped","vers":"1.0.0","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":true,"links":null,"pubtime":"2026-11-01T10:00:00Z","rust_version":"1.90"}
+{"name":"stepped","vers":"1.0.1","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-11-02T10:00:00Z","rust_version":"1.90"}
+{"name":"stepped","vers":"1.1.0-rc.1","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-11-20T10:00:00Z","rust_version":"1.90"}
+{"name":"stepped","vers":"1.1.0","deps":[],"cksum":"0000000000000000000000000000000000000000000000000000000000000000","features":{},"yanked":false,"links":null,"pubtime":"2026-12-01T10:00:00Z","rust_version":"1.90"}

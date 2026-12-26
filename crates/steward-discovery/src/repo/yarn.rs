@@ -319,6 +319,7 @@ fn classic_project(
             version: entry.version.clone(),
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
     }
@@ -340,6 +341,7 @@ fn classic_project(
                     found[i].used_by.push(Use {
                         member: member.clone(),
                         kind,
+                        file: None,
                         requirement: requirement(range),
                     });
                 }
@@ -508,6 +510,7 @@ fn later_project(
             version: what.version.or(own.map(String::from)),
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
         for d in descriptors {
@@ -536,6 +539,7 @@ fn later_project(
             found[i].used_by.push(Use {
                 member: member.clone(),
                 kind: kind(manifests, member, name),
+                file: None,
                 requirement: requirement(range.strip_prefix("npm:").unwrap_or(range)),
             });
         }

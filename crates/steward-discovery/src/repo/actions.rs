@@ -146,9 +146,11 @@ pub fn project(
                         version: None,
                         reference: Some(reference.to_string()),
                         origin: Origin::Unnamed,
+                        needed_by: None,
                         used_by: vec![Use {
                             member: path.clone(),
                             kind: UseKind::Named,
+                            file: None,
                             requirement: None,
                         }],
                     });

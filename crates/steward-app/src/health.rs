@@ -359,6 +359,7 @@ mod tests {
                 reference: None,
                 origin: Origin::Public,
                 used_by: Vec::new(),
+                needed_by: None,
             };
             let reading = Reading {
                 projects: vec![Project {

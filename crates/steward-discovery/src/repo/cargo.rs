@@ -3,12 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::Deserialize;
-use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind};
+use steward_core::repo::{Lock, Manager, Needed, Origin, Package, Project, Use, UseKind};
 use toml::{Table, Value};
 
 use super::{
-    Found, Parsed, Uses, demands, dir_of, each, requirement, too_many_declared, too_many_packages,
-    unknown_version,
+    Found, MAX_NEEDS, Parsed, Uses, can_be_kept, demands, dir_of, each, requirement,
+    too_many_declared, too_many_packages, unknown_version,
 };
 
 /// The sources Cargo writes for crates.io, and nothing else proves it.
@@ -44,6 +44,8 @@ struct Declared {
     requirement: Option<String>,
     origin: Origin,
     kind: UseKind,
+    /// It is the workspace's.
+    inherited: bool,
 }
 
 pub fn from_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
@@ -118,10 +120,15 @@ pub fn projects(files: &[(String, Vec<u8>)], out: &mut Parsed) {
                     version: None,
                     reference: None,
                     origin: d.origin,
+                    needed_by: None,
                     used_by: vec![Use {
                         member: dir.to_string(),
                         kind: d.kind,
                         requirement: d.requirement,
+                        file: d
+                            .inherited
+                            .then(|| workspace.map(|(file, _)| file.to_string()))
+                            .flatten(),
                     }],
                 }));
             }
@@ -147,10 +154,8 @@ fn project(
     uses: &mut Uses,
 ) -> Result<Found, String> {
     let dir = dir_of(path);
-    let workspace = manifests
-        .iter()
-        .find(|(m, _)| dir_of(m) == dir)
-        .map(|(_, m)| m);
+    let top = manifests.iter().find(|(m, _)| dir_of(m) == dir);
+    let workspace = top.map(|(_, m)| m);
     // The manifests at or below the lock file's folder by what they name; the first one counts.
     let mut named: HashMap<(&str, Option<&str>), usize> = HashMap::new();
     for (i, (m, manifest)) in manifests.iter().enumerate() {
@@ -191,10 +196,15 @@ fn project(
             // Without a declaration it is not this manifest's: the lock file is of another state, or
             // means a package of the same name and version in a folder that was left out.
             undeclared |= all.is_empty();
-            used[i].extend(mine.iter().map(|x| Use {
-                member: dir_of(manifest_path).to_string(),
-                kind: x.kind,
-                requirement: x.requirement.clone(),
+            used[i].extend(mine.iter().map(|x| {
+                Use {
+                    member: dir_of(manifest_path).to_string(),
+                    kind: x.kind,
+                    requirement: x.requirement.clone(),
+                    file: top
+                        .filter(|_| x.inherited)
+                        .map(|(file, _)| file.to_string()),
+                }
             }));
         }
     }
@@ -205,13 +215,14 @@ fn project(
     let found = packages
         .iter()
         .zip(&members)
-        .zip(used)
+        .zip(std::iter::zip(used, needed_by(packages, &members, &index)))
         .filter(|((_, member), _)| member.is_none())
-        .map(|((p, _), used_by)| Package {
+        .map(|((p, _), (used_by, needed_by))| Package {
             name: p.name.clone(),
             version: Some(p.version.clone()),
             reference: None,
             origin: origin(p.source.as_deref()),
+            needed_by,
             used_by,
         })
         .collect();
@@ -232,6 +243,41 @@ fn project(
         unread: Vec::new(),
     };
     Ok((project, found, 0))
+}
+
+/// Who needs each package besides the repository's own, which [`Package::used_by`] has. Cargo.lock does not say in which
+/// versions. `None`: an entry steward cannot tell can mean it, or there are too many of them to keep.
+fn needed_by(
+    packages: &[Locked],
+    members: &[Option<usize>],
+    index: &Index,
+) -> Vec<Option<Vec<Needed>>> {
+    let all: usize = packages.iter().map(|p| p.dependencies.len()).sum();
+    if all > MAX_NEEDS {
+        return packages.iter().map(|_| None).collect();
+    }
+    let mut out: Vec<Vec<Needed>> = packages.iter().map(|_| Vec::new()).collect();
+    let mut unclear: HashSet<&str> = HashSet::new();
+    let others = packages.iter().zip(members).filter(|(_, m)| m.is_none());
+    for (p, _) in others {
+        // One that is left out for its name or version says that not all of them are known.
+        let kept = can_be_kept(Manager::Cargo, &p.name, &p.version);
+        for entry in &p.dependencies {
+            match index.find(entry).filter(|_| kept) {
+                Some(i) => out[i].push(Needed {
+                    name: p.name.clone(),
+                    version: Some(p.version.clone()),
+                    requirement: None,
+                    peer: false,
+                }),
+                None => unclear.extend(entry.split(' ').next()),
+            }
+        }
+    }
+    let known = |p: &Locked| !unclear.contains(p.name.as_str());
+    std::iter::zip(packages, out)
+        .map(|(p, n)| known(p).then_some(n))
+        .collect()
 }
 
 /// Whether the folder `dir` is `top` or below it.
@@ -388,6 +434,7 @@ fn declared(manifest: &Table, workspace: Option<&Table>) -> HashMap<String, Vec<
                 Origin::Unnamed
             },
             kind,
+            inherited: from_workspace,
         });
     }
     out

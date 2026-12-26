@@ -352,10 +352,12 @@ fn project(
             version: by_folder.is_none().then(|| r.version.clone()),
             reference: None,
             origin,
+            needed_by: None,
             used_by: kind
                 .map(|kind| Use {
                     member: dir.to_string(),
                     kind,
+                    file: None,
                     requirement: by_folder
                         .is_none()
                         .then(|| super::requirement(&go_requirement(&r.version, gaps)))

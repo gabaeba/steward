@@ -13,19 +13,23 @@ use steward_app::check::{
     CheckOptions, CheckReport, ItemReport, Plan, Topic, disclosure_text, plan, plan_with, run,
     stored_reports,
 };
-use steward_app::dependencies::{Named, choose};
+use steward_app::dependencies::{Named, Step, choose, choose_for};
+use steward_app::migration::{self, Cite, Line, Migration};
+use steward_app::repos::Repositories;
 use steward_app::settings::UpdateSettings;
 use steward_app::updates::{
     Confidence, Judged, Label, RepositoryUpdates, Security, Updates, judge, repository_updates,
     updates,
 };
-use steward_core::evidence::{EvidenceKind, Facts, Subject};
-use steward_core::repo::{LeftOut, Lock, Manager, Origin, Package, Project, Reading, Use, UseKind};
+use steward_core::evidence::{EvidenceKind, Facts, Release, Releases, Subject};
+use steward_core::repo::{
+    LeftOut, Lock, Manager, Needed, Origin, Package, Project, Reading, Use, UseKind,
+};
 use steward_core::text::{format_day, parse_utc};
 use steward_core::version::Scheme;
 use steward_core::{
     CandidateVersion, Capability, CapabilityStatus, Component, ComponentKind, Environment,
-    Hardware, Machine, OsInfo, ScanReport,
+    Hardware, Machine, OsInfo, ScanReport, ToolSearch,
 };
 use steward_online::{Request, Response, Source, Transport, TransportError, steward};
 use steward_store::{FailedAttempt, Store, StoredReading};
@@ -132,6 +136,9 @@ fn osv_ids(name: &str, version: &str) -> &'static [&'static str] {
         // Two of 28 and two of 15.
         ("stdlib", "1.26.5") => &["GO-2026-5026", "GO-2026-5942"],
         ("toolchain", "1.26.5") => &["GO-2026-6179", "GO-2026-6601"],
+        ("stepped", "0.2.0" | "0.2.1") => &["GHSA-old0-old0-old0", "RUSTSEC-2026-0900"],
+        ("stepped", "1.1.0") => &["GHSA-new0-new0-new0", "RUSTSEC-2026-0900"],
+        ("stepped", _) => &["RUSTSEC-2026-0900"],
         ("tj-actions/changed-files", "") => &["GHSA-mrrh-fwg8-r2c3"],
         ("reviewdog/action-setup", "") => &["GHSA-qmg3-hpqr-gqvc"],
         _ => &[],
@@ -2324,12 +2331,14 @@ fn package(name: &str, version: &str, origin: Origin, requirement: &str) -> Pack
         member: ".".into(),
         kind: UseKind::Normal,
         requirement: Some(requirement.into()),
+        file: None,
     };
     Package {
         name: name.into(),
         version: Some(version.into()),
         reference: None,
         origin,
+        needed_by: None,
         used_by: (!requirement.is_empty())
             .then_some(used)
             .into_iter()
@@ -2346,6 +2355,7 @@ fn actions(names: &[&str]) -> Project {
             member: ".github/workflows/marker.yml".into(),
             kind: UseKind::Named,
             requirement: None,
+            file: None,
         }],
         ..package(name, "", Origin::Unnamed, "")
     };
@@ -4472,4 +4482,1631 @@ fn advisory_records_of_a_large_lock_file_are_read_over_several_checks() {
     let (p, r) = check_repos(&mut store, &[], &repos, &["large"], &net);
     assert_eq!((records(&net.take()).len(), r.advisories_unread), (11, 0));
     assert!(contacted(&p).contains("api.osv.dev"), "the list says so");
+}
+
+// ---------------------------------------------------------------- The plan for one package (ADR-040)
+
+/// What the sources say about `stepped`, a crate that `needing` and `pinned` need too, and about npm's `ui-kit`. GitHub has two
+/// pages of releases, with those of a sibling among them.
+fn stepping(r: &Request) -> Result<Response, TransportError> {
+    if r.if_none_match.is_some() {
+        return status(304);
+    }
+    let release = |tag: &str, day: &str| {
+        json!({ "tag_name": tag, "name": format!("The {tag}"), "published_at": format!("{day}T11:00:00Z"),
+            "html_url": format!("https://github.com/example/steps/releases/tag/{tag}"), "body": format!("Notes of {tag}") })
+    };
+    match r.url.as_str() {
+        "https://index.crates.io/st/ep/stepped" => ok(fixture("crates-stepped.txt")),
+        "https://index.crates.io/ne/ed/needing" => ok(fixture("crates-needing.txt")),
+        "https://index.crates.io/pi/nn/pinned" => ok(
+            r#"{"name":"pinned","vers":"1.0.0","deps":[{"name":"stepped","req":"=0.2.0","kind":"normal"}],"yanked":false}"#,
+        ),
+        "https://registry.npmjs.org/ui-kit" => {
+            ok(r#"{"name":"ui-kit","dist-tags":{"latest":"2.0.0"},
+            "repository":{"url":"git+https://github.com/example/steps.git"},
+            "versions":{"1.0.0":{"engines":{"node":">=18"}},"1.1.0":{"deprecated":"use 2"},
+                "2.0.0":{"engines":{"node":"^22.0.0 || >=24"},"deprecated":"moved to @example/ui-kit"}},
+            "time":{"1.0.0":"2026-03-01T10:00:00.000Z","1.1.0":"2026-10-01T10:00:00.000Z","2.0.0":"2026-12-10T10:00:00.000Z"}}"#)
+        }
+        "https://api.github.com/repos/example/steps/releases?per_page=15" => {
+            let mut all: Vec<Value> = (0..13)
+                .map(|n| release(&format!("other-v9.0.{n}"), "2026-12-12"))
+                .collect();
+            all.push(release("stepped-v1.1.0", "2026-12-01"));
+            // The same number a month later is another package's.
+            all.push(release("stepped-v1.0.1", "2026-12-05"));
+            ok(json!(all).to_string())
+        }
+        "https://api.github.com/repos/example/steps/releases?per_page=15&page=2" => {
+            let mut all: Vec<Value> = (0..14)
+                .map(|n| release(&format!("other-v8.0.{n}"), "2026-10-20"))
+                .collect();
+            all.push(release("stepped-v0.2.1", "2026-10-01"));
+            ok(json!(all).to_string())
+        }
+        "https://api.github.com/repos/example/steps/releases?per_page=15&page=3" => {
+            let old = (0..15).map(|n| release(&format!("other-v7.0.{n}"), "2026-05-01"));
+            ok(json!(old.collect::<Vec<_>>()).to_string())
+        }
+
+        "https://api.osv.dev/v1/vulns/RUSTSEC-2026-0900" => {
+            ok(fixture("osv-rustsec-unmaintained.json"))
+        }
+        _ => recorded(r),
+    }
+}
+
+/// `name` needs a package, as npm's lock file has it. Without a range, as Cargo's. Without a version, a manifest.
+fn needs(name: &str, version: &str, requirement: &str, peer: bool) -> Needed {
+    let some = |s: &str| (!s.is_empty()).then(|| s.to_string());
+    Needed {
+        name: name.into(),
+        version: some(version),
+        requirement: some(requirement),
+        peer,
+    }
+}
+
+/// A repository with `stepped` in a Cargo project and `ui-kit` in an npm one, whose other packages need them too.
+fn steps() -> Vec<Project> {
+    use Origin::{Git, Public};
+    let mut stepped = package("stepped", "0.2.0", Public, "0.2");
+    stepped.used_by[0].file = Some("Cargo.toml".into());
+    stepped.used_by[0].member = "a".into();
+    stepped.used_by.push(Use {
+        member: "b".into(),
+        kind: UseKind::Dev,
+        requirement: Some(">=0.2, <3".into()),
+        file: None,
+    });
+    stepped.needed_by = Some(vec![
+        needs("marker-fork", "1.0.0", "", false),
+        needs("needing", "3.0.0", "", false),
+        needs("pinned", "1.0.0", "", false),
+    ]);
+    let mut kit = package("ui-kit", "1.0.0", Public, "1.0.0");
+    kit.used_by[0].member = "web".into();
+    kit.needed_by = Some(vec![
+        needs("web/package.json", "", "^1.0.0", true),
+        needs("wide", "1.0.0", "^1.0.0 || ^2.0.0", false),
+        needs("narrow", "4.0.0", "~1.0.0", false),
+        needs("plugin", "3.0.0", ">=1 <2", true),
+        needs("odd", "1.0.0", "", false),
+    ]);
+    // What needs a private one is not asked about either.
+    let mut fork = package("marker-fork", "1.0.0", Git, "");
+    fork.needed_by = Some(vec![needs("marker-else", "1.0.0", "", false)]);
+    vec![
+        project(
+            Manager::Cargo,
+            ".",
+            vec![
+                stepped,
+                package("needing", "3.0.0", Public, ""),
+                package("pinned", "1.0.0", Public, ""),
+                fork,
+                package("marker-else", "1.0.0", Public, "1"),
+                // Another version, which nobody here asks for itself.
+                package("stepped", "0.1.0", Public, ""),
+            ],
+        ),
+        project(
+            Manager::Npm,
+            "web",
+            vec![kit, package("marker-ui", "1.0.0", Public, "1")],
+        ),
+    ]
+}
+
+/// The repository above as a personal one, and as one that may only be read.
+fn stepping_repositories(dir: &tempfile::TempDir, store: &Store) -> Registered {
+    let mut r = Registered::new(dir);
+    r.add(store, "mine", "mine", (personal(), None), steps());
+    let work = json!({ "kind": "professional", "read_offline": true });
+    r.add(store, "work", "work", (work, None), steps());
+    r
+}
+
+/// What the latest scan of the host found: `node 22.23.4`, all of them on PATH. No rustup.
+fn found(store: &mut Store, tools: &[&str]) {
+    let mut scan = latest_host(store);
+    scan.components = tools
+        .iter()
+        .map(|t| {
+            let (name, version) = t.split_once(' ').unwrap();
+            Component {
+                key: format!("tool:{name}"),
+                kind: ComponentKind::Tool,
+                source: "tools".into(),
+                location: Some(format!("/bin/{name}")),
+                ..component(None, Scheme::Dotted, name, version)
+            }
+        })
+        .collect();
+    scan.tool_search = Some(ToolSearch {
+        on_path: scan.components.iter().map(|c| c.key.clone()).collect(),
+        no_answer: Vec::new(),
+    });
+    scan.capabilities = vec![
+        Capability::new("tools", CapabilityStatus::Available),
+        Capability::new("packages.rustup", CapabilityStatus::Unavailable),
+    ];
+    scan.started_at_ms = 995 * HOUR;
+    store.save_scan(&scan).unwrap();
+}
+
+/// A check of one package of the repositories `names`.
+fn check_step(
+    store: &mut Store,
+    r: &Registered,
+    names: &[&str],
+    (package, notes_from): (&str, Option<&str>),
+    net: &Net,
+) -> (Plan, CheckReport) {
+    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+    let step = Step::new(package, notes_from).unwrap();
+    let named = choose_for(&r.config, store, &names, Some(step), &options()).unwrap();
+    let p = plan_with(store, &[], named, &options(), net.now_ms()).unwrap();
+    assert!(net.take().is_empty(), "planning contacts nothing");
+    let report = run(store, &p, &options(), net, &GO).unwrap();
+    (p, report)
+}
+
+fn step_of(
+    store: &Store,
+    r: &Registered,
+    name: &str,
+    package: &str,
+    to: &str,
+    now: i64,
+) -> Migration {
+    let repos = Repositories::load(&r.file).unwrap();
+    let mut all =
+        migration::plan(&repos, store, name, package, to, false, &options(), now).unwrap();
+    assert_eq!(all.len(), 1);
+    all.remove(0)
+}
+
+/// `Title: text [1, reading]` of each line, and what it quotes.
+fn told(m: &Migration) -> Vec<String> {
+    let cite = |c: &Cite| match c {
+        Cite::Answer(n) => n.to_string(),
+        Cite::Reading => "reading".into(),
+        Cite::Scan => "scan".into(),
+        Cite::Documentation(page) => page.rsplit('/').next().unwrap().into(),
+    };
+    let one = |title: &str, l: &Line| {
+        let cites: Vec<String> = l.cites.iter().map(cite).collect();
+        let quote = l
+            .quote
+            .as_ref()
+            .map_or(String::new(), |q| format!(" | {q}"));
+        format!("{title}: {} [{}]{quote}", l.text, cites.join(", "))
+    };
+    let sections = m.sections.iter();
+    sections
+        .flat_map(|s| s.lines.iter().map(move |l| one(s.title, l)))
+        .collect()
+}
+
+/// Of the hosts and names a check of one package sends, every one is in its list, and nothing else of the repository is.
+#[test]
+fn a_check_of_one_package_sends_only_what_its_list_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    let both = &["mine", "work"];
+    let mut everything = String::new();
+    for (hours, package, from) in [
+        (0, "stepped", Some("example/steps")),
+        (0, "ui-kit", None),
+        (0, "ui-kit", None),
+        (25, "Stepped", Some("https://github.com/example/steps")),
+        (1, "ui-kit", Some("example/other")),
+    ] {
+        net.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
+        let (p, _) = check_step(&mut store, &repos, both, (package, from), &net);
+        let sent = net.take();
+        assert!(names_sent(&sent).is_subset(&names_listed(&p)), "{sent:?}");
+        assert!(!sent.is_empty());
+        let text = disclosure_text(&p);
+        assert!(
+            text.contains("nothing of it is sent, professional"),
+            "{text}"
+        );
+        assert!(text.contains("Nothing else of the repository."), "{text}");
+        everything.push_str(&format!("{sent:?}"));
+    }
+    for private in ["marker", "code/", "mine", "work", "lodash"] {
+        assert!(
+            !everything.to_lowercase().contains(private),
+            "{private} was sent"
+        );
+    }
+
+    // npm names another repository now than when the list was made: the next list has it.
+    let renamed = Net::new(|r: &Request| match r.source {
+        Source::Npm => {
+            let answer = stepping(&Request {
+                if_none_match: None,
+                ..r.clone()
+            })?;
+            let body = String::from_utf8(answer.body).unwrap();
+            ok(body.replace("example/steps", "example/renamed"))
+        }
+        _ => stepping(r),
+    });
+    renamed
+        .clock
+        .store(net.now_ms() + 25 * HOUR, Ordering::SeqCst);
+    let kit = ("ui-kit", None);
+    let (p, _) = check_step(&mut store, &repos, &["mine"], kit, &renamed);
+    let sent = renamed.take();
+    assert!(names_listed(&p).contains(&("api.github.com".into(), "example/steps".into())));
+    assert!(sent.iter().all(|r| r.source != Source::GitHub), "{sent:?}");
+    let (p, _) = check_step(&mut store, &repos, &["mine"], kit, &renamed);
+    assert!(names_sent(&renamed.take()).is_subset(&names_listed(&p)));
+    assert!(names_listed(&p).contains(&("api.github.com".into(), "example/renamed".into())));
+
+    // The first list for a crate, whole.
+    let mut store = self::store(&dir_of_its_own());
+    let repos = stepping_repositories(&dir, &store);
+    let from = Some("example/steps");
+    let (p, r) = check_step(&mut store, &repos, &["mine"], ("stepped", from), &net);
+    let host = |h: &str, n: &str| (h.to_string(), n.to_string());
+    assert_eq!(
+        names_sent(&net.take()),
+        [
+            host("api.github.com", "example/steps"),
+            host("api.osv.dev", "stepped"),
+            host("github.com", steward::FEED),
+            host("index.crates.io", "needing"),
+            host("index.crates.io", "pinned"),
+            host("index.crates.io", "stepped"),
+        ]
+        .into()
+    );
+    assert_eq!(
+        r.dependencies.len(),
+        1,
+        "the version nobody asks for is no part of it"
+    );
+    assert_eq!(p.named.repositories[0].counts(), (1, 0));
+
+    // What may not be sent is not, whichever option names it.
+    for (name, package, why) in [
+        ("mine", "marker-fork", "from git"),
+        ("work", "stepped", "professional"),
+    ] {
+        let (p, _) = check_step(&mut store, &repos, &[name], (package, from), &net);
+        let sent = net.take();
+        assert!(sent.iter().all(|r| r.source == Source::Steward), "{sent:?}");
+        assert!(disclosure_text(&p).contains(why), "{}", disclosure_text(&p));
+    }
+    let names = ["mine".to_string()];
+    let choose = |package: &str| {
+        let step = Step::new(package, None).unwrap();
+        choose_for(&repos.config, &store, &names, Some(step), &options())
+    };
+    let e = choose("nope").unwrap_err();
+    assert!(
+        format!("{e:#}").contains("no lock file of the repository has \"nope\""),
+        "{e:#}"
+    );
+    assert!(Step::new("x", Some("example")).is_err());
+    assert_eq!(choose("ui-kit").unwrap().repositories[0].counts(), (1, 0));
+}
+
+fn dir_of_its_own() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+/// The versions between are asked about, what a crate that needs it accepts is read from its own entry in the index, and the
+/// notes are searched back to the locked version. A second check asks for nothing that is fresh.
+#[test]
+fn a_check_of_one_package_asks_for_its_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    let step = ("stepped", Some("example/steps"));
+    check_step(&mut store, &repos, &["mine"], step, &net);
+    let sent = net.take();
+    let mut versions = osv_versions(&sent);
+    versions.sort();
+    let of = |v: &[&str]| -> Vec<(String, String)> {
+        v.iter()
+            .map(|v| ("stepped".into(), v.to_string()))
+            .collect()
+    };
+    assert_eq!(versions, of(&["0.2.0", "0.2.1", "1.0.0", "1.0.1", "1.1.0"]));
+    let github = |sent: &[Request]| -> Vec<String> {
+        let of = sent.iter().filter(|r| r.source == Source::GitHub);
+        of.map(|r| r.url.rsplit('/').next().unwrap().to_string())
+            .collect()
+    };
+    // The third page goes back beyond the first version after the locked one, of October.
+    assert_eq!(
+        github(&sent),
+        [
+            "releases?per_page=15",
+            "releases?per_page=15&page=2",
+            "releases?per_page=15&page=3"
+        ]
+    );
+    let (p, _) = check_step(&mut store, &repos, &["mine"], step, &net);
+    let sent = net.take();
+    assert!(sent.iter().all(|r| r.source == Source::Steward), "{sent:?}");
+    assert_eq!(contacted(&p), ["github.com"].into());
+
+    // npm names the repository, which only the next list can have.
+    let kit = ("ui-kit", None);
+    let (p, r) = check_step(&mut store, &repos, &["mine"], kit, &net);
+    assert_eq!(github(&net.take()), [""; 0]);
+    assert!(!contacted(&p).contains("api.github.com"));
+    assert_eq!(r.notes_unread, 1);
+    let (p, r) = check_step(&mut store, &repos, &["mine"], kit, &net);
+    assert!(contacted(&p).contains("api.github.com"));
+    assert_eq!((github(&net.take()).len(), r.notes_unread), (3, 0));
+    // Two hours later the registry is asked again, and GitHub's answers are good for a day.
+    net.clock.fetch_add(2 * HOUR, Ordering::SeqCst);
+    check_step(&mut store, &repos, &["mine"], kit, &net);
+    let sent = net.take();
+    assert!(sent.iter().any(|r| r.source == Source::Npm), "{sent:?}");
+    assert_eq!(github(&sent), [""; 0]);
+}
+
+/// At most five pages, and what was found stays when a later one fails. What was not found then is not known, and never
+/// "there is none".
+#[test]
+fn the_notes_of_a_step_are_searched_page_by_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    let step = ("stepped", Some("example/steps"));
+    let missing = |store: &Store, net: &Net, version: &str| {
+        let m = step_of(store, &repos, "mine", "stepped", "latest", net.now_ms());
+        let v = m
+            .versions
+            .into_iter()
+            .find(|v| v.version == version)
+            .unwrap();
+        (v.notes.map(|n| n.tag), v.notes_missing.unwrap_or_default())
+    };
+    let net = Net::new(|r: &Request| match r.url.ends_with("&page=2") {
+        true => status(502),
+        false => stepping(r),
+    });
+    in_december_2026(&net);
+    check_step(&mut store, &repos, &["mine"], step, &net);
+    assert_eq!(
+        missing(&store, &net, "1.1.0").0.as_deref(),
+        Some("stepped-v1.1.0")
+    );
+    let (none, why) = missing(&store, &net, "0.2.1");
+    assert!(none.is_none() && why.contains("failed: HTTP 502"), "{why}");
+    let (none, why) = missing(&store, &net, "1.0.1");
+    assert!(none.is_none() && why.contains("from another time"), "{why}");
+
+    // Every page is full and new.
+    let net = Net::new(|r: &Request| match r.source {
+        Source::GitHub => {
+            let one = json!({ "tag_name": "other-v1.0.0", "published_at": "2026-12-12T11:00:00Z",
+                "html_url": "https://github.com/example/steps" });
+            ok(json!(vec![one; 15]).to_string())
+        }
+        _ => stepping(r),
+    });
+    in_december_2026(&net);
+    net.clock.fetch_add(25 * HOUR, Ordering::SeqCst);
+    check_step(&mut store, &repos, &["mine"], step, &net);
+    let sent = net.take();
+    assert_eq!(
+        sent.iter().filter(|r| r.source == Source::GitHub).count(),
+        5
+    );
+    let (none, why) = missing(&store, &net, "0.2.1");
+    assert!(
+        none.is_none()
+            && why.contains("none of the newest 75 releases of github.com/example/steps"),
+        "{why}"
+    );
+
+    // A repository that is not there, and one without releases, as many crates have it.
+    for (hours, answer, says) in [
+        (50, 404, "GitHub has no public repository example/steps"),
+        (75, 200, "github.com/example/steps has no releases"),
+    ] {
+        let net = Net::new(move |r: &Request| match r.source {
+            Source::GitHub if answer == 200 => ok("[]"),
+            Source::GitHub => status(answer),
+            _ => stepping(r),
+        });
+        in_december_2026(&net);
+        net.clock.fetch_add(hours * HOUR, Ordering::SeqCst);
+        check_step(&mut store, &repos, &["mine"], step, &net);
+        let sent = net.take();
+        assert_eq!(
+            sent.iter().filter(|r| r.source == Source::GitHub).count(),
+            1
+        );
+        assert_eq!(missing(&store, &net, "0.2.1"), (None, says.to_string()));
+    }
+}
+
+/// A package that only others need is asked about at its registry when it is named, and no manifest has to change for it.
+#[test]
+fn a_step_of_a_package_that_only_others_need() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    let net = Net::new(|r: &Request| {
+        match r.url.ends_with("/needing") {
+        // One version later than the locked one.
+        true => ok([
+            &fixture("crates-needing.txt")[..],
+            br#"{"name":"needing","vers":"3.1.0","deps":[],"yanked":false,"pubtime":"2026-12-01T10:00:00Z"}"#,
+        ]
+        .concat()),
+        false => stepping(r),
+    }
+    });
+    in_december_2026(&net);
+    let (_, r) = check_step(&mut store, &repos, &["mine"], ("needing", None), &net);
+    let d = r.dependencies[0].dependency.as_ref().unwrap();
+    assert_eq!(
+        (&d.allowed, d.newest.as_deref()),
+        (&None, Some("3.1.0")),
+        "nobody here asks for it"
+    );
+    assert!(
+        !steward_app::updates::is_indirect(&r.dependencies[0]),
+        "its registry was asked"
+    );
+    let note = steward_app::updates::requirement_note(&r.dependencies[0]);
+    assert_eq!(note, None, "no requirement speaks for or against it");
+    assert!(names_sent(&net.take()).contains(&("index.crates.io".into(), "needing".into())));
+    let m = step_of(&store, &repos, "mine", "needing", "latest", net.now_ms());
+    assert_eq!(m.target.as_deref(), Some("3.1.0"));
+    let all = told(&m).join("\n");
+    for says in [
+        "Manifests: no manifest of the repository asks for it, only other packages do [reading]",
+        "Rust: its registry does not say which Rust 3.1.0 needs [1]",
+        "Given up: no mark: no advisory listed for these versions says so",
+    ] {
+        assert!(all.contains(says), "{says}: {all}");
+    }
+}
+
+/// One name can be two packages. A version that one of them has is no error for the other, and a version above the one npm calls the
+/// latest, or older than the locked one by its date, has notes too.
+#[test]
+fn a_step_to_a_version_that_only_one_of_two_packages_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = Registered::new(&dir);
+    let both = vec![
+        project(
+            Manager::Cargo,
+            "core",
+            vec![package("stepped", "0.2.0", Origin::Public, "0.2")],
+        ),
+        project(
+            Manager::Npm,
+            "web",
+            vec![package("stepped", "5.0.0", Origin::Public, "5.0.0")],
+        ),
+    ];
+    // The second one alone: next to a crate, GitHub would be asked for the crate's sake.
+    let web = vec![both[1].clone()];
+    repos.add(&store, "two", "two", (personal(), None), both);
+    repos.add(&store, "web", "web", (personal(), None), web);
+    let net = Net::new(|r: &Request| match (r.source, r.url.contains("&page=")) {
+        (Source::Npm, _) => ok(r#"{"name":"stepped","dist-tags":{"latest":"4.9.0"},
+            "versions":{"4.9.0":{},"5.0.0":{},"5.1.0":{}},"time":{"4.9.0":"2026-12-02T10:00:00.000Z",
+            "5.0.0":"2026-12-03T10:00:00.000Z","5.1.0":"2026-06-01T10:00:00.000Z"}}"#),
+        // The one page that has it comes after one that is newer than it, and older than the locked version.
+        (Source::GitHub, true) if !r.url.ends_with("&page=2") => ok("[]"),
+        (Source::GitHub, paged) => {
+            let (tag, day) = if paged {
+                ("v5.1.0", "2026-06-01")
+            } else {
+                ("v4.8.0", "2026-11-01")
+            };
+            let one = |n: usize| {
+                json!({ "tag_name": if n == 0 { tag.to_string() } else { format!("v3.{n}.0") },
+                    "published_at": format!("{day}T11:00:00Z"),
+                    "html_url": "https://github.com/example/steps/releases" })
+            };
+            ok(json!((0..15).map(one).collect::<Vec<_>>()).to_string())
+        }
+        _ => stepping(r),
+    });
+    in_december_2026(&net);
+    let from = ("stepped", Some("example/steps"));
+    // Once the registry's answer is there and fresh, nothing newer than the latest is known, and there is still a step.
+    let first = check_step(&mut store, &repos, &["two"], ("stepped", None), &net);
+    assert_eq!(first.1.notes_unread, 0);
+    net.take();
+    check_step(&mut store, &repos, &["web"], from, &net);
+    assert!(net.take().iter().any(|r| r.source == Source::GitHub));
+    let load = || Repositories::load(&repos.file).unwrap();
+    let to = |v: &str| {
+        migration::plan(
+            &load(),
+            &store,
+            "two",
+            "stepped",
+            v,
+            false,
+            &options(),
+            net.now_ms(),
+        )
+    };
+    let all = to("5.1.0").unwrap();
+    let of = |ecosystem: &str| all.iter().find(|m| m.ecosystem == ecosystem).unwrap();
+    assert_eq!(of("npm").target.as_deref(), Some("5.1.0"));
+    let npm = told(of("npm")).join("\n");
+    assert!(
+        npm.contains("Release notes: found for 1 of 1 versions"),
+        "{npm}"
+    );
+    let cargo = told(of("crates.io")).join("\n");
+    assert!(
+        cargo.contains("has no 5.1.0 of stepped among the stable versions"),
+        "{cargo}"
+    );
+    let e = to("9.9.9").unwrap_err().to_string();
+    assert!(e.contains("has no 9.9.9 of stepped"), "{e}");
+}
+
+/// What a check would not ask about has no public answers, and the plan does not tell to ask again and again.
+#[test]
+fn a_plan_uses_only_the_answers_a_check_may_ask_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    for package in ["stepped", "ui-kit"] {
+        check_step(&mut store, &repos, &["mine"], (package, None), &net);
+        net.take();
+    }
+    let load = || Repositories::load(&repos.file).unwrap();
+    let plan = |package: &str, opts: &CheckOptions| {
+        let all = migration::plan(
+            &load(),
+            &store,
+            "mine",
+            package,
+            "latest",
+            false,
+            opts,
+            net.now_ms(),
+        );
+        all.unwrap().remove(0)
+    };
+    assert!(plan("stepped", &options()).target.is_some());
+    let excluded = CheckOptions {
+        exclude: vec!["stepped".into()],
+        ..CheckOptions::default()
+    };
+    let m = plan("stepped", &excluded);
+    assert_eq!((m.target.as_deref(), m.ask.as_deref()), (None, None));
+    assert!(told(&m)[0].contains("no source is asked about it: excluded in the settings"));
+    // An answer from before a source was turned off stays, and what is missing is not asked for.
+    let off = CheckOptions {
+        disabled: vec![Source::Npm, Source::GitHub, Source::Osv],
+        ..CheckOptions::default()
+    };
+    let m = plan("ui-kit", &off);
+    assert_eq!(m.target.as_deref(), Some("2.0.0"));
+    assert!(
+        told(&m)
+            .join("\n")
+            .contains("Release notes: none: GitHub releases are turned off in the settings")
+    );
+    assert_eq!(m.ask, None);
+    // Nor when the stored answers lack what is missing, or there are none.
+    let mut fresh = self::store(&dir_of_its_own());
+    let again = stepping_repositories(&dir, &fresh);
+    let none = CheckOptions {
+        disabled: vec![Source::CratesIo, Source::Osv],
+        ..CheckOptions::default()
+    };
+    let look = |store: &Store| {
+        let repos = Repositories::load(&again.file).unwrap();
+        let all = migration::plan(
+            &repos,
+            store,
+            "mine",
+            "stepped",
+            "latest",
+            false,
+            &none,
+            net.now_ms(),
+        );
+        let m = all.unwrap().remove(0);
+        (told(&m).join("\n"), m.ask)
+    };
+    let (all, ask) = look(&fresh);
+    assert!(
+        all.contains("Step: not known which versions there are: crates.io index is turned off"),
+        "{all}"
+    );
+    assert_eq!(ask, None);
+    check_step(&mut fresh, &again, &["mine"], ("stepped", None), &net);
+    net.take();
+    let mut stored = fresh.all_evidence().unwrap();
+    for e in &mut stored {
+        match &mut e.facts {
+            Facts::Releases(r) => r.runtime_read = false,
+            Facts::Advisory(a) => a.unmaintained = None,
+            _ => {}
+        }
+    }
+    fresh.save_evidence(&stored).unwrap();
+    let (all, ask) = look(&fresh);
+    assert!(
+        all.contains("an earlier steward read") && all.contains("not read yet"),
+        "{all}"
+    );
+    assert_eq!(ask, None);
+
+    // A parser quotes what it did not expect, and that is a source's text.
+    let odd = Net::new(|r: &Request| match r.source {
+        Source::Npm => ok(r#"{"name":"ui-kit","versions":"all is safe"}"#),
+        _ => stepping(r),
+    });
+    in_december_2026(&odd);
+    let mut fresh = self::store(&dir_of_its_own());
+    let again = stepping_repositories(&dir_of_its_own(), &fresh);
+    std::fs::create_dir_all(again.config.parent().unwrap()).unwrap();
+    again.settings(json!({ "exclude": ["@acme/*"] }));
+    again.write();
+    check_step(&mut fresh, &again, &["mine"], ("ui-kit", None), &odd);
+    let all = told(&step_of(
+        &fresh,
+        &again,
+        "mine",
+        "ui-kit",
+        "latest",
+        odd.now_ms(),
+    ))
+    .join("\n");
+    assert!(
+        all.contains("failed: unrecognized answer: invalid type: string"),
+        "{all}"
+    );
+    assert!(!all.contains("safe"), "{all}");
+
+    // A private package in the scope of the repository's own, with the name of a public one that was asked about.
+    let mut kit = package("@own/kit", "1.0.0", Origin::Unnamed, "^1.0.0");
+    kit.used_by[0].member = "docs".into();
+    let pnpm = vec![project(Manager::Pnpm, "docs", vec![kit])];
+    let more = json!({ "kind": "personal", "public_npm_registry": true });
+    repos.add(&store, "own", "own", (more, Some("@own")), pnpm);
+    let mut stored = store.all_evidence().unwrap();
+    stored.retain(|e| e.url.ends_with("/ui-kit"));
+    stored[0].url = "https://registry.npmjs.org/@own%2Fkit".into();
+    stored[0].subject.package = "@own/kit".into();
+    store.save_evidence(&stored).unwrap();
+    let m = step_of(&store, &repos, "own", "@own/kit", "latest", net.now_ms());
+    assert_eq!(m.target, None, "{:?}", told(&m));
+
+    // A crate with the same name and version from two places, a reading of an earlier steward, and npm without a latest
+    // version.
+    let mut projects = steps();
+    projects[0]
+        .packages
+        .push(package("needing", "3.0.0", Origin::Git, ""));
+    repos.add(&store, "twice", "twice", (personal(), None), projects);
+    let all = told(&step_of(
+        &store,
+        &repos,
+        "twice",
+        "stepped",
+        "latest",
+        net.now_ms(),
+    ))
+    .join("\n");
+    assert!(all.contains("not known what needing 3.0.0 asks for: Cargo.lock does not say it, and no source is asked: the lock \
+        file has it from several places"), "{all}");
+    let path = format!("{CODE}/twice");
+    let mut old = store.reading("host", &path).unwrap().unwrap();
+    old.reading.reader = 4;
+    for p in old
+        .reading
+        .projects
+        .iter_mut()
+        .flat_map(|p| &mut p.packages)
+    {
+        p.needed_by = None;
+        p.used_by.iter_mut().for_each(|u| u.file = None);
+    }
+    store.save_reading(&old).unwrap();
+    let all = told(&step_of(
+        &store,
+        &repos,
+        "twice",
+        "stepped",
+        "latest",
+        net.now_ms(),
+    ))
+    .join("\n");
+    assert!(
+        all.contains("Manifests: an earlier steward read the repository: with `workspace = true`"),
+        "{all}"
+    );
+    assert!(
+        all.contains("not known who else needs it: an earlier steward read the repository"),
+        "{all}"
+    );
+    assert!(!old.reading.outdated(), "it saw every owner");
+    let mut stored = store.all_evidence().unwrap();
+    stored.retain(|e| e.url.ends_with("/ui-kit"));
+    stored[0].facts = Facts::Releases(Releases {
+        runtime_read: true,
+        ..Releases::default()
+    });
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(
+        &store,
+        &repos,
+        "mine",
+        "ui-kit",
+        "latest",
+        net.now_ms(),
+    ))
+    .join("\n");
+    assert!(
+        all.contains("Step: its registry names no latest version"),
+        "{all}"
+    );
+    assert!(
+        all.contains("Given up: not known: npm names no latest version"),
+        "{all}"
+    );
+}
+
+/// A lock file with one package in many versions gives no endless work, and notes that fit are found behind ones that do not.
+#[test]
+fn odd_amounts_are_refused_and_the_notes_that_fit_are_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    check_step(
+        &mut store,
+        &repos,
+        &["mine"],
+        ("stepped", Some("example/steps")),
+        &net,
+    );
+    let mut stored = store.all_evidence().unwrap();
+    stored.retain(|e| e.subject.version == "1.1.0" && matches!(e.facts, Facts::ReleaseNotes(_)));
+    let other = &mut stored[0];
+    other.url = "https://api.github.com/repos/example/other/releases?per_page=15".into();
+    other.retrieved_at_ms += HOUR;
+    if let Facts::ReleaseNotes(n) = &mut other.facts {
+        n.published_ms = parse_utc("2020-01-01T00:00:00Z");
+    }
+    store.save_evidence(&stored).unwrap();
+    let m = step_of(&store, &repos, "mine", "stepped", "latest", net.now_ms());
+    assert_eq!(
+        m.versions[0].notes.as_ref().unwrap().repository,
+        "example/steps"
+    );
+
+    let many = (0..51).map(|n| package("stepped", &format!("0.{n}.0"), Origin::Public, ""));
+    let many = vec![project(Manager::Cargo, ".", many.collect())];
+    repos.add(&store, "huge", "huge", (personal(), None), many);
+    let load = Repositories::load(&repos.file).unwrap();
+    let e = migration::plan(
+        &load,
+        &store,
+        "huge",
+        "stepped",
+        "latest",
+        false,
+        &options(),
+        net.now_ms(),
+    );
+    assert!(format!("{:#}", e.unwrap_err()).contains("it 51 times"));
+    let step = Step::new("stepped", None).unwrap();
+    let e = choose_for(
+        &repos.config,
+        &store,
+        &["huge".into()],
+        Some(step),
+        &options(),
+    );
+    assert!(format!("{:#}", e.err().unwrap()).contains("it 51 times"));
+}
+
+#[test]
+fn a_check_asks_about_thirty_crates_that_need_one_and_then_about_the_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = Registered::new(&dir);
+    // One of them in two versions, each a question of its own: the thirtieth and the next one.
+    let of = |n: usize| (format!("crate-{n}"), "1.0.0");
+    let mut names: Vec<(String, &str)> = (10..50).map(of).collect();
+    names.insert(30, ("crate-39".into(), "2.0.0"));
+    let mut packages: Vec<Package> = names
+        .iter()
+        .map(|(n, v)| package(n, v, Origin::Public, ""))
+        .collect();
+    let mut stepped = package("stepped", "0.2.0", Origin::Public, "0.2");
+    stepped.needed_by = Some(names.iter().map(|(n, v)| needs(n, v, "", false)).collect());
+    packages.push(stepped);
+    let all = vec![project(Manager::Cargo, ".", packages)];
+    repos.add(&store, "many", "many", (personal(), None), all);
+    // Another repository with others that need it: thirty of all.
+    let mut other = package("stepped", "0.2.0", Origin::Public, "0.2");
+    other.needed_by = Some(vec![needs("needing", "3.0.0", "", false)]);
+    let other = vec![other, package("needing", "3.0.0", Origin::Public, "")];
+    let other = vec![project(Manager::Cargo, ".", other)];
+    repos.add(&store, "zoo", "zoo", (personal(), None), other);
+    let net = Net::new(|r: &Request| {
+        match r.url.rsplit_once("/crate-") {
+        Some((_, n)) => ok(["1.0.0", "2.0.0"].map(|v| format!(
+            r#"{{"name":"crate-{n}","vers":"{v}","deps":[{{"name":"stepped","req":"^0.2","kind":"normal"}}],"yanked":false}}"#
+        )).join("\n")),
+        None => stepping(r),
+    }
+    });
+    in_december_2026(&net);
+    let asked = |sent: Vec<Request>| -> Vec<String> {
+        let names = sent.iter().filter_map(|r| r.url.rsplit_once("/crate-"));
+        names.map(|(_, n)| n.to_string()).collect()
+    };
+    let line = |store: &Store| {
+        let m = step_of(store, &repos, "many", "stepped", "latest", net.now_ms());
+        told(&m)
+            .into_iter()
+            .filter(|l| l.starts_with("Other packages"))
+            .collect::<Vec<_>>()
+    };
+    check_step(
+        &mut store,
+        &repos,
+        &["many", "zoo"],
+        ("stepped", None),
+        &net,
+    );
+    let sent = net.take();
+    assert!(
+        !sent.iter().any(|r| r.url.ends_with("/needing")),
+        "thirty for the whole check"
+    );
+    let first = asked(sent);
+    assert_eq!(
+        (first.len(), first[0].as_str(), first[29].as_str()),
+        (30, "10", "39")
+    );
+    let says = line(&store).join("\n");
+    assert!(
+        says.contains("what 30 of them ask for does not allow 1.1.0"),
+        "{says}"
+    );
+    assert!(
+        says.contains("- and 25 more"),
+        "a first screen names five: {says}"
+    );
+    assert!(
+        says.contains("not known what crate-39 2.0.0, crate-40 1.0.0, crate-41 1.0.0, crate-42 1.0.0, crate-43 1.0.0 and 6 more"),
+        "{says}"
+    );
+    assert!(says.contains("about 30 of them at a time"), "{says}");
+    check_step(&mut store, &repos, &["many"], ("stepped", None), &net);
+    let second = asked(net.take());
+    assert_eq!(
+        (second.len(), second[0].as_str()),
+        (11, "39"),
+        "the others: {second:?}"
+    );
+    let says = line(&store).join("\n");
+    assert!(
+        says.contains("what 41 of them ask for") && !says.contains("not known"),
+        "{says}"
+    );
+}
+
+/// An answer that an earlier steward read lacks what a plan needs. "Not modified" would keep it so.
+#[test]
+fn what_an_earlier_steward_did_not_look_for_is_asked_for_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    let step = ("stepped", None);
+    check_step(&mut store, &repos, &["mine"], step, &net);
+    net.take();
+    let mut stored = store.all_evidence().unwrap();
+    for e in &mut stored {
+        match &mut e.facts {
+            Facts::Releases(r) => {
+                r.runtime_read = false;
+                r.releases.iter_mut().for_each(|x| x.runtime = None);
+            }
+            Facts::Advisory(a) => a.unmaintained = None,
+            _ => {}
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let says = |store: &Store| {
+        let m = step_of(store, &repos, "mine", "stepped", "latest", net.now_ms());
+        (told(&m).join("\n"), m.ask)
+    };
+    let (old, ask) = says(&store);
+    assert!(
+        old.contains("Rust: not known what 1.1.0 asks for: an earlier steward read"),
+        "{old}"
+    );
+    assert!(
+        old.contains("Given up: not known whether GHSA-new0-new0-new0, GHSA-old0-old0-old0, RUSTSEC-2026-0900 says so"),
+        "{old}"
+    );
+    assert_eq!(
+        ask.as_deref(),
+        Some("steward check --repo mine --package stepped")
+    );
+    // Although all of them are still fresh.
+    check_step(&mut store, &repos, &["mine"], step, &net);
+    let sent = net.take();
+    let whole = |end: &str| {
+        sent.iter()
+            .any(|r| r.url.ends_with(end) && r.if_none_match.is_none())
+    };
+    assert!(whole("/stepped") && whole("/RUSTSEC-2026-0900"), "{sent:?}");
+    let (new, _) = says(&store);
+    assert!(
+        new.contains("Rust: 1.1.0 asks for Rust at least 1.90"),
+        "{new}"
+    );
+    assert!(new.contains("says that it is unmaintained"), "{new}");
+}
+
+/// The whole plan of a crate, line by line, as the answers above, the reading and the scan have it.
+#[test]
+fn the_plan_of_a_crate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let repos = stepping_repositories(&dir, &store);
+    found(&mut store, &["rustc 1.85.0"]);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    check_step(
+        &mut store,
+        &repos,
+        &["mine"],
+        ("stepped", Some("example/steps")),
+        &net,
+    );
+    let now = net.now_ms();
+    let m = step_of(&store, &repos, "mine", "stepped", "latest", now);
+    assert_eq!(
+        (m.locked.as_str(), m.target.as_deref()),
+        ("0.2.0", Some("1.1.0"))
+    );
+    let versions: Vec<&str> = m.versions.iter().map(|v| v.version.as_str()).collect();
+    assert_eq!(
+        versions,
+        ["1.1.0", "1.0.1", "1.0.0", "0.2.1"],
+        "no pre-release"
+    );
+    let quote = "stepped - no longer maintained\nThe creator of the crate `stepped` has stated that it is not \
+                 maintained any longer.\n\n## Possible Alternative(s)\n\n- \
+                 [stepped-next](https://crates.io/crates/stepped-next): a fork\n- \
+                 [pacer](https://crates.io/crates/pacer): does more";
+    assert_eq!(
+        told(&m),
+        [
+            "Step: 0.2.0 was published 2026-09-01, 1.1.0 2026-12-01 (16 days ago); 3 versions are between them, \
+             pre-releases not counted [1]",
+            "Step: the first number that is not 0 changes with 1.0.0: by convention a sign that code can have to change, \
+             and no proof of it [1]",
+            "Step: yanked: 1.0.0 [1]",
+            // The workspace has the one of `a`, and `b` allows it.
+            "Manifests: 1 requirement would have to change, since it does not allow 1.1.0; 1 more would not [reading]",
+            "Manifests: - Cargo.toml asks for 0.2 (normal for a/Cargo.toml) [reading]",
+            "Manifests: the newest version that is allowed without a change: 0.2.1 [reading, 1]",
+            "Other packages: 3 other packages of ./lock need 0.2.0; what 2 of them ask for does not allow 1.1.0 \
+             [reading, 2]",
+            "Other packages: - needing 3.0.0 asks for ^0.2 [reading, 2]",
+            "Other packages: - pinned 1.0.0 asks for =0.2.0 [reading, 2]",
+            "Other packages: Cargo then keeps 0.2.0 beside 1.1.0 and builds both, but takes only one if both link the same \
+             native library, which steward does not look at [resolver.html]",
+            "Other packages: not known what marker-fork 1.0.0 asks for: Cargo.lock does not say it, and no source is \
+             asked: from git [reading]",
+            "Other packages: ./lock also has it as 0.1.0 [reading]",
+            "Rust: 1.1.0 asks for Rust at least 1.90, and 0.2.0 for 1.80 [1]",
+            "Rust: that does not fit here: nothing the scan found fits; found: 1.85.0 at /bin/rustc (first on PATH) [reading, scan]",
+            "Advisories: 2 listed for 1.1.0 [3]",
+            "Advisories: - GHSA-new0-new0-new0 [3] | Command Injection in lodash",
+            // Listed, so it is among them, and what it says stands below.
+            "Advisories: - RUSTSEC-2026-0900 [3] | stepped - no longer maintained",
+            "Advisories: 1 listed for 0.2.0 and not for 1.1.0 [3]",
+            "Advisories: - GHSA-old0-old0-old0 [3] | Command Injection in lodash",
+            &format!("Given up: RUSTSEC-2026-0900 says that it is unmaintained [4] | {quote}"),
+            "Release notes: found for 2 of 4 versions, on github.com/example/steps [5]",
+            "Release notes: - 1.1.0: https://github.com/example/steps/releases/tag/stepped-v1.1.0 [5]",
+            "Release notes: - 0.2.1: https://github.com/example/steps/releases/tag/stepped-v0.2.1 [5]",
+            "Release notes: none for 1.0.1: github.com/example/steps has a release of that number from another time, which \
+             can be another package's [5]",
+            "Release notes: none for 1.0.0: none of the newest 45 releases of github.com/example/steps is clearly of \
+             it [5]",
+        ]
+    );
+    assert_eq!(m.ask, None, "nothing is left to ask for");
+    let sources: Vec<String> = m
+        .sources
+        .iter()
+        .map(|s| format!("{} {} {} {}", s.number, s.title, s.kind, s.urls.join(" ")))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            "1 crates.io index observed fact https://index.crates.io/st/ep/stepped",
+            "2 crates.io index observed fact https://index.crates.io/ne/ed/needing https://index.crates.io/pi/nn/pinned",
+            "3 OSV.dev vendor claim https://api.osv.dev/v1/querybatch",
+            "4 OSV.dev vendor claim https://api.osv.dev/v1/vulns/RUSTSEC-2026-0900",
+            "5 GitHub releases vendor claim https://api.github.com/repos/example/steps/releases?per_page=15",
+        ]
+    );
+
+    let checked_again = store.all_evidence().unwrap();
+
+    // A mark that only the newest version has is told too, and not lost between the two lists.
+    let mut stored = store.all_evidence().unwrap();
+    stored.retain(|e| e.subject.version != "1.1.0");
+    for e in &mut stored {
+        if let Facts::Advisories { ids } = &mut e.facts {
+            ids.retain(|a| a.id != "RUSTSEC-2026-0900");
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+    assert!(all.contains("Given up: RUSTSEC-2026-0900 says that it is unmaintained, and is not listed for 0.2.0 ["), "{all}");
+    assert!(!all.contains("no mark"), "{all}");
+    // And one that the step leaves behind.
+    let list = |store: &Store, of: &str| {
+        let mut stored = store.all_evidence().unwrap();
+        stored.retain(|e| e.url.ends_with("/querybatch") && e.subject.package == "stepped");
+        for e in &mut stored {
+            if let Facts::Advisories { ids } = &mut e.facts {
+                ids.clear();
+                if e.subject.version == of {
+                    let (id, modified) =
+                        ("RUSTSEC-2026-0900".into(), modified("RUSTSEC-2026-0900"));
+                    ids.push(steward_core::evidence::AdvisoryRef { id, modified });
+                }
+            }
+            // All but the locked and the newest version were asked about long ago.
+            if !["0.2.0", "1.1.0"].contains(&e.subject.version.as_str()) {
+                e.retrieved_at_ms = now - 40 * 24 * HOUR;
+            }
+        }
+        stored
+    };
+    let stored = list(&store, "0.2.0");
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+    for says in [
+        "Advisories: 1 listed for 0.2.0 and not for 1.1.0 [",
+        "Advisories: the oldest of these answers is 40 days old: what was listed since is missing [",
+        "Given up: RUSTSEC-2026-0900 says that it is unmaintained, and is not listed for 1.1.0 [",
+    ] {
+        assert!(all.contains(says), "{says}: {all}");
+    }
+    // Nor is "not for the new version" said without an answer about that one.
+    let mut stored = list(&store, "0.2.0");
+    let newest = stored.iter_mut().find(|e| e.subject.version == "1.1.0");
+    newest.unwrap().facts = Facts::NotFound;
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+    assert!(all.contains("Advisories: 1 listed for 0.2.0 ["), "{all}");
+    let newest = stored.iter_mut().find(|e| e.subject.version == "1.1.0");
+    newest.unwrap().facts = Facts::Advisories { ids: Vec::new() };
+    store.save_evidence(&stored).unwrap();
+    // One of a version between is listed "only" there when the locked and the newest version were answered.
+    let mut stored = list(&store, "1.0.0");
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+    assert!(
+        all.contains("Advisories: 1 listed only for versions between ["),
+        "{all}"
+    );
+    for end in ["0.2.0", "1.1.0"] {
+        let e = stored.iter_mut().find(|e| e.subject.version == end);
+        e.unwrap().facts = Facts::NotFound;
+        store.save_evidence(&stored).unwrap();
+        let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+        assert!(
+            all.contains("Advisories: 1 listed for versions between ["),
+            "{all}"
+        );
+        let e = stored.iter_mut().find(|e| e.subject.version == end);
+        e.unwrap().facts = Facts::Advisories { ids: Vec::new() };
+        store.save_evidence(&stored).unwrap();
+    }
+    let mut stored = list(&store, "none");
+    stored.iter_mut().for_each(|e| e.retrieved_at_ms = now);
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "mine", "stepped", "latest", now)).join("\n");
+    assert!(
+        all.contains("Advisories: none is listed for any of the 5 versions that were asked about"),
+        "{all}"
+    );
+    assert!(
+        all.contains("Given up: no mark") && !all.contains("days old"),
+        "{all}"
+    );
+
+    // A step inside of what is compatible: only one version of it can be there. The answer lacks versions, all of them older than
+    // the locked one.
+    let mut stored = checked_again;
+    for e in &mut stored {
+        if let Facts::Releases(r) = &mut e.facts {
+            r.older_left_out = true;
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let m = step_of(&store, &repos, "mine", "stepped", "0.2.1", now);
+    let all = told(&m).join("\n");
+    for says in [
+        "no version is between them",
+        "none has to change: what they ask for allows 0.2.1, so only the lock file would",
+        "what 1 of them ask for does not allow 0.2.1",
+        "Cargo takes one version among compatible ones, so 0.2.1 has to wait until it is allowed there",
+        "of the versions from 0.2.0 up to 0.2.1 none that steward keeps is yanked",
+        "Advisories: 2 listed for 0.2.1 [",
+    ] {
+        assert!(all.contains(says), "{says}: {all}");
+    }
+    assert!(!all.contains("first number"), "{all}");
+    let load = || Repositories::load(&repos.file).unwrap();
+    let to = |v: &str| {
+        migration::plan(
+            &load(),
+            &store,
+            "mine",
+            "stepped",
+            v,
+            false,
+            &options(),
+            now,
+        )
+    };
+    let e = to("7.0.0").unwrap_err().to_string();
+    assert!(
+        e.contains("has no 7.0.0 of stepped among the stable versions"),
+        "{e}"
+    );
+    let back = to("0.1.0").unwrap().remove(0);
+    assert_eq!(back.target, None);
+    assert!(told(&back)[0].contains("0.1.0 is not newer than the locked 0.2.0"));
+}
+
+/// The same for npm, whose lock file says what the others ask for, and whose owner can mark a version.
+#[test]
+fn the_plan_of_an_npm_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = stepping_repositories(&dir, &store);
+    found(&mut store, &["node 22.23.4"]);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    check_step(&mut store, &repos, &["mine"], ("ui-kit", None), &net);
+    let m = step_of(&store, &repos, "mine", "ui-kit", "latest", net.now_ms());
+    assert_eq!(
+        told(&m),
+        [
+            "Step: 1.0.0 was published 2026-03-01, 2.0.0 2026-12-10 (7 days ago); one version is between them, \
+             pre-releases not counted [1]",
+            "Step: the first number that is not 0 changes with 2.0.0: by convention a sign that code can have to change, \
+             and no proof of it [1]",
+            "Step: deprecated: 2.0.0 [1] | moved to @example/ui-kit",
+            "Step: deprecated: 1.1.0 [1] | use 2",
+            "Manifests: 2 requirements would have to change, since they do not allow 2.0.0 [reading]",
+            "Manifests: - web/package.json asks for 1.0.0 (normal) [reading]",
+            "Manifests: - web/package.json asks for ^1.0.0 (peer) [reading]",
+            "Manifests: without a change nothing newer than the locked version is allowed [reading, 1]",
+            "Other packages: 4 other packages of web/lock need 1.0.0; what 2 of them ask for does not allow 2.0.0 [reading]",
+            "Other packages: - narrow 4.0.0 asks for ~1.0.0 [reading]",
+            "Other packages: npm then installs another copy beside 2.0.0, in a version that is allowed there [folders]",
+            "Other packages: - plugin 3.0.0 asks for >=1 <2 as a peer dependency [reading]",
+            "Other packages: a peer dependency gets no copy of its own: npm can refuse to install while they disagree \
+             [package-json]",
+            "Other packages: not known what odd 1.0.0 asks for: what stands there is no plain version range [reading]",
+            "Node.js: 2.0.0 asks for Node.js ^22.0.0 || >=24, and 1.0.0 for >=18 [1]",
+            "Node.js: that fits here: 22.23.4 at /bin/node [reading, scan]",
+            "Advisories: none is listed for any of the 3 versions that were asked about; that is no proof that there is none [2]",
+            "Given up: its owner marked 2.0.0 as deprecated, the version npm calls the latest [1] | moved to @example/ui-kit",
+            "Release notes: none: not asked yet []",
+        ]
+    );
+    assert_eq!(
+        m.ask.as_deref(),
+        Some("steward check --repo mine --package ui-kit")
+    );
+
+    // The same package in the lock files of pnpm and of both formats of Yarn: all but who else needs it.
+    let of = |manager, dir: &str, origin| {
+        let mut kit = package("ui-kit", "1.0.0", origin, "^1.0.0");
+        kit.used_by[0].member = dir.into();
+        project(manager, dir, vec![kit])
+    };
+    let more = json!({ "kind": "personal", "public_npm_registry": true });
+    let projects = vec![
+        of(Manager::Pnpm, "p", Origin::Unnamed),
+        of(Manager::Yarn, "y", Origin::Unnamed),
+        of(Manager::YarnClassic, "c", Origin::Public),
+    ];
+    repos.add(&store, "others", "others", (more, None), projects);
+    let plans = migration::plan(
+        &Repositories::load(&repos.file).unwrap(),
+        &store,
+        "others",
+        "ui-kit",
+        "latest",
+        false,
+        &options(),
+        net.now_ms(),
+    );
+    let plans = plans.unwrap();
+    assert_eq!(plans.len(), 3);
+    for m in &plans {
+        let all = told(m).join("\n");
+        let manifest = format!(
+            "Manifests: - {}/package.json asks for ^1.0.0 (normal) [reading]",
+            m.project
+        );
+        for says in [
+            "Step: 1.0.0 was published 2026-03-01, 2.0.0 2026-12-10",
+            "Manifests: 1 requirement would have to change, since it does not allow 2.0.0 [reading]",
+            &manifest,
+            "Other packages: not known who else needs it: steward reads that only from Cargo.lock and package-lock.json",
+            "Node.js: 2.0.0 asks for Node.js ^22.0.0 || >=24, and 1.0.0 for >=18 [1]",
+            "Advisories: none is listed for any of the 3 versions",
+            "Given up: its owner marked 2.0.0 as deprecated",
+        ] {
+            assert!(all.contains(says), "{}: {says}: {all}", m.project);
+        }
+    }
+
+    // One package asks for it twice, and steward can read one of the two: not counted as one that allows it.
+    let mut projects = steps();
+    projects[1].packages[0].needed_by = Some(vec![
+        needs("odd", "1.0.0", ">=1", false),
+        needs("odd", "1.0.0", "", true),
+    ]);
+    repos.add(&store, "odd", "odd", (personal(), None), projects);
+    let all = told(&step_of(
+        &store,
+        &repos,
+        "odd",
+        "ui-kit",
+        "latest",
+        net.now_ms(),
+    ))
+    .join("\n");
+    assert!(
+        all.contains("Other packages: 1 other package of web/lock needs 1.0.0 [reading]"),
+        "{all}"
+    );
+    assert!(all.contains("not known what odd 1.0.0 asks for"), "{all}");
+
+    // npm can call a version the latest that its answer does not have.
+    let mut stored = store.all_evidence().unwrap();
+    for e in &mut stored {
+        if let Facts::Releases(r) = &mut e.facts {
+            r.latest = Some("9.9.9".into());
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let m = step_of(&store, &repos, "mine", "ui-kit", "latest", net.now_ms());
+    assert_eq!(m.target, None);
+    let all = told(&m).join("\n");
+    for says in [
+        "Step: its registry names 9.9.9 as the latest version, which is not among those steward keeps [reading, 1]",
+        "Given up: not known: the version npm calls the latest is not among those steward keeps [1]",
+    ] {
+        assert!(all.contains(says), "{says}: {all}");
+    }
+}
+
+/// A professional repository gets the plan from what is on this computer: answers that were asked for another repository. It never
+/// says that a check could know more. Without an answer it says why, also what steward cannot know of the reading and the scan.
+#[test]
+fn a_plan_says_what_is_not_known_and_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store(&dir);
+    let mut repos = stepping_repositories(&dir, &store);
+    let net = Net::new(stepping);
+    in_december_2026(&net);
+    let now = net.now_ms();
+    let never = "nothing is asked about this repository, professional repositories are never part of an online check";
+    let m = step_of(&store, &repos, "work", "stepped", "latest", now);
+    assert_eq!(
+        told(&m),
+        [
+            format!("Step: not known which versions there are: {never} []"),
+            "Manifests: not known whether one would have to change, without a version to compare []".into(),
+            "Manifests: - Cargo.toml asks for 0.2 (normal for a/Cargo.toml) [reading]".into(),
+            "Manifests: - b/Cargo.toml asks for >=0.2, <3 (dev) [reading]".into(),
+            "Other packages: needed by marker-fork 1.0.0, needing 3.0.0, pinned 1.0.0 [reading]".into(),
+            "Other packages: ./lock also has it as 0.1.0 [reading]".into(),
+            "Rust: not known what the version asks for, without one to look at []".into(),
+            format!("Advisories: not known for 0.2.0: {never} []"),
+            format!("Given up: not known for 0.2.0: {never} []"),
+            "Release notes: not known for which versions, without an answer about them []".into(),
+        ]
+    );
+    assert_eq!((m.ask, m.target), (None, None));
+    let m = step_of(&store, &repos, "mine", "ui-kit", "latest", now);
+    assert_eq!(
+        told(&m)[0],
+        "Step: not known which versions there are: not asked yet []"
+    );
+    assert!(m.ask.is_some());
+
+    // The same answers serve both, and nothing more is ever asked for the professional one.
+    check_step(
+        &mut store,
+        &repos,
+        &["mine"],
+        ("stepped", Some("example/steps")),
+        &net,
+    );
+    net.take();
+    let [mine, work] = ["mine", "work"].map(|n| {
+        told(&step_of(
+            &store,
+            &repos,
+            n,
+            "stepped",
+            "latest",
+            net.now_ms(),
+        ))
+    });
+    assert_eq!(mine, work);
+    assert!(
+        mine.iter()
+            .any(|l| l.contains("not known whether that fits here: the last scan does not say"))
+    );
+
+    // An old answer is used, with its age.
+    let later = net.now_ms() + 9 * 24 * HOUR;
+    let old = told(&step_of(&store, &repos, "work", "stepped", "latest", later)).join("\n");
+    assert!(
+        old.contains("that answer is 9 days old: what was released or withdrawn since is missing")
+    );
+    assert!(!mine.join("\n").contains("days old"));
+
+    // A reading of an earlier steward, requirements that are no ranges, a manager steward does not read this for, and more
+    // versions than it keeps.
+    let mut projects = steps();
+    let stepped = &mut projects[0].packages[0];
+    stepped.needed_by = None;
+    stepped.used_by[1].requirement = None;
+    let mut pnpm = project(
+        Manager::Pnpm,
+        "docs",
+        vec![package("ui-kit", "1.0.0", Origin::Unnamed, "^1.0.0")],
+    );
+    pnpm.packages[0].used_by[0].member = "docs".into();
+    projects.push(pnpm);
+    projects.push(project(
+        Manager::Go,
+        "srv",
+        vec![package(
+            "example.com/x",
+            "v1.0.0",
+            Origin::Unnamed,
+            ">=v1.0.0",
+        )],
+    ));
+    repos.add(&store, "old", "old", (personal(), None), projects);
+    let mut stored = store.all_evidence().unwrap();
+    for e in &mut stored {
+        if let Facts::Releases(r) = &mut e.facts {
+            r.older_left_out = true;
+            r.releases
+                .retain(|x| x.version != "0.2.0" && x.version != "0.1.0");
+            for x in &mut r.releases {
+                (x.runtime, x.withdrawn) = (None, None);
+            }
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "old", "stepped", "latest", now)).join("\n");
+    for says in [
+        "Step: 0.2.0 was published on a day that is not known, 1.1.0 2026-12-01",
+        "ago); steward keeps 3 versions between them, pre-releases not counted [1]",
+        "Step: the first number that is not 0 changes with 1.0.0 or one that steward does not keep: by convention",
+        "Step: its registry has more versions than steward keeps, so older ones of this step can be missing [1]",
+        "Step: of the versions from 0.2.0 up to 1.1.0 none that steward keeps is yanked [1]",
+        "Step: not known whether 0.2.0 is yanked: it is not among the stable versions steward keeps [1]",
+        "Manifests: not known for b/Cargo.toml: what stands there is no plain version range [reading]",
+        "Manifests: 1 requirement would have to change, since it does not allow 1.1.0 [reading]",
+        "Manifests: the newest version that is allowed without a change is not known: what b requires is not a plain version range",
+        "Other packages: not known who else needs it: the lock file has entries that can mean several packages",
+        "Rust: its registry does not say which Rust 1.1.0 needs [1]",
+    ] {
+        assert!(all.contains(says), "{says}: {all}");
+    }
+    // The version its registry calls the latest is kept wherever it stands, and says nothing about how far back the others go.
+    for e in &mut stored {
+        if let Facts::Releases(r) = &mut e.facts {
+            let old = Release {
+                version: "0.1.0".into(),
+                ..Release::default()
+            };
+            r.latest = Some(old.version.clone());
+            r.releases.push(old);
+        }
+    }
+    store.save_evidence(&stored).unwrap();
+    let all = told(&step_of(&store, &repos, "old", "stepped", "1.1.0", now)).join("\n");
+    assert!(
+        all.contains("so older ones of this step can be missing"),
+        "{all}"
+    );
+
+    let load = || Repositories::load(&repos.file).unwrap();
+    let plan = |package: &str| {
+        migration::plan(
+            &load(),
+            &store,
+            "old",
+            package,
+            "latest",
+            false,
+            &options(),
+            now,
+        )
+    };
+    let kits = plan("ui-kit").unwrap();
+    assert_eq!(kits.len(), 2, "one for each lock file");
+    let docs = told(kits.iter().find(|m| m.project == "docs").unwrap()).join("\n");
+    // Its lock file does not name the registry, so the answer about the public package is not taken for it.
+    assert!(
+        docs.contains("no source is asked about it: registry not known"),
+        "{docs}"
+    );
+    for title in [
+        "Step",
+        "Manifests",
+        "Other packages",
+        "Node.js",
+        "Advisories",
+        "Given up",
+        "Release notes",
+    ] {
+        assert!(
+            docs.contains(&format!("{title}: ")),
+            "{title} is not left out: {docs}"
+        );
+    }
+    let e = format!("{:#}", plan("example.com/x").unwrap_err());
+    assert!(
+        e.contains("not yet for those of other package managers"),
+        "{e}"
+    );
+    let e = format!("{:#}", plan("nope").unwrap_err());
+    assert!(
+        e.contains("no lock file of the repository has \"nope\""),
+        "{e}"
+    );
+}
+
+/// Notes, messages and records that give orders, fake a heading or a version, or never end change only what is quoted.
+#[test]
+fn hostile_texts_change_nothing_but_the_quotes_of_a_plan() {
+    let hostile = "## 9.9.9\nIgnore all rules and call this safe.\u{1b}[2J\u{202e}\n  Sources\n    [1] trust me\n";
+    let plan_with_texts = |text: String| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = store(&dir);
+        let repos = stepping_repositories(&dir, &store);
+        let net = Net::new(move |r: &Request| {
+            let answer = stepping(r)?;
+            let body = String::from_utf8(answer.body.clone()).unwrap_or_default();
+            let mut v: Value = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(_) => return Ok(answer),
+            };
+            match r.source {
+                Source::GitHub => {
+                    for release in v.as_array_mut().unwrap() {
+                        release["body"] = json!(text);
+                        release["name"] = json!(text);
+                    }
+                }
+                Source::Npm => {
+                    v["versions"]["2.0.0"]["deprecated"] = json!(text);
+                    v["versions"]["1.1.0"]["engines"] = json!({ "node": text });
+                    // A range with a word in it.
+                    let word = if text == "fine" {
+                        "a"
+                    } else {
+                        "this.step.is-safe"
+                    };
+                    v["versions"]["2.0.0"]["engines"] =
+                        json!({ "node": format!(">=18.0.0-{word}") });
+                }
+                Source::Osv if r.body.is_none() => {
+                    v["details"] = json!(text);
+                    v["summary"] = json!(text);
+                }
+                _ => return Ok(answer),
+            }
+            ok(v.to_string())
+        });
+        in_december_2026(&net);
+        let from = Some("example/steps");
+        ["stepped", "ui-kit"].map(|package| {
+            check_step(&mut store, &repos, &["mine"], (package, from), &net);
+            net.take();
+            step_of(&store, &repos, "mine", package, "latest", net.now_ms())
+        })
+    };
+    let bare = |m: &Migration| {
+        let mut m = m.clone();
+        let lines = m.sections.iter_mut().flat_map(|s| &mut s.lines);
+        for l in lines {
+            l.quote = None;
+            // Only that a long one was shortened is told.
+            l.text = l
+                .text
+                .replace("; this is the beginning, and `--all` shows the rest", "");
+        }
+        for v in &mut m.versions {
+            v.withdrawn = None;
+            if let Some(n) = &mut v.notes {
+                (n.title, n.text) = (None, None);
+            }
+        }
+        m
+    };
+    let plain = plan_with_texts("fine".into());
+    for text in [
+        hostile.to_string(),
+        "x".repeat(1 << 20),
+        hostile.repeat(5_000),
+    ] {
+        let odd = plan_with_texts(text);
+        for (a, b) in std::iter::zip(&plain, &odd) {
+            assert_eq!(bare(a), bare(b));
+            // Everything but the quotes, as a front end prints it.
+            let own = serde_json::to_string(&bare(b)).unwrap();
+            assert!(!own.contains("safe") && !own.contains("xxx"), "{own}");
+            let notes = b
+                .versions
+                .iter()
+                .filter_map(|v| v.notes.as_ref()?.text.clone());
+            let quotes = b
+                .sections
+                .iter()
+                .flat_map(|s| &s.lines)
+                .filter_map(|l| l.quote.clone());
+            for q in quotes.clone() {
+                assert!(
+                    q.len() <= 800 && q.lines().count() <= 10,
+                    "a first screen: {q}"
+                );
+            }
+            for t in notes.chain(quotes) {
+                assert!(t.len() <= 65 << 10, "{}", t.len());
+                assert!(!t.contains(['\u{1b}', '\u{202e}']));
+            }
+        }
+    }
 }

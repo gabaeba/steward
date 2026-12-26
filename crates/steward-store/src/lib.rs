@@ -252,6 +252,10 @@ CREATE INDEX scan_history_by_environment ON scan_history (environment_id, day, i
     "",
     // v16 (Phase 4, milestone 6b): no change of a table, for the same reason: readings can name GitHub Actions and Docker (ADR-038).
     "",
+    // v17 (Phase 5, milestone 3): no change of a table. An answer can say what a crate asks of others, which an earlier
+    // steward cannot read (ADR-040). What it did not look for in the stored answers is asked for again, whole, when a plan
+    // needs it.
+    "",
 ];
 
 /// The schema whose migration ends with [`fill_history`].
@@ -1555,10 +1559,10 @@ mod tests {
         for supported in 1..MIGRATIONS.len() {
             match migrate(&mut conn, &MIGRATIONS[..supported]) {
                 Err(StoreError::TooNew {
-                    found: 16,
+                    found: 17,
                     supported: s,
                 }) if s == supported as i64 => {}
-                other => panic!("expected TooNew 16 > {supported}, got {other:?}"),
+                other => panic!("expected TooNew 17 > {supported}, got {other:?}"),
             }
         }
     }

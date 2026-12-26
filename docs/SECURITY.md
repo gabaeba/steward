@@ -62,7 +62,7 @@ nothing it does not have to, and keep what it learns local.
 | Desktop window (`steward-gui`) ↔ the user and the OS | The same data and the same code paths as the CLI, through `steward-app`: it reads the store, runs the same read-only scan, marks findings, runs the online check, exports and deletes. It contacts public sources only after Check online has shown the full list of what the check sends (`check::disclosure_text` of the plan) and the user pressed Send this list; the check then runs that same plan, with the options it was built with, and nothing else. It asks for steward's own feed only when the user presses Check for updates, and downloads and installs a newer steward only when the user presses Install steward X (see "Updates"). It loads no remote content. A release-notes link opens in the default browser only on a click, and only for an address starting with `https://github.com/` without spaces or control characters; every other address from a source, API endpoints included, is plain text. It runs a package manager only after the user pressed Approve and run under an action's full disclosure, through `steward_app::apply::approved` with the same rules as `steward apply` (the plan made again, the lock, the preconditions, the runner, the history; see "Maintenance actions"); the command's output is drawn as cleaned plain text and never stored. While an action runs the window refuses to close and to start anything else. It runs no other command of its own besides the scan's probes and, after Install steward X, the update's own steps (the setup, msiexec, `tar`, and the new copy it starts before quitting): "Open folder" asks the platform to show the database in its file manager (Explorer through the shell API on Windows, Finder on macOS, the desktop's file manager on Linux), and Export writes only to the file the user picks in the save dialog. Text from scans and sources, release notes included, is drawn as plain text, never interpreted. On Windows the first system notification writes `HKCU\Software\Classes\AppUserModelId\steward.gui` (value `DisplayName`, GPUI does this so the notification shows the name steward); "Delete all steward data" and `steward data delete` remove that key when they delete the default database, and only when its `DisplayName` is `steward`; another database (tests, `--db`) leaves the registry alone, so no test writes to or deletes from it. |
 | Desktop window ↔ a theme file the user imports | Untrusted. At most 64 KiB is read and parsed as JSON; it must have steward's marker, a name (control and direction characters removed, 60 characters at most) and nine `#rrggbb` colors, and nothing else in it is used (`steward_app::appearance::import_theme`). It names no file, address or font, so it can change only colors, and text stays readable whatever they are. The same checks apply to custom themes in the settings file. An export goes only where the save dialog says. |
 | steward ↔ public data sources over HTTPS | Only in an online check the user starts. All of it is in one crate, `steward-online`, the only one with an HTTP client. Responses are untrusted text; see "Network access". |
-| steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: five file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
+| steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: a fixed list of file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
 | steward ↔ a registered configuration file | Only a file in `files.json`, only in `steward file status`, `snapshot` and `diff` and with the buttons on its page in the window, offline. Refused by name when it usually holds secrets. Its content goes through one filter before anything else sees it, and only what the filter lets through is stored, shown or exported. Nothing is ever written into it (see "Registered configuration files"). |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
 | AI providers, privileged execution, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
@@ -246,7 +246,7 @@ A hostile file cannot end steward or fill the memory: sizes, counts and names ar
 over a limit is left out by name.
 
 What is stored, in the local database and in an export: the repository's path, and of its last reading
-the project folders, the package names, versions and requirements, for an action or an image the tag, branch, commit or digest its file names and that file, a word for where each package
+the project folders, the package names, versions and requirements, which packages of `Cargo.lock` and `package-lock.json` need which others and in which versions, for an action or an image the tag, branch, commit or digest its file names and that file, a word for where each package
 came from, the npm scopes and owners of Go modules of the repository's own packages and whether there can be more, whether a lock file
 covers another folder, and which of the repository's folders were not read. Never an address, a token, a hash or a path that
 leads out of the repository. The name of an image keeps its registry only when that is one of six anybody can use, since another host can be a private name; one with anything else in it that looks like a host is only counted. Nothing else of a Compose file is kept, which often holds passwords. A name or a version the ecosystem does not allow is left out and counted. Error texts name a file and a line and never quote it.
@@ -279,7 +279,10 @@ What is sent (ADR-032):
   again right before the first request. When it is invalid or changed in between, nothing is sent, nor when
   the settings changed. The check itself compares them, whoever started it.
 - Names of direct packages to crates.io's index, the npm registry, PyPI or the Go module proxy. Names and locked versions of the
-  direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. GitHub gets only the names of actions.
+  direct and indirect packages to OSV.dev, and for a direct one the newer version its registry named. GitHub gets only the names of actions, and with `--package` one repository.
+- With `steward check --repo <name> --package <package>` nothing but what the plan for that one package needs (ADR-040), and only when the rules here let its name be sent: its name to its registry, also when only other packages need it; its name with the locked and every newer
+  version to OSV.dev; for a crate the names of at most 30 crates of the lock file that need it to crates.io's index, each of which these rules let through too; and to api.github.com the name of the repository its registry or `--notes-from` names, for up to five pages of releases.
+  The list names all of them. The option only leaves things out: `choose_for` does what `choose` does and then narrows it.
 - No name from a project with pnpm or with Yarn 2 or later without `"public_npm_registry": true` in the repository's entry, because their lock
   files do not say which registry was used. `.yarnrc.yml` would, and is never opened, since it can hold a token.
 - No name from a Poetry project without `"public_pypi": true` in the repository's entry, because poetry.lock names an index only when it is another one, and then none with
@@ -440,7 +443,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   nodejs.org at all still suggests it has Node.js.
 - api.github.com gets names of repositories, to read the release notes of newer
   versions. A repository comes only from the registry's own metadata, from a
-  `github.com/...` module path, is Node.js's own, or is an action of a repository the check names; steward never guesses one.
+  `github.com/...` module path, is Node.js's own, is an action of a repository the check names, or was named with `--notes-from`; steward never guesses one.
   The list names each repository, so one that a registry names for the first time
   during a check is not asked until the next check, whose list has it.
 - Of a repository that `--repo` or its page in the window names, the packages that count as public under the rules in "Registered
@@ -512,7 +515,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
 - One request at a time per host, at most 1 per second by default. Tighter
   per-source budgets where the source asks for them: GitHub's anonymous
   limit is 60 requests per hour per IP, so a check spends at most 30, retries
-  included, for release notes and the tags of actions together, about 20 of them for tags; Chocolatey's community feed gets at most 10 per minute.
+  included, for release notes and the tags of actions together, about 20 of them for tags and at most five for the package a check names; Chocolatey's community feed gets at most 10 per minute.
 - `Retry-After` is honoured: up to 30 s by waiting, longer by leaving the
   source alone for the rest of the check. So does a 403 or 429, and a source
   that still fails after 2 retries with growing pauses. The exception is
@@ -731,7 +734,7 @@ and cannot change a classification or start an action.
   by `wsl.exe` to run that command. A scan asks a distro one thing after the other and looks only before the first
   whether it runs: one that somebody stops in these seconds is started again.
 - Chocolatey's terms of use, as changed on 2026-06-03, forbid to use its site "in any product" without written permission, and do not say whether that means the
-  package feed an online check asks (read on 2026-12-24). It stays a source of a check you start, and `check.disabled_sources` turns it off. Whether it stays one is not decided.
+  package feed an online check asks (read on 2026-12-24). It stays a source of a check you start (decided on 2026-12-25), and `check.disabled_sources` turns it off.
 - Closing the terminal kills steward but not a command it started off its console: the command
   runs on with the lock free. The history then shows it `started`, recovery marks it
   `interrupted`, and no action starts until its timeout and 90 s have passed.

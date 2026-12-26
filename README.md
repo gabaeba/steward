@@ -43,7 +43,8 @@ can:
   lock files and `go.mod` files of the repositories you register, and which of them
   have updates or security advisories. The same for the actions of GitHub Actions, and a list of the
   container images. steward also says whether the versions of Rust, Node or a package
-  manager a project asks for are there. Register a repository with `steward repo
+  manager a project asks for are there, and what a [step to a newer
+  version](docs/COMMAND_LINE.md#plan-a-step-to-a-newer-version) of one package means. Register a repository with `steward repo
   add` on the [command line](docs/COMMAND_LINE.md#registered-repositories); the
   window's Repositories page shows the rest.
 

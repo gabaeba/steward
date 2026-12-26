@@ -102,7 +102,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   exception is a steward release file that passed `update::verify`. Tests
   answer from recorded responses and never touch the network.
 - Only `steward_app::dependencies::choose` decides what of a registered repository an online check may send, and
-  only for a repository the check names. Nothing about a professional one is ever sent, whatever may be read;
+  only for a repository the check names, and with `--package` it only leaves things out (ADR-040). Nothing about a professional one is ever sent, whatever may be read;
   never use `Repository::readable` for that. A new ecosystem sends only what its lock file proves to be public; where its files
   cannot say it, nothing without a confirmation in the repository's entry (ADR-037).
 - The updater (`steward_app::update`) replaces only steward's own files (the
@@ -117,6 +117,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   table of managers, after the name and version passed their character checks and
   never when either starts with `-`. Its mandatory restrictions stay in code, ahead of
   any policy.
+- A migration plan (`steward_app::migration`) is made from the reading, the stored answers and the last scan. It never becomes an action, never contacts anything, and says "not known" instead of guessing. Only `dependencies::Gate` says whose public answers it may use, as for a check. What a source
+  wrote in words is only quoted: no rule, order or count depends on it, steward names no successor of its own, and it calls no step breaking or safe.
 - The user starts every scan, check and action; the setting `scan_on_launch` lets the window scan when the user opens it. Nothing makes
   steward start by itself: no entry in a scheduler, no autostart, no service, on no system (ADR-039).
 - Only `steward_app::apply` executes an action, and only one the planner prepared for

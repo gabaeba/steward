@@ -2947,10 +2947,12 @@ mod tests {
                     version: "1.3.0".into(),
                     published_ms: Some(retrieved_at_ms - 30 * 86_400_000),
                     withdrawn: None,
+                    runtime: None,
                 }],
                 older_left_out: false,
                 repository: None,
                 tags: Vec::new(),
+                runtime_read: true,
             }),
             text: None,
             http_status: 200,
@@ -5212,6 +5214,7 @@ mod tests {
                 version: "0.9.0".into(),
                 published_ms: Some(NOW - 90 * 86_400_000),
                 withdrawn: None,
+                runtime: None,
             });
         }
         store

@@ -81,6 +81,8 @@ const WINDOWS_PATH_ONLY: &str =
 const WITHOUT_SETUP: &str =
     "a scan can see PATH without the setup of your shell, which can put another one first";
 
+const NOTHING_FITS: &str = "nothing found fits";
+const NOT_FOUND: &str = "not found";
 const CHANGES: &str = "which version that name means is not known offline";
 const OWN_RUST: &str = "asdf or mise can pick another Rust, which a scan does not see";
 
@@ -127,6 +129,69 @@ pub fn compared(demands: &[Demand], scan: &ScanReport) -> Compared {
     }
     env.together(&mut out);
     out.compared(|tool, summary| env.facts(tool, summary))
+}
+
+/// What a scan says to a version that something else than the repository asks for: a newer version of a package it uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Fits(String),
+    /// One that fits was found, and another one can be the one that runs.
+    InPart(String),
+    Not(String),
+    NotKnown(String),
+}
+
+/// Compares `demand` with a scan as [`compared`] does. `own`: what the repository's files ask for. They decide which Rust
+/// counts in the folder of `demand.file`.
+pub fn says(demand: &Demand, own: &[Demand], scan: &ScanReport) -> Said {
+    let Some(search) = scan.tool_search.as_ref() else {
+        return Said::NotKnown("the last scan does not say which tools it found".into());
+    };
+    let env = Env {
+        scan,
+        search,
+        demands: own,
+    };
+    match env.answer(demand) {
+        Answer::Fits(found) => Said::Fits(found),
+        Answer::NotKnown(why) => Said::NotKnown(why),
+        Answer::Problem(p) => {
+            let mut text = p.summary.to_string();
+            if ![NOTHING_FITS, NOT_FOUND].contains(&p.line.as_str()) {
+                text.push_str(&format!(", {}", p.line));
+            }
+            if p.severity != Severity::Info {
+                let found = env.facts(&demand.tool, p.summary);
+                found.iter().for_each(|f| text.push_str(&format!("; {f}")));
+            }
+            match p.severity {
+                Severity::Info => Said::InPart(text),
+                _ => Said::Not(text),
+            }
+        }
+    }
+}
+
+/// The demand for which `which` holds in the folder nearest to `dir`, at it or above it. rustup's own file comes before
+/// others in the same folder.
+pub fn nearest<'a>(
+    demands: &'a [Demand],
+    dir: &str,
+    which: impl Fn(&Demand) -> bool,
+) -> Option<&'a Demand> {
+    let above = |top: &str| {
+        let below = dir.strip_prefix(top);
+        top == "." || below.is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    };
+    let depth = |d: &str| {
+        if d == "." {
+            0
+        } else {
+            1 + d.matches('/').count()
+        }
+    };
+    let all = demands.iter().filter(|d| above(d.dir()) && which(d));
+    all.max_by_key(|d| (depth(d.dir()), Reverse(d.kind)))
 }
 
 /// The versions somebody pinned, by tool. Ranges and least versions are none: one version can fit two.
@@ -327,7 +392,7 @@ impl<'a> Env<'a> {
             ));
         }
         if installs.is_empty() {
-            return problem(Severity::Notice, NONE_FOUND, "not found");
+            return problem(Severity::Notice, NONE_FOUND, NOT_FOUND);
         }
         // Their version depends on the folder they run in.
         let shim = |c: &&Component| {
@@ -341,11 +406,11 @@ impl<'a> Env<'a> {
             return Answer::Problem(Problem {
                 severity: Severity::Info,
                 summary: OUTSIDE,
-                line: "not found".into(),
+                line: NOT_FOUND.into(),
                 hint: Some(PICKED_INSIDE),
             });
         }
-        problem(Severity::Notice, NONE_FITS, "nothing found fits")
+        problem(Severity::Notice, NONE_FITS, NOTHING_FITS)
     }
 
     /// Rust, by rustup when there is one. Another Rust that comes first on PATH reads no toolchain file, and a
@@ -482,7 +547,7 @@ impl<'a> Env<'a> {
                             hint: none_on_path.then_some(SHELL_DECIDES),
                         })
                     } else {
-                        problem(Severity::Notice, NONE_FITS, "nothing found fits")
+                        problem(Severity::Notice, NONE_FITS, NOTHING_FITS)
                     }
                 }
                 _ => Answer::NotKnown("which toolchain is rustup's default is not known".into()),
@@ -515,22 +580,8 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// The demand for which `which` holds in the folder nearest to `dir`, at it or above it. rustup's own file
-    /// comes before others in the same folder.
     fn nearest(&self, dir: &str, which: impl Fn(&Demand) -> bool) -> Option<&'a Demand> {
-        let above = |top: &str| {
-            let below = dir.strip_prefix(top);
-            top == "." || below.is_some_and(|r| r.is_empty() || r.starts_with('/'))
-        };
-        let depth = |d: &str| {
-            if d == "." {
-                0
-            } else {
-                1 + d.matches('/').count()
-            }
-        };
-        let all = self.demands.iter().filter(|d| above(d.dir()) && which(d));
-        all.max_by_key(|d| (depth(d.dir()), Reverse(d.kind)))
+        nearest(self.demands, dir, which)
     }
 
     /// Whether a version file decides which install runs, and that one fits: the tool's own, or for what comes
@@ -684,7 +735,7 @@ fn in_range(range: &Range, version: &str) -> Option<bool> {
 }
 
 /// Whether `version` is `least` or newer. As Cargo does, without what a pre-release adds.
-fn at_least(version: &str, least: &str) -> Option<bool> {
+pub fn at_least(version: &str, least: &str) -> Option<bool> {
     let numbers = version.split(['-', '+']).next().unwrap_or(version);
     compare(Scheme::Dotted, numbers, least).map(Ordering::is_ge)
 }
@@ -1388,6 +1439,48 @@ mod tests {
             told[1].ends_with("it depends on a/.tool-versions, and that is not known"),
             "{told:?}"
         );
+    }
+
+    /// A version that a package asks for is compared like one of the repository's own, by the toolchain file of its folder.
+    #[test]
+    fn what_a_package_asks_for_is_compared_like_what_the_repository_asks_for() {
+        let own = [
+            demand("rust-toolchain.toml", RUST, "1.80.0"),
+            demand("new/rust-toolchain.toml", RUST, "1.90.0"),
+        ];
+        let s = scan(
+            &[
+                "rustup 1.29.3 /h/.cargo/bin/rustup *",
+                "rustc 1.90.0 /h/.cargo/bin/rustc *",
+                "toolchain 1.80.0 1.80.0-x86_64-unknown-linux-gnu",
+                "toolchain 1.90.0 1.90.0-x86_64-unknown-linux-gnu",
+                "node 22.23.4 /usr/bin/node *",
+                "node 24.1.0 /h/.nvm/versions/node/v24.1.0/bin/node",
+            ],
+            &[],
+        );
+        let says =
+            |place: &str, tool: &str, version: &str| says(&demand(place, tool, version), &own, &s);
+        let named = |f: &str, v: &str| format!("{f}rust-toolchain.toml names {v}");
+        assert_eq!(
+            says("rust-version in new/a/Cargo.toml", RUST, "1.85"),
+            Said::Fits(named("new/", "1.90.0"))
+        );
+        let Said::Not(why) = says("rust-version in a/Cargo.toml", RUST, "1.85") else {
+            panic!("the file at the top counts there")
+        };
+        assert!(why.contains(&named("", "1.80.0")), "{why}");
+        let node = |v: &str| says("engines in package.json", "node", v);
+        assert_eq!(node(">=20"), Said::Fits("22.23.4 at /usr/bin/node".into()));
+        assert!(matches!(node(">=24"), Said::InPart(why) if why.contains("24.1.0")));
+        assert!(matches!(node(">=26"), Said::Not(_)));
+        let mut older = s.clone();
+        older.tool_search = None;
+        let node = demand("engines in package.json", "node", ">=20");
+        assert!(matches!(
+            super::says(&node, &own, &older),
+            Said::NotKnown(_)
+        ));
     }
 
     #[test]

@@ -109,8 +109,25 @@ pub enum Facts {
         ids: Vec<AdvisoryRef>,
     },
     Advisory(Advisory),
+    /// What one version of a package asks of others.
+    Needs {
+        needs: Vec<Need>,
+    },
+    /// How many releases of a repository were looked at for the notes of a package, the newest first, and whether that was
+    /// all of them.
+    Searched {
+        releases: usize,
+        all: bool,
+    },
     /// The source does not know the subject: HTTP 404 or 410, or an answer without it.
     NotFound,
+}
+
+/// A package another one needs, and the versions it accepts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Need {
+    pub name: String,
+    pub requirement: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -127,6 +144,9 @@ pub struct Releases {
     /// Only for an action: all tags of the answer, also those that are no version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<Tag>,
+    /// steward looked for [`Release::runtime`]. An earlier one did not, and what is missing then says nothing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub runtime_read: bool,
 }
 
 /// A tag of a Git repository and the commit it is on.
@@ -136,12 +156,15 @@ pub struct Tag {
     pub commit: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Release {
     pub version: String,
     pub published_ms: Option<i64>,
     /// Why the source advises against it: yanked, or the deprecation message.
     pub withdrawn: Option<String>,
+    /// The least Rust (crates.io's `rust_version`) or the range of Node.js (npm's `engines`) it names, as it writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -213,6 +236,10 @@ pub struct Advisory {
     /// OSV.dev answers for them. `None`: an earlier steward read the record and did not look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected: Option<Vec<Affected>>,
+    /// The crates it calls unmaintained, in the field RustSec has for that. `None`: an earlier steward read the record and
+    /// did not look.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmaintained: Option<Vec<String>>,
 }
 
 /// The versions of one action that an advisory covers.

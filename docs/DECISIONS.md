@@ -1246,7 +1246,7 @@ to 10 are built; item 11 records what the same day decided for the later milesto
       professional repository never adds a name to one (milestone 2).
     - Names from pnpm projects are sent only after confirming it for that repository.
     - A check asks the package registry about the direct public dependencies only, and OSV.dev about
-      all public ones.
+      all public ones. ADR-040 adds the package a check names, and the crates that need it.
     - Configuration snapshots (milestone 4) may cover Git, Windows Terminal and PowerShell, WSL,
       editors, shell startup files, the macOS and Linux desktop, and any other text file the user
       registers. Its plan starts with how secrets are kept out.
@@ -1312,7 +1312,7 @@ Decided and built on 2026-12-22. It completes item 11 of ADR-031 for milestone 2
 9. Direct packages, those a member asks for itself, are asked about at crates.io's index or npm. Direct and
    indirect ones are asked about at OSV.dev: the locked version, and for a direct one also the version its
    label is about. npm's peer dependencies do not make a package direct.
-   GitHub is not asked about them: npm would name a repository for most, and a check has 30 requests there. ADR-038 item 12 changes this for actions of GitHub Actions.
+   GitHub is not asked about them: npm would name a repository for most, and a check has 30 requests there. ADR-038 item 12 changes this for actions of GitHub Actions, and ADR-040 for one package that a check names.
    A package that several repositories use, or that is installed too, is one question.
 10. "The newest version the requirement allows" is worked out per lock file, from the requirements of all members
     that use the locked version. As npm and pnpm do, steward takes the version the registry calls the latest when
@@ -1652,3 +1652,53 @@ Decided on 2026-12-24, and items 1 to 3 and 8 on 2026-12-25, after a scheduled s
 6. The model is a local one first, behind an address on the computer itself. It gets public release notes, the name of a package and two versions. The details belong to that milestone, with everything about providers looked up again.
 7. The rule that commits name no assistant is about who wrote the code. A feature with a language model is named by what it does.
 8. One part of the scheduled scan stays, since it holds for every scan: the list of WSL distros is read again right before each distro, and the same rule decides once more. One that stopped meanwhile would be started by `wsl.exe`.
+
+## ADR-040: A migration plan for one dependency (Phase 5, milestone 3)
+
+Decided on 2026-12-25, before it was built. It changes item 9 of ADR-032 and item 11 of ADR-031 for one package that somebody names, and nothing else about what a check sends.
+`steward explain --repo` says what is newer. The plan says what the step to a newer version means.
+
+The plan:
+
+1. It is `steward explain <package> --repo <name> --to <version|latest>`, not a command of its own: it answers the same question in more depth, and `plan` already means maintenance. It contacts nothing, starts nothing and writes nothing, and its type (`migration::Migration`) is none that the planner of
+   actions takes. steward never makes the step.
+2. `latest` is the version the registry calls the latest. The newest one the requirements allow is one line of the plan and not its target: such a step changes only the lock file, and for a pinned version there is none.
+3. It answers seven questions, each with at least one line, also when the answer is "not known": the versions between with their dates and which are withdrawn, the manifests, who else needs the package, Rust or Node.js, advisories, whether it is marked as given up, and release notes. A line names what it rests on: a stored answer with its age, the
+   reading, the scan, or the page of Cargo's or npm's documentation that says what these tools do with two versions. One that says "not known" has the reason in its place. When there is nothing newer there is no step, and only the first, the advisories and the mark are told. A package that several lock files have, or one in several versions, gets a plan for each, and none at all above 50.
+4. A first screen names five entries of a list and says how many more there are. `--all` names everything and lists every version, `--notes <version>` prints the notes of one, `--json` has all of it. The two real steps it was tried with (`PROGRESS.md`) gave 32 and 33 lines.
+5. A stored answer counts whatever its age, unlike in `steward updates`, where seven days are the limit: what was between two versions does not change. From seven days on a line says what is missing since: releases and withdrawals for the registry's answer, advisories for the oldest answer of OSV.dev.
+6. steward never calls a step breaking or safe. Another first number that is not 0 is told as a convention that proves nothing. What the plan does not look at stands below it: what the new version asks of other packages, and whether the code works with it.
+7. It is for Cargo and the packages of npm's registry (Cargo, npm, pnpm, Yarn) first. Python needs a second kind of request for a project's status, since PyPI has it only in its Index API, and Go one request for each version, since its proxy names only the newest with a date.
+
+Who holds it back:
+
+8. A reading now keeps who needs each package (`Package::needed_by`), from `Cargo.lock` and `package-lock.json`. `None` means "not known" and an empty list "nobody else". pnpm's and Yarn's lock files are not read for it. With more than 50,000 such entries in one lock file none is kept. With a professional folder inside a personal repository none is kept either,
+   since the entries could name the folder's packages, and none when npm's lock file has an entry in a folder steward does not accept, since that one can need any of them. `READER` is 5 now: a reading made before that does not say where an inherited requirement stands, and the plan says so. It still counts for whose packages are private, since it saw every owner.
+9. npm's lock file has the range each package asks for. Cargo.lock has only names. The range is in crates.io's index, under the name of the crate that needs the other one. So a check about one crate also asks for the index files of the crates that need it: at most 30 crates in one check, each in one version, those that were never asked first. OSV.dev gets these names in every check of the repository; crates.io did not.
+   Without that answer the plan says "not known", and never that nothing holds it back.
+10. Cargo takes one version among compatible ones and builds two that are not compatible side by side, npm installs a second copy, and a peer dependency gets none. The plan says which of these applies and links the page. Of two versions that link the same native library Cargo takes only one whatever their numbers are, and the line about two says so as a condition: steward does not store what a crate links. A package that asks for another range so holds a step back in some cases and only leaves a second version in others.
+11. A peer dependency in the repository's own `package.json` can have to change, so it is among the manifests. It still makes a package no direct one (ADR-032 item 9). `Use::file` names the workspace's manifest for a requirement that `workspace = true` takes from there.
+
+What a check asks:
+
+12. `steward check --repo <name> --package <package>` asks about that package and nothing else of the repository. `dependencies::choose_for` decides it: it does what `choose` does and then only leaves things out. The plan uses the same decision (`dependencies::Gate`): what a check may not ask about has no public answers, also when an answer about a public package of
+    that name is stored. A plan with a rule of its own for this was wrong in the first review. The registry is asked also when only other packages need the package, OSV.dev about the locked version and every newer one, 100 in a request.
+13. GitHub is asked for the package's releases, which changes ADR-032 item 9: up to five pages of 15, part of the 30 requests of a check. 15, because a page of the largest repository seen has 5 MB and the limit is 8 MiB. It stops when a page goes back beyond the oldest version that has no answer of the last day yet. GitHub documents no order, so a version without a release is "none of the newest 45 is clearly of it".
+    The rules for whose a tag is stay those of ADR-022, over the tags of all pages together, and a release counts only within three days of the registry's date.
+14. npm's answer names the repository. crates.io's index has no field for it, and steward guesses none, so `--notes-from OWNER/REPOSITORY` names it, for npm too when its own is not the right one. It is part of the printed list. One that npm names for the first time is asked in the next check, as for installed packages.
+
+What is stored:
+
+15. A release keeps what it asks for (`rust_version` of crates.io's index, `engines.node` of npm), an advisory for which crates it says `unmaintained`, and there are two new kinds of answer: what one version of a crate asks of others, and how far the search for notes went.
+16. Schema 17 changes no table, so that an earlier steward says "upgrade steward". Nothing is deleted: answers of an earlier steward lack the new facts and count for everything else. When a plan needs one, a check asks for it whole, since a "not modified" would keep it as it is.
+
+Given up:
+
+17. For a crate it is RustSec's field `informational = "unmaintained"` in a record of OSV.dev, for any version of the step. For npm it is the owner's deprecation of the version npm calls the latest. crates.io has no mark of its own. A mark is an advisory too and stands among them. It says so when it is not listed for the locked version or for the new one: RustSec can end it with a version.
+18. The text is quoted, with who wrote it, and names successors when it does. steward names none, sorts none, and picks none out of the text.
+
+Text of others:
+
+19. Notes, messages, records and the summaries of advisories are cleaned and capped as in ADR-022 and shown behind a bar on every line, so that a heading in them cannot pass for one of steward's. What a release asks of Rust or Node.js is shown only when it is a version or a range without a word in it, and of a parser's error not the part it quotes from an answer. No rule, no order and no count depends on such a text: which reasons a first screen shows is decided by the versions.
+
+Not taken: a text for the manifest, since the plan says what does not allow the version and not what to write; the peer dependencies of the new version, which would have to be stored for every release of every npm package; crates.io's web API, which names a crate's repository and asks for contact details (ADR-022); and a place in the window, which can come later from the same function.

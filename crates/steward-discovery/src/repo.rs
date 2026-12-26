@@ -6,7 +6,9 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use steward_core::repo::{Demand, LeftOut, Manager, Origin, Package, Project, Reading, Use};
+use steward_core::repo::{
+    Demand, LeftOut, Manager, Needed, Origin, Package, Project, Reading, Use,
+};
 use steward_core::text::clean;
 use steward_core::version::compare;
 
@@ -92,6 +94,8 @@ const MAX_PACKAGES: usize = 100_000;
 const MAX_USES: usize = 100_000;
 /// Dependencies one manifest declares.
 const MAX_DECLARED: usize = 2_000;
+/// Entries of one lock file that say who needs a package. With more, none is kept.
+const MAX_NEEDS: usize = 50_000;
 /// Lines of what was left out, and characters of the name in each.
 const MAX_LEFT_OUT: usize = 200;
 const MAX_NAME: usize = 200;
@@ -113,7 +117,8 @@ const OTHER_CASE: &str =
     "its name is written with other capitals; steward reads it only when it is written like this";
 const TOO_DEEP: &str = "folders more than 8 levels down were not searched";
 const TOO_MANY_FOLDERS: &str = "only the first 20000 folders were searched";
-const PROFESSIONAL: &str = "registered as professional, not read";
+/// Why a folder in a repository is left out of its reading.
+pub const PROFESSIONAL: &str = "registered as professional, not read";
 const INDIRECT: &str = "indirect packages, since a professional folder can be what needs them";
 const ODD_ENTRIES: &str =
     "entries left out for a name, a version or a folder steward does not accept";
@@ -509,6 +514,8 @@ fn reading(
             let all = p.packages.len();
             p.packages.retain_mut(|p| {
                 p.used_by.retain(|u| !apart.holds(&u.member));
+                // The folder's own package can be among those that need it.
+                p.needed_by = None;
                 !p.used_by.is_empty()
             });
             dropped += all - p.packages.len();
@@ -1333,7 +1340,8 @@ impl Parsed {
         project.members.dedup();
         let scheme = project.manager.scheme();
         type Same = (String, Option<String>, Option<String>, Origin);
-        let mut merged: BTreeMap<Same, Vec<Use>> = BTreeMap::new();
+        let mut merged: BTreeMap<Same, (Vec<Use>, Option<Vec<Needed>>)> = BTreeMap::new();
+
         for mut p in found {
             let valid = |v: &String| v.len() <= 256 && compare(scheme, v, v).is_some();
             // Without a lock file no package has a version.
@@ -1347,24 +1355,35 @@ impl Parsed {
                 bad += 1;
                 continue;
             }
-            merged
+            let one = merged
                 .entry((p.name, p.version, p.reference, p.origin))
-                .or_default()
-                .extend(p.used_by);
+                .or_insert_with(|| (Vec::new(), Some(Vec::new())));
+            one.0.extend(p.used_by);
+            one.1 = one.1.take().zip(p.needed_by).map(|(mut all, more)| {
+                all.extend(more);
+                all
+            });
         }
         project.packages = merged
             .into_iter()
-            .map(|((name, version, reference, origin), mut used_by)| {
-                used_by.sort();
-                used_by.dedup();
-                Package {
-                    name,
-                    version,
-                    reference,
-                    origin,
-                    used_by,
-                }
-            })
+            .map(
+                |((name, version, reference, origin), (mut used_by, mut needed_by))| {
+                    used_by.sort();
+                    used_by.dedup();
+                    if let Some(all) = &mut needed_by {
+                        all.sort();
+                        all.dedup();
+                    }
+                    Package {
+                        name,
+                        version,
+                        reference,
+                        origin,
+                        used_by,
+                        needed_by,
+                    }
+                },
+            )
             .collect();
         self.projects.push(project);
         if bad > 0 {
@@ -1441,6 +1460,12 @@ fn manifest(manager: Manager) -> &'static str {
         Manager::GithubActions => actions::ACTION[0],
         Manager::Docker => docker::DOCKERFILE,
     }
+}
+
+/// Whether a package that needs another one can be kept as such. Asked before its name is copied for each package it needs.
+fn can_be_kept(manager: Manager, name: &str, version: &str) -> bool {
+    let scheme = manager.scheme();
+    valid_name(manager, name) && version.len() <= 256 && compare(scheme, version, version).is_some()
 }
 
 /// The names a manager's registry accepts, like `steward_online::parse::package_url`. For Go also those without a

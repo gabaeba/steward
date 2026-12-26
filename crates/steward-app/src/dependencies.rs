@@ -3,7 +3,7 @@
 //! and looks at no repository. What it returns remembers what it was made from, and a check sends
 //! nothing when that is something else by then ([`Named::unchanged`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -13,10 +13,11 @@ use steward_core::range::Range;
 use steward_core::repo::{Manager, Origin, Package, Project, Reading, Use, short};
 use steward_core::version::{Scheme, compare, is_prerelease};
 use steward_core::{ecosystem, text};
-use steward_online::{Source, parse};
+use steward_online::{Source, github, parse};
 use steward_store::Store;
 
-use crate::check::{CheckOptions, NotAsked};
+use crate::check::{self, CheckOptions, NotAsked};
+use crate::migration;
 use crate::repos::{self, Repositories, Repository};
 use crate::settings::Settings;
 
@@ -26,11 +27,38 @@ const OTHER_SETTINGS: &str = "the settings changed since the list was made; run 
 /// A reading older than this is shown with the advice to read the repository again.
 const OLD_READING_MS: i64 = 24 * 3600 * 1000;
 
+/// Crates that need one, each in one version, asked about in one check (ADR-040). The next one asks about others.
+pub const MAX_NEEDING: usize = 30;
+
+/// The one package a check is about, and nothing else of the repositories it names: what its migration plan needs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub package: String,
+    /// `owner/name` on GitHub to ask for release notes, in the place of the one its registry names.
+    pub notes_from: Option<String>,
+}
+
+impl Step {
+    pub fn new(package: &str, notes_from: Option<&str>) -> Result<Self> {
+        let named = |r: &str| {
+            github::named(r).with_context(|| {
+                format!("{r:?} is no repository on GitHub; write OWNER/REPOSITORY")
+            })
+        };
+        Ok(Self {
+            package: package.into(),
+            notes_from: notes_from.map(named).transpose()?,
+        })
+    }
+}
+
 /// The repositories a check names. The default names none.
 #[derive(Debug, Default)]
 pub struct Named {
     made_from: Option<MadeFrom>,
     pub repositories: Vec<Chosen>,
+    /// Set when it is about one package only.
+    pub step: Option<Step>,
     /// Registered repositories whose own npm scopes and owners of Go modules steward does not know, or not all of
     /// them.
     pub scopes_unknown: Vec<String>,
@@ -56,6 +84,8 @@ pub struct Chosen {
     /// Packages that are not asked about and files that were not read, with why.
     pub not_sent: Vec<NotAsked>,
     pub(crate) packages: Vec<Locked>,
+    /// Crates that need the one of [`Named::step`]: crates.io's index says in which versions.
+    pub(crate) needing: Vec<Locked>,
     stays: Vec<Stays>,
 }
 
@@ -132,9 +162,21 @@ pub fn choose(
     names: &[String],
     opts: &CheckOptions,
 ) -> Result<Named> {
+    choose_for(config, store, names, None, opts)
+}
+
+/// [`choose`], and with `step` only what the plan for that one package needs of it. It never adds to what `choose` allows.
+pub fn choose_for(
+    config: &Path,
+    store: &Store,
+    names: &[String],
+    step: Option<Step>,
+    opts: &CheckOptions,
+) -> Result<Named> {
     let repos = Repositories::load(&repos::path(config))?;
     let owners = known_owners(&repos, store)?;
     let mut repositories: Vec<Chosen> = Vec::new();
+    let mut needing: BTreeMap<(String, String), bool> = BTreeMap::new();
     for name in names {
         let entry = repos.find(name)?;
         if repositories.iter().any(|c| c.entry == *entry) {
@@ -146,6 +188,7 @@ pub fn choose(
             read_at_ms: None,
             not_sent: Vec::new(),
             packages: Vec::new(),
+            needing: Vec::new(),
             stays: Vec::new(),
         };
         if chosen.refused.is_none() {
@@ -157,8 +200,23 @@ pub fn choose(
             })?;
             chosen.read_at_ms = Some(stored.read_at_ms);
             (chosen.packages, chosen.stays) = sorted_out(entry, &stored.reading, &owners, opts);
+            if let Some(step) = &step {
+                needing.extend(chosen.narrow(step, &stored.reading, store)?);
+            }
         }
         repositories.push(chosen);
+    }
+    // What was never answered first, so that each gets its turn.
+    let mut needing: Vec<_> = needing.into_iter().map(|(of, a)| (a, of)).collect();
+    needing.sort();
+    needing.truncate(MAX_NEEDING);
+    for c in &mut repositories {
+        let asked = |l: &Locked| {
+            needing
+                .iter()
+                .any(|(_, (n, v))| (n, v) == (&l.name, &l.version))
+        };
+        c.needing.retain(asked);
     }
     // A name can be sent for one lock file and stay for another. Its line then says which one stays.
     let packages = || repositories.iter().flat_map(|c| &c.packages);
@@ -195,6 +253,7 @@ pub fn choose(
             opts: opts.clone(),
         }),
         repositories,
+        step,
         scopes_unknown: owners.not_all_known,
     })
 }
@@ -221,10 +280,9 @@ fn sorted_out(
 ) -> (Vec<Locked>, Vec<Stays>) {
     let (mut packages, mut stays) = (Vec::new(), Vec::new());
     for p in &reading.projects {
-        let unread: HashSet<&String> = p.unread.iter().collect();
+        let gate = Gate::new(entry, reading, p, owners, opts);
         for package in &p.packages {
-            let unknown = reading.owners_unknown(p.manager);
-            match sendable(entry, p, package, &unread, owners, unknown, opts) {
+            match gate.lets(package) {
                 Ok(locked) => packages.push(locked),
                 Err(why) => stays.push(Stays {
                     why,
@@ -244,6 +302,48 @@ fn sorted_out(
         project: String::new(),
     }));
     (packages, stays)
+}
+
+/// [`sendable`] for the packages of one lock file: what a check may ask about, and so whose public answers count.
+pub(crate) struct Gate<'a> {
+    entry: &'a Repository,
+    project: &'a Project,
+    unread: HashSet<&'a String>,
+    owners: &'a Owners,
+    owners_unknown: bool,
+    opts: &'a CheckOptions,
+}
+
+impl<'a> Gate<'a> {
+    pub(crate) fn new(
+        entry: &'a Repository,
+        reading: &Reading,
+        project: &'a Project,
+        owners: &'a Owners,
+        opts: &'a CheckOptions,
+    ) -> Self {
+        Self {
+            entry,
+            project,
+            unread: project.unread.iter().collect(),
+            owners,
+            owners_unknown: reading.owners_unknown(project.manager),
+            opts,
+        }
+    }
+
+    pub(crate) fn lets(&self, package: &Package) -> Result<Locked, String> {
+        let (unread, unknown) = (&self.unread, self.owners_unknown);
+        sendable(
+            self.entry,
+            self.project,
+            package,
+            unread,
+            self.owners,
+            unknown,
+            self.opts,
+        )
+    }
 }
 
 /// The package as it may be asked about, or why it may not. What is not proven to be public ends here.
@@ -385,7 +485,7 @@ fn confirmation(
 }
 
 /// What the readings of all registered repositories say about whose packages are private.
-struct Owners {
+pub(crate) struct Owners {
     /// The npm scopes and owners of Go modules, in lower case, that are the own ones of some registered repository
     /// and that its entry does not call public.
     private: HashSet<String>,
@@ -397,7 +497,7 @@ struct Owners {
 
 /// Works out [`Owners`]. Every reading counts, named in the check or not and also of professional
 /// repositories that may be read: a private package stays private where another repository uses it.
-fn known_owners(repos: &Repositories, store: &Store) -> Result<Owners> {
+pub(crate) fn known_owners(repos: &Repositories, store: &Store) -> Result<Owners> {
     let mut out = Owners {
         private: HashSet::new(),
         not_all_known: Vec::new(),
@@ -436,6 +536,11 @@ pub(crate) fn registry(manager: Manager) -> (&'static str, Option<Source>) {
 }
 
 impl Named {
+    /// The crates asked about only for what they need.
+    pub(crate) fn needing(&self) -> impl Iterator<Item = &Locked> {
+        self.repositories.iter().flat_map(|c| &c.needing)
+    }
+
     /// An error unless `opts` are the options this was made with: a list and its check have one answer to
     /// what is excluded.
     pub(crate) fn made_with(&self, opts: &CheckOptions) -> Result<()> {
@@ -467,6 +572,54 @@ impl Named {
 }
 
 impl Chosen {
+    /// Keeps the package of `step`, and the crates that need it for the one question what they accept. All of them are among
+    /// what [`sendable`] let through. Returns the latter by name and version, and whether each was answered before.
+    fn narrow(
+        &mut self,
+        step: &Step,
+        reading: &Reading,
+        store: &Store,
+    ) -> Result<BTreeMap<(String, String), bool>> {
+        let of = migration::of(reading, &step.package)
+            .with_context(|| format!("nothing can be asked for a plan of {}", self.entry.name))?;
+        let all = std::mem::take(&mut self.packages);
+        let place = |l: &Locked| (l.project.clone(), l.manager.as_str());
+        let sent: HashMap<_, &Locked> = all
+            .iter()
+            .map(|l| ((place(l), l.name.as_str(), l.version.as_str()), l))
+            .collect();
+        let find = |p: &Project, name: &str, version: Option<&String>| {
+            let place = (p.dir.clone(), p.manager.as_str());
+            sent.get(&(place, name, version?.as_str())).copied()
+        };
+        let mut needing: BTreeMap<(&str, &str), &Locked> = BTreeMap::new();
+        for (p, x) in &of {
+            let Some(own) = find(p, &x.name, x.version.as_ref()) else {
+                continue;
+            };
+            if !self.packages.contains(own) {
+                self.packages.push(own.clone());
+            }
+            let needed = x.needed_by.iter().flatten();
+            for n in needed.filter(|_| p.manager == Manager::Cargo) {
+                if let Some(l) = find(p, &n.name, n.version.as_ref()) {
+                    needing.insert((&l.name, &l.version), l);
+                }
+            }
+        }
+        let mut answered = BTreeMap::new();
+        for ((name, version), l) in needing {
+            if let Some((url, subject)) = check::needs_question(name, version) {
+                let stored = store.evidence(&url, &subject)?.is_some();
+                answered.insert((name.to_string(), version.to_string()), stored);
+                self.needing.push(l.clone());
+            }
+        }
+        self.stays
+            .retain(|s| s.package.1.eq_ignore_ascii_case(&step.package));
+        Ok(answered)
+    }
+
     /// Why no source is asked about this very package of this lock file. Another project, or another manager,
     /// can have one of the same name that is asked about.
     pub fn why_not_asked(&self, project: &Project, package: &Package) -> Option<&str> {
@@ -529,16 +682,7 @@ pub(crate) fn newest_allowed(
     if let Some(why) = latest_can_be_excluded(releases, manager, locked, used_by) {
         return Err(why.into());
     }
-    let read = match manager {
-        Manager::Cargo => Range::cargo,
-        Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
-        Manager::Go => Range::go,
-        Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
-        // It names one version: [`crate::workflows::stands_for`].
-        Manager::GithubActions | Manager::Docker => {
-            return Err("a reference is no range".into());
-        }
-    };
+    let read = range(manager).ok_or("a reference is no range")?;
     let mut ranges = Vec::new();
     for u in used_by {
         let Some(text) = &u.requirement else {
@@ -585,6 +729,18 @@ pub(crate) fn newest_allowed(
     }
 }
 
+/// How the requirements of a manager's packages are read. `None`: what its files name is one version
+/// ([`crate::workflows::stands_for`]).
+pub(crate) fn range(manager: Manager) -> Option<fn(&str) -> Option<Range>> {
+    Some(match manager {
+        Manager::Cargo => Range::cargo,
+        Manager::Npm | Manager::Pnpm | Manager::Yarn | Manager::YarnClassic => Range::npm,
+        Manager::Go => Range::go,
+        Manager::Uv | Manager::Poetry | Manager::Python => Range::python,
+        Manager::GithubActions | Manager::Docker => return None,
+    })
+}
+
 /// Why nothing newer is known although Go's proxy names a newer version: a `go.mod` rules out versions of the module,
 /// or what it asks for was not kept, and the one the proxy names can be ruled out. It names no other.
 pub(crate) fn latest_can_be_excluded(
@@ -621,6 +777,7 @@ mod tests {
             member: ".".into(),
             kind: UseKind::Normal,
             requirement: (!r.is_empty()).then(|| r.to_string()),
+            file: None,
         };
         requirements.iter().map(one).collect()
     }
@@ -631,6 +788,7 @@ mod tests {
             version: v.trim_end_matches('!').into(),
             published_ms: None,
             withdrawn: v.ends_with('!').then(|| "yanked".into()),
+            runtime: None,
         };
         Releases {
             latest: Some(latest.into()),

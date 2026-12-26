@@ -1,0 +1,50 @@
+{
+  "id": "RUSTSEC-2026-0900",
+  "summary": "stepped - no longer maintained",
+  "details": "The creator of the crate `stepped` has stated that it is not maintained any longer.\n\n## Possible Alternative(s)\n\n- [stepped-next](https://crates.io/crates/stepped-next): a fork\n- [pacer](https://crates.io/crates/pacer): does more",
+  "modified": "2026-10-17T02:55:38.085813Z",
+  "published": "2026-10-07T12:00:00Z",
+  "database_specific": {
+    "license": "CC0-1.0"
+  },
+  "references": [
+    {
+      "type": "PACKAGE",
+      "url": "https://crates.io/crates/stepped"
+    }
+  ],
+  "affected": [
+    {
+      "package": {
+        "name": "stepped",
+        "ecosystem": "crates.io",
+        "purl": "pkg:cargo/stepped"
+      },
+      "ranges": [
+        {
+          "type": "SEMVER",
+          "events": [
+            {
+              "introduced": "0.0.0-0"
+            }
+          ]
+        }
+      ],
+      "ecosystem_specific": {
+        "affects": {
+          "arch": [],
+          "functions": [],
+          "os": []
+        },
+        "affected_functions": null
+      },
+      "database_specific": {
+        "categories": [],
+        "cvss": null,
+        "informational": "unmaintained",
+        "source": "https://github.com/rustsec/advisory-db/blob/osv/crates/RUSTSEC-2026-0900.json"
+      }
+    }
+  ],
+  "schema_version": "1.7.3"
+}

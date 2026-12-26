@@ -3,11 +3,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde_json::{Map, Value};
-use steward_core::repo::{Lock, Manager, Origin, Package, Project, Use, UseKind, scope};
+use steward_core::repo::{Lock, Manager, Needed, Origin, Package, Project, Use, UseKind, scope};
 
 use super::{
-    Found, Parsed, Uses, demands, dir_of, each, file_name, join, relative, requirement,
-    too_many_declared, too_many_packages, unknown_version,
+    Found, MAX_NEEDS, Parsed, Uses, can_be_kept, demands, dir_of, each, file_name, join, relative,
+    requirement, too_many_declared, too_many_packages, unknown_version,
 };
 
 type Object = Map<String, Value>;
@@ -233,6 +233,7 @@ fn project(
             version: field("version").map(String::from),
             reference: None,
             origin,
+            needed_by: None,
             used_by: Vec::new(),
         });
     }
@@ -247,9 +248,15 @@ fn project(
                 found[i].used_by.push(Use {
                     member: member.clone(),
                     kind,
+                    file: None,
                     requirement: range.as_str().and_then(requirement),
                 });
             }
+        }
+    }
+    if let Some(needed) = needed_by(entries, &members, &at, found.len()) {
+        for (p, n) in found.iter_mut().zip(needed) {
+            p.needed_by = n;
         }
     }
     let members: Vec<String> = members.into_iter().map(|(_, dir)| dir).collect();
@@ -267,6 +274,68 @@ fn project(
         covers_others: others || bad > 0,
     };
     Ok((project, found, bad))
+}
+
+/// Who needs each package besides the repository's own, which [`Package::used_by`] has, and of those the peer dependencies,
+/// which make no package a direct one (ADR-032). `at`: where a key's package is among the `all` found. `None`: too many to
+/// keep.
+fn needed_by(
+    entries: &Object,
+    members: &[(&str, String)],
+    at: &HashMap<&str, usize>,
+    all: usize,
+) -> Option<Vec<Option<Vec<Needed>>>> {
+    const PEERS: &str = "peerDependencies";
+    // What stands in a folder steward does not accept can need any of them.
+    if entries.keys().any(|key| !accepted(key)) {
+        return None;
+    }
+    let own: HashMap<&str, &String> = members.iter().map(|(k, dir)| (*k, dir)).collect();
+    let mut out: Vec<Option<Vec<Needed>>> = (0..all).map(|_| Some(Vec::new())).collect();
+    let mut count = 0;
+    for (key, entry) in entries {
+        let field = |name: &str| entry.get(name).and_then(Value::as_str);
+        let (name, version, sections) = match own.get(key.as_str()) {
+            Some(dir) => (join(dir, "package.json")?, None, &[PEERS][..]),
+            None if at.contains_key(key.as_str()) => {
+                let folder = installed_as(key).unwrap_or(file_name(key));
+                (
+                    field("name").unwrap_or(folder).to_string(),
+                    Some(field("version").unwrap_or_default().to_string()),
+                    &["dependencies", "optionalDependencies", PEERS][..],
+                )
+            }
+            None => continue,
+        };
+        // One that is left out for its name or version says that not all of them are known.
+        let kept = version
+            .as_ref()
+            .is_none_or(|v| can_be_kept(Manager::Npm, &name, v));
+        for section in sections {
+            let asked = entry.get(*section).and_then(Value::as_object);
+            for (wanted, range) in asked.into_iter().flatten() {
+                count += 1;
+                if count > MAX_NEEDS {
+                    return None;
+                }
+                let Some(&i) = installed(entries, key, wanted).and_then(|k| at.get(k)) else {
+                    continue;
+                };
+                if !kept {
+                    out[i] = None;
+                }
+                if let Some(all) = &mut out[i] {
+                    all.push(Needed {
+                        name: name.clone(),
+                        version: version.clone(),
+                        requirement: range.as_str().and_then(requirement),
+                        peer: *section == PEERS,
+                    });
+                }
+            }
+        }
+    }
+    Some(out)
 }
 
 /// The key of the package that Node finds as `name` from the folder `from`: in its `node_modules`,
@@ -331,9 +400,11 @@ pub fn manifests(read: &[(&str, Object)], covered: &HashSet<String>, out: &mut P
                     version: None,
                     reference: None,
                     origin,
+                    needed_by: None,
                     used_by: vec![Use {
                         member: dir.to_string(),
                         kind,
+                        file: None,
                         requirement: requirement(range),
                     }],
                 });
