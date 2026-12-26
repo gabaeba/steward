@@ -126,20 +126,40 @@ pub async fn scan(db: &Path, opts: &ScanOptions) -> Result<ScanResult> {
     store.save_machine(&host.machine)?;
     let mut outcomes = vec![record(&mut store, host.report)?];
 
-    let plan = wsl::plan(
+    let mut plan = wsl::plan(
         host.wsl_distros.as_deref(),
         &opts.wsl,
         opts.all_running_wsl,
         &opts.allow_start,
     );
-    let distros = host.wsl_distros.unwrap_or_default();
+    let mut distros = host.wsl_distros.unwrap_or_default();
     for d in &distros {
         store.save_environment(&wsl::environment(&host.machine.id, d))?;
     }
-    for (name, disposition) in &plan {
-        let Some(d) = distros.iter().find(|d| &d.name == name) else {
+    for (name, disposition) in &mut plan {
+        if *disposition != Disposition::Scan {
+            continue;
+        }
+        // The environments before it took their time, and the probes would start a distro that stopped meanwhile. So the
+        // same rule is asked again, with the list as it is now.
+        let now = apply::wsl_distros(cwd.clone()).await;
+        let again = wsl::plan(
+            now.as_deref(),
+            std::slice::from_ref(name),
+            false,
+            &opts.allow_start,
+        );
+        let again = again
+            .into_iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name));
+        *disposition = again.map_or(Disposition::NotFound, |(_, d)| d);
+        let Some(d) = distros.iter_mut().find(|d| &d.name == name) else {
             continue;
         };
+        if let Some(fresh) = now.into_iter().flatten().find(|d| &d.name == name) {
+            *d = fresh;
+            store.save_environment(&wsl::environment(&host.machine.id, d))?;
+        }
         if *disposition != Disposition::Scan {
             continue;
         }

@@ -56,7 +56,8 @@ outside the diagram, never shipped and used by no other crate.
    ("Performance history" below).
 4. On Windows the WSL distro list is stored as environments. Distros selected
    with `--wsl`, `--all-running-wsl` or the settings are scanned through
-   `WslExec` and saved as their own environments.
+   `WslExec` and saved as their own environments. The list is read again right
+   before each of them, and the same rule (`wsl::plan`) decides once more, so that one that stopped meanwhile is left out.
 5. `steward_app::scan` diffs each saved scan with the previous scan of the
    same environment and notes which findings are marked as expected; the CLI
    prints a short summary.

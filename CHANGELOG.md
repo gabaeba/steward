@@ -8,6 +8,11 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+### Fixed
+
+- Before steward scans a WSL distro it looks again whether it still runs, so that a scan does not start
+  one that stopped before its turn.
+
 ## [0.3.0] - 2026-12-24
 
 steward now follows the repositories and configuration files you register, and shows how this
