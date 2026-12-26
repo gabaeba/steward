@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use steward_core::text::clean;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
@@ -55,7 +56,7 @@ impl CommandOutput {
         String::from_utf8_lossy(&self.stderr).into_owned()
     }
 
-    /// Short description of a failed run for capability notes.
+    /// Short description of a failed run, without the control characters its output can have.
     pub fn failure(&self) -> String {
         let code = self
             .code
@@ -66,7 +67,7 @@ impl CommandOutput {
             .chain(self.stdout_text().lines())
             .map(str::trim)
             .find(|l| !l.is_empty())
-            .map(|l| l.chars().take(120).collect::<String>());
+            .map(|l| clean(l).chars().take(120).collect::<String>());
         match first {
             Some(line) => format!("{code}: {line}"),
             None => code,
@@ -391,5 +392,13 @@ mod tests {
             out.failure()
         );
         assert!(out.failure().len() <= "exit 9009: ".len() + 120);
+
+        // It is shown on a terminal: nothing in it can move the cursor or change colors.
+        let out = CommandOutput {
+            code: Some(1),
+            stdout: Vec::new(),
+            stderr: b"\x1b[2J\x1b[31mnpm error\x07 code E404\r\n".to_vec(),
+        };
+        assert_eq!(out.failure(), "exit 1: [2J[31mnpm error code E404");
     }
 }

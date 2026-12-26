@@ -30,6 +30,7 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 - Before steward scans a WSL distro it looks again whether it still runs, so that a scan does not start
   one that stopped before its turn.
+- When a command fails, the line steward shows of its output has no control characters any more.
 
 ## [0.3.0] - 2026-12-24
 
