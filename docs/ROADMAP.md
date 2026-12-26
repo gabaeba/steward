@@ -430,8 +430,8 @@ milestones are closed: one is done, and three were given up for reasons that ADR
 |---|---|---|---|
 | 1 | Scheduled scans | – | given up on 2026-12-25: built, tried on Windows 11, and stopped by Microsoft Defender (`docs/PROGRESS.md`) |
 | 2 | Scheduled online checks and scheduled `steward maintain` | – | not planned any more: they need the same entry in the scheduler |
-| 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | done 2026-12-26 (ADR-040, schema 17): `steward explain --to` and `check --package`, for Cargo, npm, pnpm and Yarn; two real steps, one of Cargo and one of npm, compared with the files by a script; pnpm and Yarn with made-up projects only; not in the window |
-| 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | given up on 2026-12-26 after a trial (ADR-041, `docs/PROGRESS.md`). Instead `steward explain --to --notes all` prints the notes of all versions of a step |
+| 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | released in 0.4.0, done 2026-12-26 (ADR-040, schema 17): `steward explain --to` and `check --package`, for Cargo, npm, pnpm and Yarn; two real steps, one of Cargo and one of npm, compared with the files by a script; pnpm and Yarn with made-up projects only; not in the window |
+| 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | given up on 2026-12-26 after a trial (ADR-041, `docs/PROGRESS.md`). Instead `steward explain --to --notes all` prints the notes of all versions of a step, released in 0.4.0 |
 
 ## Phase 6: Multi-machine (dropped on 2026-12-26)
 

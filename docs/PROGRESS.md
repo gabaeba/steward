@@ -1998,6 +1998,22 @@ Two dependencies were updated within their versions' limits, in a commit of thei
 
 The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`.
 
+## Release 0.4.0 (2026-12-26)
+
+Prepared with milestones 3 and 4 of Phase 5: the version was bumped with `xtask version` and its notes shortened. The database moves from schema 16 to 17.
+
+| Gate (on the 0.4.0 tree) | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 663 passed, 4 ignored | pass: 663 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`. The tests also passed with a temporary folder behind a link, as on macOS, and with a short (8.3) name of it, as on the Windows runner.
+
+The release has the dependency versions of 0.3.0. All 13 that had moved since were less than two days old, some of them hours, and several run while steward is built. No advisory applies to the versions in use.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

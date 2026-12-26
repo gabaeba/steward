@@ -8,28 +8,29 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+steward can now say what it means to move one dependency of a repository to a newer version.
+
 ### Added
 
-- `steward explain <package> --repo <name> --to <version>` says what a step to a newer version means
-  for a repository: the versions between, the manifests that would have to change, the packages that
-  hold it back, the Rust or Node.js it asks for, advisories, whether it is marked as given up, and
-  release notes. For Cargo, npm, pnpm and Yarn; which packages hold it back is known for Cargo and
-  npm only. It changes nothing.
-- `steward check --repo <name> --package <package>` asks online for what that plan needs: about
-  this package, and for a crate also about the crates that need it. `--notes-from OWNER/REPOSITORY`
-  names the GitHub repository of a crate.
-- `--notes <version>` prints the release notes of one version of such a step, and `--notes all`
-  those of every version between as one text, to read or to hand on. It does not name your repository.
+- `steward explain <package> --repo <name> --to <version>` shows the versions between, what would have
+  to change in your manifests, which packages hold the step back, the Rust or Node.js it asks for,
+  advisories, and whether the package is marked as given up. It works for Cargo, npm, pnpm and Yarn
+  and changes nothing.
+- `steward check --repo <name> --package <package>` asks online for what that plan needs, after showing
+  the list. `--notes-from OWNER/REPOSITORY` names the GitHub repository of a crate.
+- `--notes <version>` prints the release notes of one version of such a step, and `--notes all` those of
+  every version between as one text that does not name your repository.
 
 ### Changed
 
-- The database moves to schema 17; an older steward refuses the upgraded file. `steward repo scan`
-  reads the repositories again, so that steward knows which packages need which.
+- The database moves to schema 17, and an older steward refuses the upgraded file. Run
+  `steward repo scan` once, so that steward knows which packages need which.
 
 ### Fixed
 
-- Before steward scans a WSL distro it looks again whether it still runs, so that a scan does not start
-  one that stopped before its turn.
+- A scan does not start a WSL distro any more that stopped just before its turn.
 - When a command fails, the line steward shows of its output has no control characters any more.
 
 ## [0.3.0] - 2026-12-24
