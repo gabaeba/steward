@@ -2014,6 +2014,18 @@ The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`
 
 The release has the dependency versions of 0.3.0. All 13 that had moved since were less than two days old, some of them hours, and several run while steward is built. No advisory applies to the versions in use.
 
+Copies of databases of schema 9, 12, 13, 14 and 16 opened with the new build and became schema 17.
+
+Run 51988352889 on `5cf8134` published `v0.4.0` as the latest release 15 min 33 s after it started: plan 21 s; builds Linux 7 min 41 s,
+Windows 12 min 38 s, macOS 6 min 10 s; sign 55 s; verify 36 s; release 54 s. Its tests passed on all three: Linux 663 (2 ignored), Windows 663 (4 ignored),
+macOS 661 (2 ignored). It holds the ten packages, a `.minisig` for each and `latest.json` naming 0.4.0 with ten signatures.
+
+Checked afterwards on this PC:
+
+- The downloaded Windows zip, NSIS setup and `latest.json` match the SHA-256 GitHub shows.
+- The zip's `steward --version` says 0.4.0, it reads a copy of an older database, and its `steward update --check` says it is the latest.
+- The 0.3.0 zip's `steward update --check` named 0.4.0. The update was not installed, no 0.4.0 installer was run on any system, and the 0.4.0 window was not opened.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu
