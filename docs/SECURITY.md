@@ -391,7 +391,7 @@ steward's own releases on GitHub were added with the updater (ADR-028,
   online in the desktop window, which shows the same list in the window and
   sends it only after Send this list (Cancel sends nothing; Stop check sends
   nothing more). Never during `scan`, never at startup, never in the background.
-  Scheduled checks are Phase 5 and will be opt-in.
+  There are no scheduled checks (ADR-039).
 - `steward check --dry-run` prints every host it would contact and what it
   would send, and contacts nothing. `steward check` prints the same list, asks
   on the terminal whether to send it, and sends no name and contacts no host that is not in it
@@ -728,7 +728,10 @@ and cannot change a classification or start an action.
   process may finish on its own. For an action steward's backstop does the same: stopping the
   command inside the distro is left to `/usr/bin/timeout`.
 - A distro that stops between the check that it is running and the command is started again
-  by `wsl.exe` to run that command.
+  by `wsl.exe` to run that command. A scan asks a distro one thing after the other and looks only before the first
+  whether it runs: one that somebody stops in these seconds is started again.
+- Chocolatey's terms of use, as changed on 2026-06-03, forbid to use its site "in any product" without written permission, and do not say whether that means the
+  package feed an online check asks (read on 2026-12-24). It stays a source of a check you start, and `check.disabled_sources` turns it off. Whether it stays one is not decided.
 - Closing the terminal kills steward but not a command it started off its console: the command
   runs on with the lock free. The history then shows it `started`, recovery marks it
   `interrupted`, and no action starts until its timeout and 90 s have passed.

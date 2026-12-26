@@ -117,6 +117,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   table of managers, after the name and version passed their character checks and
   never when either starts with `-`. Its mandatory restrictions stay in code, ahead of
   any policy.
+- The user starts every scan, check and action; the setting `scan_on_launch` lets the window scan when the user opens it. Nothing makes
+  steward start by itself: no entry in a scheduler, no autostart, no service, on no system (ADR-039).
 - Only `steward_app::apply` executes an action, and only one the planner prepared for
   approval (npm, pipx or uv, user rights, in the environment steward runs in or from Windows
   in a running WSL distro), after the user's yes for that action's id (the terminal's answer,
@@ -179,5 +181,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - Small, logically grouped commits that each build.
 - Do not mention assistants, AI or generated code in branch names, commit
-  messages, PR text or authorship metadata. No co-author trailers.
+  messages, PR text or authorship metadata. No co-author trailers. This is about
+  who wrote the code. A feature of steward that uses a language model is named by
+  what it does, such as "summaries of release notes" (ADR-039).
 - Never commit databases, logs, scan output or evidence files.

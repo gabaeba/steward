@@ -1871,6 +1871,43 @@ Checked afterwards on this PC:
 - The 0.2.0 zip's `steward update --check` named 0.3.0. The update was not installed, no 0.3.0 installer was run on any
   system, and the 0.3.0 window was not opened. The pages other than Repositories had no click test after milestone 6b.
 
+## Phase 5, milestone 1: the scheduled scan, given up (2026-12-25)
+
+ADR-039. An entry in the system's own scheduler was to start one scan a day after a yes. It was built for Windows, Linux and macOS and is not part of steward: nothing of it was
+committed.
+
+What was tried on Windows 11, with the release build, a temporary database and three starts from Task Scheduler:
+
+| Start | Result |
+|---|---|
+| A test program, its entry made with `schtasks` by hand | normal priority, no console; it ran `steward --version` in 0.4 s |
+| The entry `steward schedule add --yes` had made | scanned Windows in 12.1 s and the running Ubuntu 26.04 in 8.6 s, while the Linux checks ran beside it; `docker-desktop`, which ran too, was left out |
+| The same entry again, seconds later | ended with exit code 0 and wrote nothing into steward's log. A second start on the same day was to do that |
+
+- Windows' log has no terminal from these starts.
+- Microsoft Defender (security intelligence 1.467.175.0) reported `Behavior:Win32/Persistence.A!ml`, severity Severe, for `steward.exe` four seconds after it had created the entry, and moved the file to quarantine 35 seconds later. The program is not signed.
+  Its log on this computer, which begins on 2026-02-11, has no earlier report about steward.
+- The first entry was made without steward and got no report. Whether Defender does the same on another computer, or with a signed program, was not tried.
+- Both entries were deleted, and Task Scheduler has none of steward's.
+
+Not tried: an entry on Linux or macOS, a start at the entry's own time, on battery or with a full-screen program in front, and whether scheduled scans take as long as others.
+
+One part stays, since it holds for every scan: steward reads the list of WSL distros again right before each one it scans, and decides by the same rule. No distro was stopped during a real scan to see it, and no test of its own covers
+that second look.
+
+Eight dependencies were updated within their versions' limits. The gates below are of the tree without the scheduled scan.
+
+| Gate | Windows 11 | Ubuntu-26.04 on WSL2 |
+|---|---|---|
+| `cargo fmt --all --check` | pass | pass |
+| `cargo clippy --workspace --all-targets --locked -- -D warnings` | pass | pass |
+| `cargo test --workspace --locked` | pass: 640 passed, 4 ignored | pass: 640 passed, 2 ignored |
+| `cargo build --workspace --locked` | pass | pass, and the `aarch64-unknown-linux-gnu` cross build without the window |
+| `cargo deny check` | pass | – |
+
+The macOS type-check passed for `aarch64-apple-darwin` and `x86_64-apple-darwin`. A real scan of Windows and the running Ubuntu 26.04 with the new second look left
+`docker-desktop`, which ran too, alone.
+
 ## Local validation on the development PC
 
 Windows 11 Pro 26H2 (build 26300.10251), rustc 1.100.1, WSL2 with Ubuntu

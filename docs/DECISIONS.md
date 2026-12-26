@@ -911,8 +911,8 @@ the user's system; the updater (ADR-028) is the precedent for its rules.
 2. Autonomy levels 0 (observe), 1 (observe and recommend, the default) and 2 (prepare actions
    for approval) now. Level 3 comes later, after the executor has real runs, as standing
    authorizations the user creates: a scope (environment, manager, allowed labels, at most a
-   minor-version jump), an expiry, revoked by deleting it. Until scheduling (Phase 5) exists
-   they would run only when the user starts maintenance. A policy file that asks for Level 3
+   minor-version jump), an expiry, revoked by deleting it. They run only when the user starts
+   maintenance. A policy file that asks for Level 3
    is refused.
 3. Policies live in `policies.json` beside `config.json`, written atomically like the settings.
    Unlike the settings (ADR-024), it is parsed strictly: an unknown field, rule or value makes
@@ -1132,8 +1132,7 @@ Decided on 2026-12-19, before pass 4 (Level 3, item 2), each revisable until 0.1
    covers or why not (`authorize::scope`, which `steward authorization show|add` and
    `steward maintain --dry-run` print too, so an authorization that covers nothing says why);
    the Overview's "Actions awaiting approval?" says how many prepared actions an authorization
-   covers. No new notification of any kind: nothing runs in the background before scheduling
-   (Phase 5).
+   covers. No new notification of any kind: nothing runs in the background.
 7. Real runs: an authorization for a real run on this PC is created at the terminal on purpose,
    and every setup install, action and cleanup needs its own yes, with throwaway packages as
    before (npm `semver` 7.6.3 on the host; uv `cowsay` 6.0 in Ubuntu-26.04 from Windows). No test
@@ -1636,3 +1635,20 @@ Container images:
 22. A Dockerfile is read as BuildKit's parser reads it: comments, directives, continued lines, stages by name without case and by number, and heredocs, whose text is no instruction. Images are what `FROM`, `COPY --from`, `RUN --mount` with `from` and `# syntax=` name. An `ARG` before the first `FROM` gives its default, which a build can replace;
     without one the name is not known and is counted. A build can also put a folder or another image in the place of a name (`--build-context`, `additional_contexts` in a Compose file); the list shows what the Dockerfile names.
 23. In a Compose file `image` beside `build` is the name of what is built, and is left out. `${X:-y}` gives `y`, and a variable without a default is not known: its value can be in `.env`, which can hold passwords and is never opened. Files named under `include` and `extends` are not followed.
+
+## ADR-039: Phase 5, and no scan by itself
+
+Decided on 2026-12-24, and items 1 to 3 and 8 on 2026-12-25, after a scheduled scan was built and tried. The brief names four topics for Phase 5: scheduling, optional AI, software alternatives and migration planning.
+
+1. The user starts every scan, in the terminal or in the window, which scans when it is opened only if the setting `scan_on_launch` says so. steward makes no entry in a scheduler, no autostart and no service, on Windows, Linux or macOS.
+2. A version was built in which the system's own scheduler (Task Scheduler, a systemd user timer, a launchd agent) started one scan a day, after a yes to the whole text of the entry. On Windows 11 the scan did what it should and opened no terminal. But four
+   seconds after `steward.exe`, which is not signed, had created the entry, Microsoft Defender reported it as `Behavior:Win32/Persistence.A!ml`, a severe threat, and moved it to quarantine (`PROGRESS.md`). A feature for convenience must not cost somebody their steward. Not taken: another way to create the entry until Defender is
+   silent, which would be a way around a protection; an exception in Defender, which steward must not ask for; an entry the user creates from a file steward writes; and a signature, which needs a license and an account (`RELEASING.md`, "Signing") and does not promise that Defender is silent.
+3. Scheduled online checks and scheduled maintenance need the same entry, so neither is planned any more.
+4. What is left, in this order: migration plans for one dependency of a registered repository, then a language model that explains. The plans come first: they need no provider and no consent, and they collect the texts
+   that are worth a summary, the release notes of all versions of a step.
+5. Software alternatives are dropped as a topic. 22 sources were looked at on 2026-12-24. No free one without an account that a program may use has evidence for alternatives to applications or command line tools, only votes and opinions, and nobody measures them.
+   What has evidence is that a library is given up (RustSec's unmaintained advisories, the messages of npm and Go, PyPI's status). It becomes part of the migration plans.
+6. The model is a local one first, behind an address on the computer itself. It gets public release notes, the name of a package and two versions. The details belong to that milestone, with everything about providers looked up again.
+7. The rule that commits name no assistant is about who wrote the code. A feature with a language model is named by what it does.
+8. One part of the scheduled scan stays, since it holds for every scan: the list of WSL distros is read again right before each distro, and the same rule decides once more. One that stopped meanwhile would be started by `wsl.exe`.

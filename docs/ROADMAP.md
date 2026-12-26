@@ -385,7 +385,7 @@ orchestration. Brief sections 13 and 14; decisions in ADR-029.
 A fresh-context review of everything that executes comes before the release that ships it.
 Nothing elevates in Phase 3: apt, Chocolatey and the other managers stay plan-only.
 
-## Phase 4: Developer intelligence (decided on 2026-12-22, in progress)
+## Phase 4: Developer intelligence (decided on 2026-12-22, released in 0.3.0)
 
 Goal: say what the repositories you register depend on, what of it needs attention, whether this
 computer fits what they ask for, and how its configuration and performance changed. Everything
@@ -416,8 +416,23 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 
 ## Phase 5: Advanced
 
-Optional provider-agnostic AI, alternatives discovery, migration planning,
-scheduling.
+Decided on 2026-12-24 and 2026-12-25 (ADR-039). Goal: say what a step to a new version means, and explain long texts
+with a language model for whoever wants that. Everything works without the last one.
+
+| Question | Decision |
+|---|---|
+| Scans without being asked | None, on no system. The user starts every scan, or opens the window with `scan_on_launch` on |
+| Order | Migration plans, then a language model that explains |
+| Which model first | A local one. It gets public release notes, a package's name and two versions, nothing else |
+| Software alternatives | Dropped. No free source without an account has evidence for applications or command line tools. Libraries that a registry or an advisory marks as given up are named in the migration plans |
+| Chocolatey's terms of use | Not decided (`docs/SECURITY.md`, "Known limitations") |
+
+| # | Milestone | Accepted when | Status |
+|---|---|---|---|
+| 1 | Scheduled scans | – | given up on 2026-12-25: built, tried on Windows 11, and stopped by Microsoft Defender (`docs/PROGRESS.md`) |
+| 2 | Scheduled online checks and scheduled `steward maintain` | – | not planned any more: they need the same entry in the scheduler |
+| 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | not started |
+| 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | not started |
 
 ## Phase 6: Multi-machine
 
