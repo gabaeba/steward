@@ -602,7 +602,7 @@ the record of an advisory keeps what it covers of GitHub Actions (`Advisory::aff
 4. Ranges are read by `dependencies::range` (`core::range`), the newest allowed version by `newest_allowed`, and Rust and Node.js are compared by `core::project::says`, which takes the toolchain file nearest to the manifest as `compared` does.
 5. Versions, dates, flags and ranges decide. What makes a crate "given up" is `Advisory::unmaintained`, from `affected[].database_specific.informational` of a record.
 
-The front end prints the sections. `output::quoted` puts a bar before each line of a text of others.
+The front end prints the sections. `output::quoted` puts a bar before each line of a text of others. `output::print_all_notes` (`--notes all`) prints the notes of all versions as one text without the repository's name: one block for each package of an ecosystem, each version once when several lock files have it.
 
 The facts for it:
 

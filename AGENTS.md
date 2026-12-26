@@ -84,6 +84,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   constants and take data only as positional arguments.
 - Never start a stopped WSL distro without `--allow-start`, never shut WSL
   down, never touch `docker-desktop*` distros implicitly.
+- steward has no language model: it starts none, and nothing it has goes to one (ADR-041). `steward explain --notes all` only
+  prints the notes of others, without the repository's name and behind the bar.
 - Do not read private user files, browser data, keys or tokens. Store hashes,
   not raw machine ids.
 - The one exception is a configuration file the user registered in `files.json` (ADR-035). Only
@@ -184,6 +186,5 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 - Small, logically grouped commits that each build.
 - Do not mention assistants, AI or generated code in branch names, commit
   messages, PR text or authorship metadata. No co-author trailers. This is about
-  who wrote the code. A feature of steward that uses a language model is named by
-  what it does, such as "summaries of release notes" (ADR-039).
+  who wrote the code.
 - Never commit databases, logs, scan output or evidence files.

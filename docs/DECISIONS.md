@@ -1645,11 +1645,11 @@ Decided on 2026-12-24, and items 1 to 3 and 8 on 2026-12-25, after a scheduled s
    seconds after `steward.exe`, which is not signed, had created the entry, Microsoft Defender reported it as `Behavior:Win32/Persistence.A!ml`, a severe threat, and moved it to quarantine (`PROGRESS.md`). A feature for convenience must not cost somebody their steward. Not taken: another way to create the entry until Defender is
    silent, which would be a way around a protection; an exception in Defender, which steward must not ask for; an entry the user creates from a file steward writes; and a signature, which needs a license and an account (`RELEASING.md`, "Signing") and does not promise that Defender is silent.
 3. Scheduled online checks and scheduled maintenance need the same entry, so neither is planned any more.
-4. What is left, in this order: migration plans for one dependency of a registered repository, then a language model that explains. The plans come first: they need no provider and no consent, and they collect the texts
+4. What is left, in this order: migration plans for one dependency of a registered repository, then a language model that explains (tried and not built: ADR-041). The plans come first: they need no provider and no consent, and they collect the texts
    that are worth a summary, the release notes of all versions of a step.
 5. Software alternatives are dropped as a topic. 22 sources were looked at on 2026-12-24. No free one without an account that a program may use has evidence for alternatives to applications or command line tools, only votes and opinions, and nobody measures them.
    What has evidence is that a library is given up (RustSec's unmaintained advisories, the messages of npm and Go, PyPI's status). It becomes part of the migration plans.
-6. The model is a local one first, behind an address on the computer itself. It gets public release notes, the name of a package and two versions. The details belong to that milestone, with everything about providers looked up again.
+6. Changed by ADR-041, which has no model. The model is a local one first, behind an address on the computer itself. It gets public release notes, the name of a package and two versions. The details belong to that milestone, with everything about providers looked up again.
 7. The rule that commits name no assistant is about who wrote the code. A feature with a language model is named by what it does.
 8. One part of the scheduled scan stays, since it holds for every scan: the list of WSL distros is read again right before each distro, and the same rule decides once more. One that stopped meanwhile would be started by `wsl.exe`.
 
@@ -1702,3 +1702,26 @@ Text of others:
 19. Notes, messages, records and the summaries of advisories are cleaned and capped as in ADR-022 and shown behind a bar on every line, so that a heading in them cannot pass for one of steward's. What a release asks of Rust or Node.js is shown only when it is a version or a range without a word in it, and of a parser's error not the part it quotes from an answer. No rule, no order and no count depends on such a text: which reasons a first screen shows is decided by the versions.
 
 Not taken: a text for the manifest, since the plan says what does not allow the version and not what to write; the peer dependencies of the new version, which would have to be stored for every release of every npm package; crates.io's web API, which names a crate's repository and asks for contact details (ADR-022); and a place in the window, which can come later from the same function.
+
+## ADR-041: No language model in steward (Phase 5, milestone 4)
+
+Decided on 2026-12-26, after a trial and before anything was built. It changes items 4 and 6 of ADR-039, and leaves item 7 nothing to name: summaries of release notes by a language model were planned, and are not made. The numbers are in `PROGRESS.md`.
+
+What was tried: a model gets the release notes of one version and says what was removed, what behaves differently and what is newly required. The points that matter had been written down before. The bar was nine in ten of them, with nothing wrong or made up.
+
+1. The three models that were tried on a PC with a graphics card of 10 GB are not good enough. The best one found 31 to 36 of 42 points in the notes the question was written with, depending on the form of the answer, and 17 of 49 in ten notes of other projects, or 29 to 33 with a sharper question. In its own words it said nothing wrong, but one sentence in nine misled, mostly because a
+   condition was missing. One of the others followed an order in a made-up note. They are downloads of 3 to 7 GB and need a program that somebody starts.
+2. Models of two providers find enough, 47 to 49 of 49 with one question, asked through the command line programs that people sign in to with their own subscription. They only copied the beginning of sentences, which steward would have looked up, so nothing could be made up. But they chose 230 to 362 lines in ten notes, a third to a half of them beside every point, and one that was held to
+   eight lines a release found 40.
+3. They are not built in, for these reasons. Whoever has such a program can ask it inside the repository, where it can read the code too, while steward would know only the notes. steward would have to start programs of others and keep up with their options and settings: in the trial a setting of the user brought in a second model although all tools were off. What leaves the computer would be a
+   new boundary. And what a model leaves out does not show, in a program whose lines say what they rest on and what is not known.
+4. Showing only the sections a project itself heads "Breaking Changes" or the like needs no model, but found 27 of 42 points in the first notes and 3 of 49 in the others. Nothing on the screen for most projects would read as "nothing breaks".
+
+What is there instead:
+
+5. `steward explain <package> --repo <name> --to <version> --notes all` prints the stored notes of every version of the step as one text, the newest first. It names the package, the versions and which of them have no notes, and not the repository, its folder or its environment, so that the text can be handed on. A crate and an npm package of the same name are told apart.
+   In the text each line of a project stands behind the bar of ADR-040, item 19, since it can hold orders and headings; the JSON has it as it is. steward gives it to nobody and starts nothing.
+
+It can be looked at again when people use steward who do not work with such a program, for a button in the window. Then these hold: off until it is turned on, its own list and yes for what is sent, nothing about a professional repository, only lines that occur in the notes, and no rule that reads any of it.
+
+Not taken: an API key of the user, which somebody with only a subscription does not have, and which would need a safe place.

@@ -5,8 +5,8 @@ nothing it does not have to, and keep what it learns local.
 
 ## Principles
 
-- Local-first: no telemetry, no account, no cloud. The core works without
-  any LLM. steward contacts public data sources only in an online check you
+- Local-first: no telemetry, no account, no cloud. steward has no
+  language model and asks none (ADR-041). It contacts public data sources only in an online check you
   start: `steward check`, or Check online in the desktop window followed by Send
   this list (see "Network access"), and asks for its own latest release only
   in such a check, when you run `steward update` or when you press Check for
@@ -65,7 +65,7 @@ nothing it does not have to, and keep what it learns local.
 | steward ↔ a registered repository | Only a folder in `repositories.json`, a professional one only with `read_offline`, only in `steward repo scan`, offline. Its contents are untrusted: a fixed list of file names, size limits, no links, no nested repositories, pure parsers, nothing in it is run and nothing is written into it (see "Registered repositories"). |
 | steward ↔ a registered configuration file | Only a file in `files.json`, only in `steward file status`, `snapshot` and `diff` and with the buttons on its page in the window, offline. Refused by name when it usually holds secrets. Its content goes through one filter before anything else sees it, and only what the filter lets through is stored, shown or exported. Nothing is ever written into it (see "Registered configuration files"). |
 | steward ↔ its own releases | Only in an online check (unless the settings turn the `steward` source off), in `steward update` and after Check for updates or Install in the window, through the same client in `steward-online`. steward builds every address from fixed parts and a checked version; the feed's content never supplies one. A release file counts only once its signature verified with the public key built into steward, and only such a file is written, unpacked or run, after the user said yes (see "Updates"). It replaces only steward's own files: the setup or MSI, the AppImage file, the app bundle, or the entries of the archive's own folder. |
-| AI providers, privileged execution, managed environments | Do not exist yet; steward runs no action that needs administrator or root rights. Each will be a separate boundary with its own review. |
+| Privileged execution, managed environments, language models | Do not exist; steward runs no action that needs administrator or root rights, and it neither starts a language model nor sends one anything (ADR-041). Each would be a separate boundary with its own review. |
 
 ## Threats
 
@@ -73,7 +73,7 @@ nothing it does not have to, and keep what it learns local.
 |---|---|---|
 | Command injection | No shell strings built from data. Unix scripts are constants; data goes in positional args. Tool names are a fixed table (tested to be `[A-Za-z0-9-]`). `WslExec` rejects non-absolute programs, programs containing `=` and invalid distro names. The planner builds each command as argv from a fixed table per manager, after the name and version passed their character checks and never when either starts with `-` (see "Maintenance actions"). `steward apply` runs exactly that argv; in a distro the `wsl.exe` argv is built by a pure, tested function that validates the distro name and the program the same way. | |
 | Malicious tool output / package metadata | Treated as data. Size capped (32 MiB), timeouts (15 s), control/bidi characters stripped (prevents terminal escape injection), no output ever executed or interpolated. | Signed metadata checks, provenance. |
-| Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | Phase 5: an optional LLM may summarize text but never act on instructions in it. |
+| Malicious release notes, prompt injection | Stored as capped, sanitized plain text with its source. The rules that label updates take a type without a text field, so no text reaches them (tested with release notes and advisories that give orders; see "Untrusted text"). | None planned: no language model reads them in steward (ADR-041). Whoever hands the text of `--notes all` to one gives it text of others, which can hold orders. |
 | Compromised repositories / packages | A withdrawn release is "Skip this release"; a new release waits 7 days before it is called safe, time for a compromise to be noticed, unless it fixes a listed advisory or its vendor marks it as a security release. Besides a newer steward, signed with its key, steward installs only the exact version an action names, after a Level 2 policy and your yes for that action (or your yes for a `steward maintain` list your standing authorization covers: at most a minor-version jump, never Update with caution), on answers from the last 24 hours; a changed or unsigned steward file is refused before it is written ("Updates"). Installing a package runs its code, as the disclosure says. | Never auto-update without policy approval. |
 | Running an action twice, or two at once | One lock per data directory (`actions.lock`) for actions; recovery marks what a stopped steward left open as interrupted and never retries it; no action starts while an interrupted command may still run (its start, its timeout and 90 s). | |
 | A history rewritten to hide an action | Triggers refuse `UPDATE`, `DELETE` and an insert onto an existing id; nothing prunes it. Anyone who can write the file can still delete it, as with the database itself. | |
@@ -675,9 +675,8 @@ Instructions inside fetched text have no effect: the classification rules
 (`steward_app::updates`) are deterministic code over structured fields (advisory
 lists, end-of-life dates, version numbers, release dates, yanked or deprecated
 flags). A registry's own deprecation message is quoted in an explanation; only
-that there is one counts. When an
-optional AI summarizer arrives (Phase 5), its output is also untrusted text
-and cannot change a classification or start an action.
+that there is one counts. steward
+has no language model that reads fetched text (ADR-041).
 
 ### Network threats
 

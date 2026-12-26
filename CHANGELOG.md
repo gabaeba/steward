@@ -18,6 +18,8 @@ What counts as a breaking change is defined in `docs/DECISIONS.md` (ADR-017).
 - `steward check --repo <name> --package <package>` asks online for what that plan needs: about
   this package, and for a crate also about the crates that need it. `--notes-from OWNER/REPOSITORY`
   names the GitHub repository of a crate.
+- `--notes <version>` prints the release notes of one version of such a step, and `--notes all`
+  those of every version between as one text, to read or to hand on. It does not name your repository.
 
 ### Changed
 

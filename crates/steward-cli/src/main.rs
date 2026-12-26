@@ -281,8 +281,14 @@ enum Command {
         /// Name everything in the plan, and list every version between.
         #[arg(long, requires = "to")]
         all: bool,
-        /// Print the stored release notes of one version of the step instead of the plan.
-        #[arg(long, value_name = "VERSION", requires = "to", conflicts_with = "all")]
+        /// Print the stored release notes of one version of the step instead of the plan, or of `all` its versions as one
+        /// text that does not name your repository.
+        #[arg(
+            long,
+            value_name = "VERSION|all",
+            requires = "to",
+            conflicts_with = "all"
+        )]
         notes: Option<String>,
     },
     /// Show what each adapter could and could not do in the latest scan.
@@ -897,8 +903,9 @@ fn planned_step(
             now,
         )?);
     }
-    match notes {
-        Some(version) => output::print_step_notes(&plans, &version, json),
+    match notes.as_deref() {
+        Some("all") => output::print_all_notes(&plans, json),
+        Some(version) => output::print_step_notes(&plans, version, json),
         None => {
             output::print_steps(&plans, all, now, json);
             Ok(())

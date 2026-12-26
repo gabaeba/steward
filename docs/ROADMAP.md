@@ -416,14 +416,13 @@ starts from a folder or file you name; nothing is searched for. Decisions in ADR
 
 ## Phase 5: Advanced
 
-Decided on 2026-12-24 and 2026-12-25 (ADR-039). Goal: say what a step to a new version means, and explain long texts
-with a language model for whoever wants that. Everything works without the last one.
+Decided on 2026-12-24 and 2026-12-25 (ADR-039). Goal: say what a step to a new version means. All four
+milestones are closed: one is done, and three were given up for reasons that ADR-039 and ADR-041 record.
 
 | Question | Decision |
 |---|---|
 | Scans without being asked | None, on no system. The user starts every scan, or opens the window with `scan_on_launch` on |
-| Order | Migration plans, then a language model that explains |
-| Which model first | A local one. It gets public release notes, a package's name and two versions, nothing else |
+| A language model that explains | Not part of steward (decided on 2026-12-26, ADR-041). The notes of a step can be printed as one text and handed on |
 | Software alternatives | Dropped. No free source without an account has evidence for applications or command line tools. Libraries that a registry or an advisory marks as given up are named in the migration plans |
 | Chocolatey's terms of use | It stays a source of the checks a user starts (decided on 2026-12-25; `docs/SECURITY.md`, "Known limitations") |
 
@@ -432,7 +431,7 @@ with a language model for whoever wants that. Everything works without the last 
 | 1 | Scheduled scans | – | given up on 2026-12-25: built, tried on Windows 11, and stopped by Microsoft Defender (`docs/PROGRESS.md`) |
 | 2 | Scheduled online checks and scheduled `steward maintain` | – | not planned any more: they need the same entry in the scheduler |
 | 3 | A migration plan for one dependency of a registered repository | every line names its source and what is not known is said; it writes nothing into the repository and runs nothing of it | done 2026-12-26 (ADR-040, schema 17): `steward explain --to` and `check --package`, for Cargo, npm, pnpm and Yarn; two real steps, one of Cargo and one of npm, compared with the files by a script; pnpm and Yarn with made-up projects only; not in the window |
-| 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | not started |
+| 4 | A language model that explains, first release notes | without it nothing changes; its text is untrusted, is shown beside its source with the model's name, and changes no label | given up on 2026-12-26 after a trial (ADR-041, `docs/PROGRESS.md`). Instead `steward explain --to --notes all` prints the notes of all versions of a step |
 
 ## Phase 6: Multi-machine
 

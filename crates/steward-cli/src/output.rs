@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use steward_app::actions::{
     self, Action, Group, Reinstall, Status, action_heading, action_text, label_words,
@@ -16,7 +16,7 @@ use steward_app::check::{
 };
 use steward_app::dependencies::{Chosen, Named};
 use steward_app::health::RepositoryHealth;
-use steward_app::migration::{self, Cite, Line, Migration, Version};
+use steward_app::migration::{self, Cite, Line, Migration, Notes, Version};
 use steward_app::policy::{self, Policy};
 use steward_app::repos::{self, Repository};
 use steward_app::settings::UpdateSettings;
@@ -1419,9 +1419,13 @@ pub fn print_explain(
     }
 }
 
+/// Unicode's line and paragraph separators: some programs that show a text begin a new line there.
+const SEPARATORS: [char; 2] = ['\u{2028}', '\u{2029}'];
+
 /// A text another one wrote, with a bar before every line, so that none of it can look like steward's own.
 fn quoted(text: &str, indent: &str) -> String {
-    text.lines().map(|l| format!("{indent}| {l}\n")).collect()
+    let lines = text.lines().flat_map(|l| l.split(SEPARATORS));
+    lines.map(|l| format!("{indent}| {l}\n")).collect()
 }
 
 fn step_line(l: &Line, indent: &str) -> String {
@@ -1579,18 +1583,126 @@ pub fn print_step_notes(plans: &[Migration], version: &str, json: bool) -> Resul
         print_json(&json!({ "version": version, "notes": notes }));
         return Ok(());
     }
-    println!("{version}, from {} (tag {})", notes.url, notes.tag);
-    let text = notes.text.as_deref().unwrap_or_default();
-    print!(
-        "{}",
-        quoted(notes.title.as_deref().unwrap_or_default(), "  ")
-    );
-    println!("  |");
-    print!("{}", quoted(text, "  "));
-    if text.is_empty() {
-        println!("  | (no text)");
+    print!("{}", notes_text(version, notes));
+    println!("{SHOWN_AS_IT_IS}");
+    Ok(())
+}
+
+const SHOWN_AS_IT_IS: &str =
+    "Written by the project and shown as it is. steward reads nothing from it.";
+
+/// The notes of one version, every line of the project's text behind a bar.
+fn notes_text(version: &str, notes: &Notes) -> String {
+    let title = quoted(notes.title.as_deref().unwrap_or_default(), "  ");
+    let text = match notes.text.as_deref() {
+        None | Some("") => "  | (no text)\n".into(),
+        Some(text) => quoted(text, "  "),
+    };
+    format!(
+        "{version}, from {} (tag {})\n{title}  |\n{text}",
+        notes.url,
+        notes.tag.replace(SEPARATORS, " ")
+    )
+}
+
+/// The steps to a newer version of one package, whichever lock files have it.
+struct StepNotes<'a> {
+    ecosystem: &'a str,
+    package: &'a str,
+    locked: BTreeSet<&'a str>,
+    target: &'a str,
+    /// The newest first, each version once.
+    with: Vec<(&'a str, &'a Notes)>,
+    without: Vec<&'a str>,
+}
+
+/// One for each package: a crate and an npm package can have the same name. A version has notes when any plan has them.
+fn notes_of_steps(plans: &[Migration]) -> Vec<StepNotes<'_>> {
+    let mut steps: Vec<StepNotes> = Vec::new();
+    for m in plans {
+        let Some(target) = m.target.as_deref() else {
+            continue;
+        };
+        let same = |s: &StepNotes| s.ecosystem == m.ecosystem && s.package == m.package;
+        if let Some(s) = steps.iter_mut().find(|s| same(s)) {
+            s.locked.insert(&m.locked);
+            continue;
+        }
+        let of = plans
+            .iter()
+            .filter(|p| p.ecosystem == m.ecosystem && p.package == m.package);
+        let versions = || of.clone().flat_map(|p| &p.versions);
+        let mut seen = BTreeSet::new();
+        let with = versions()
+            .filter_map(|v| Some((v.version.as_str(), v.notes.as_ref()?)))
+            .filter(|(v, _)| seen.insert(*v))
+            .collect();
+        let without = versions()
+            .map(|v| v.version.as_str())
+            .filter(|v| seen.insert(v))
+            .collect();
+        steps.push(StepNotes {
+            ecosystem: &m.ecosystem,
+            package: &m.package,
+            locked: BTreeSet::from([m.locked.as_str()]),
+            target,
+            with,
+            without,
+        });
     }
-    println!("Written by the project and shown as it is. steward reads nothing from it.");
+    steps
+}
+
+/// `steward explain --to --notes all`: the stored release notes of every version of the step as one text, to read or to
+/// hand on. It does not name the repository it was asked for, nor its folder or environment.
+pub fn print_all_notes(plans: &[Migration], json: bool) -> Result<()> {
+    let steps = notes_of_steps(plans);
+    if steps.is_empty() {
+        bail!("no step to a newer version is known; without `--notes` the plan says why");
+    }
+    if steps.iter().all(|s| s.with.is_empty()) {
+        bail!("no release notes of this step are stored; without `--notes` the plan says why");
+    }
+    if json {
+        let one = |(version, notes): &(&str, &Notes)| json!({ "version": version, "notes": notes });
+        let each = |s: &StepNotes| {
+            json!({
+                "ecosystem": s.ecosystem,
+                "package": s.package,
+                "locked": s.locked,
+                "target": s.target,
+                "notes": s.with.iter().map(one).collect::<Vec<_>>(),
+                "without_notes": s.without,
+            })
+        };
+        print_json(&json!({ "steps": steps.iter().map(each).collect::<Vec<_>>() }));
+        return Ok(());
+    }
+    for s in &steps {
+        let locked: Vec<&str> = s.locked.iter().copied().collect();
+        println!(
+            "Release notes of {} {} from {} to {}, for {} of {} versions, the newest first.\n",
+            s.ecosystem,
+            s.package,
+            locked.join(" and "),
+            s.target,
+            s.with.len(),
+            s.with.len() + s.without.len()
+        );
+        for (version, notes) in &s.with {
+            println!("{}", notes_text(version, notes));
+        }
+        if !s.without.is_empty() {
+            println!(
+                "None stored for {}. Without `--notes` the plan says why.\n",
+                s.without.join(", ")
+            );
+        }
+    }
+    println!(
+        "{SHOWN_AS_IT_IS}\n\
+         Left out are pre-releases in between, the oldest versions of a package with more than 1,000, and what a text has after 64 KiB."
+    );
     Ok(())
 }
 
@@ -2497,6 +2609,88 @@ mod tests {
         let of = |ecosystem| version_text(ecosystem, &v);
         assert!(of("npm").contains("; deprecated;"), "{}", of("npm"));
         assert!(of("crates.io").contains("; yanked;"));
+    }
+
+    /// Two lock files with different versions of a package, a third that already has the newest, and a crate of the same
+    /// name: each version once, and one whose notes only the second plan has is not told as missing.
+    #[test]
+    fn the_notes_of_all_versions_come_once_for_each_package() {
+        let version = |version: &str, with: bool| Version {
+            version: version.into(),
+            published_ms: None,
+            withdrawn: None,
+            runtime: None,
+            other_major: false,
+            advisories: None,
+            notes: with.then(|| Notes {
+                tag: format!("v{version}"),
+                title: None,
+                url: String::new(),
+                repository: "o/r".into(),
+                text: None,
+            }),
+            notes_missing: None,
+        };
+        let plan = |ecosystem: &str, locked: &str, target: Option<&str>, versions| Migration {
+            repository: "app".into(),
+            environment: "host".into(),
+            project: ".".into(),
+            ecosystem: ecosystem.into(),
+            package: "p".into(),
+            locked: locked.into(),
+            target: target.map(Into::into),
+            sections: vec![],
+            versions,
+            sources: vec![],
+            ask: None,
+            read_at_ms: 0,
+            scanned_at_ms: None,
+        };
+        let plans = [
+            plan("npm", "3.0.0", None, vec![]),
+            plan(
+                "npm",
+                "1.1.0",
+                Some("3.0.0"),
+                vec![version("3.0.0", true), version("2.0.0", false)],
+            ),
+            plan(
+                "crates.io",
+                "0.1.0",
+                Some("3.0.0"),
+                vec![version("3.0.0", false)],
+            ),
+            plan(
+                "npm",
+                "1.0.0",
+                Some("3.0.0"),
+                vec![
+                    version("3.0.0", true),
+                    version("2.0.0", true),
+                    version("1.1.0", false),
+                ],
+            ),
+        ];
+        let steps: Vec<_> = notes_of_steps(&plans)
+            .into_iter()
+            .map(|s| {
+                let with: Vec<&str> = s.with.iter().map(|(v, _)| *v).collect();
+                let locked: Vec<&str> = s.locked.into_iter().collect();
+                (s.ecosystem, locked, with, s.without)
+            })
+            .collect();
+        assert_eq!(
+            steps,
+            [
+                (
+                    "npm",
+                    vec!["1.0.0", "1.1.0"],
+                    vec!["3.0.0", "2.0.0"],
+                    vec!["1.1.0"]
+                ),
+                ("crates.io", vec!["0.1.0"], vec![], vec!["3.0.0"]),
+            ]
+        );
     }
 
     #[test]

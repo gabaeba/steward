@@ -509,6 +509,7 @@ steward check --repo my-app --package jiff --notes-from BurntSushi/jiff
 steward explain jiff --repo my-app --to latest
 steward explain jiff --repo my-app --to 1.0.3 --all
 steward explain vite --repo my-app --to latest --notes 9.0.0
+steward explain vite --repo my-app --to latest --notes all > notes.txt
 ```
 
 `explain --to` says what it means for the repository to move one package to another version. It works for Cargo, npm, pnpm and Yarn, contacts
@@ -529,6 +530,10 @@ package manager's documentation. One that says "not known" gives the reason inst
 
 `--to` takes a version or `latest`, the one the registry calls the latest. `--all` names everything the first screen shortens and lists every
 version. `--notes <version>` prints the stored notes of one version. `--json` has all of it.
+
+`--notes all` prints the notes of every version of the step as one text, the newest first, and names the versions that have none. It has the package, the versions
+and the notes, and does not say which repository it is about. So you can give it to whoever or whatever reads long texts for you. steward sends it nowhere. `--json` without
+`--notes` does name the repository, its folder and its environment. Left out are pre-releases in between, the oldest versions of a package with more than 1,000, and what a text has after 64 KiB.
 
 `check --package` asks for what the plan needs, and for nothing else of the repository: the package's registry, OSV.dev about the locked and every newer
 version, crates.io about up to 30 crates that need the package, since `Cargo.lock` does not say which versions they accept, and GitHub for up to 75
